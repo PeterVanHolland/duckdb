@@ -29,25 +29,25 @@ public:
 		return StringUtil::StartsWith(path, prefix);
 	}
 
-	bool FileExists(const string &path, optional_ptr<FileOpener> opener) override {
-		return LocalFileSystem::FileExists(MapPath(path), opener);
+	bool FileExists(Context &context, const string &path) override {
+		return LocalFileSystem::FileExists(context, MapPath(path));
 	}
 
-	vector<OpenFileInfo> Glob(const string &path, FileOpener *opener) override {
+	vector<OpenFileInfo> Glob(Context &context, const string &path) override {
 		vector<OpenFileInfo> result;
-		if (LocalFileSystem::FileExists(MapPath(path), opener)) {
+		if (LocalFileSystem::FileExists(context, MapPath(path))) {
 			result.emplace_back(path);
 		}
 		return result;
 	}
 
-	unique_ptr<FileHandle> OpenFile(const string &path, FileOpenFlags flags, optional_ptr<FileOpener> opener) override {
+	unique_ptr<FileHandle> OpenFile(Context &context, const string &path, FileOpenFlags flags) override {
 		// the backing file is local, so a direct read of a remote file becomes a plain one
 		FileOpenFlags local_flags(flags.GetFlagsInternal() & ~FileOpenFlags::FILE_FLAGS_DIRECT_IO, flags.Lock(),
 		                          flags.Compression());
 		local_flags.SetCachingMode(flags.GetCachingMode());
 		local_flags.SetRequestSizing(flags.GetRequestSizing());
-		return LocalFileSystem::OpenFile(MapPath(path), local_flags, opener);
+		return LocalFileSystem::OpenFile(context, MapPath(path), local_flags);
 	}
 
 	timestamp_t GetLastModifiedTime(FileHandle &handle) override {
@@ -84,8 +84,8 @@ public:
 		return BaseFileSystem::Stats(handle);
 	}
 
-	optional<FileMetadata> GetStatsIfExists(const OpenFileInfo &file, optional_ptr<FileOpener> opener) override {
-		return BaseFileSystem::GetStatsIfExists(file, opener);
+	optional<FileMetadata> GetStatsIfExists(Context &context, const OpenFileInfo &file) override {
+		return BaseFileSystem::GetStatsIfExists(context, file);
 	}
 
 public:
