@@ -41,6 +41,11 @@ public:
 		return result;
 	}
 
+	//! The extended glob would read the stats while listing, the test wants the error in the read
+	bool SupportsGlobExtended() const override {
+		return false;
+	}
+
 	unique_ptr<FileHandle> OpenFile(Context &context, const string &path, FileOpenFlags flags) override {
 		// the backing file is local, so a direct read of a remote file becomes a plain one
 		FileOpenFlags local_flags(flags.GetFlagsInternal() & ~FileOpenFlags::FILE_FLAGS_DIRECT_IO, flags.Lock(),
