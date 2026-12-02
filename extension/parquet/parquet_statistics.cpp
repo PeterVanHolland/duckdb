@@ -35,6 +35,7 @@
 #include "column_reader.hpp"
 #include "duckdb/common/allocator.hpp"
 #include "duckdb/common/constants.hpp"
+#include "duckdb/main/extension.hpp"
 #include "duckdb/common/enums/expression_type.hpp"
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/helper.hpp"
@@ -712,10 +713,9 @@ unique_ptr<BaseStatistics> ParquetStatisticsUtils::TransformParquetStatistics(
 	return unknown_stats.ToUnique();
 }
 
-unique_ptr<BaseStatistics>
-ParquetStatisticsUtils::TransformColumnStatistics(const ParquetColumnSchema &schema,
-                                                  const duckdb_parquet::ColumnChunkList &columns,
-                                                  const ParquetOptions &parquet_options) {
+unique_ptr<BaseStatistics> ParquetStatisticsUtils::TransformColumnStatistics(
+    const ParquetColumnSchema &schema, const duckdb_parquet::ColumnChunkList &columns,
+    const ParquetOptions &parquet_options, const duckdb_parquet::FileMetaData &file_meta_data) {
 	// Not supported types
 	auto &type = schema.type;
 	if (type.id() == LogicalTypeId::ARRAY) {
@@ -727,7 +727,8 @@ ParquetStatisticsUtils::TransformColumnStatistics(const ParquetColumnSchema &sch
 	if (type.id() == LogicalTypeId::LIST || type.id() == LogicalTypeId::MAP) {
 		auto list_stats = ListStats::CreateUnknown(type);
 		auto &child_schema = schema.children[0];
-		auto child_stats = ParquetStatisticsUtils::TransformColumnStatistics(child_schema, columns, parquet_options);
+		auto child_stats =
+		    ParquetStatisticsUtils::TransformColumnStatistics(child_schema, columns, parquet_options, file_meta_data);
 		ListStats::SetChildStats(list_stats, std::move(child_stats));
 		row_group_stats = list_stats.ToUnique();
 		return row_group_stats;
@@ -738,8 +739,8 @@ ParquetStatisticsUtils::TransformColumnStatistics(const ParquetColumnSchema &sch
 		// Recurse into child readers
 		for (idx_t i = 0; i < schema.children.size(); i++) {
 			auto &child_schema = schema.children[i];
-			auto child_stats =
-			    ParquetStatisticsUtils::TransformColumnStatistics(child_schema, columns, parquet_options);
+			auto child_stats = ParquetStatisticsUtils::TransformColumnStatistics(child_schema, columns, parquet_options,
+			                                                                     file_meta_data);
 			StructStats::SetChildStats(struct_stats, i, std::move(child_stats));
 		}
 		row_group_stats = struct_stats.ToUnique();
@@ -769,13 +770,14 @@ ParquetStatisticsUtils::TransformColumnStatistics(const ParquetColumnSchema &sch
 		if (schema.children[0].name != "metadata" || value.name != "value") {
 			return nullptr;
 		}
-		auto value_stats = ParquetStatisticsUtils::TransformColumnStatistics(value, columns, parquet_options);
+		auto value_stats =
+		    ParquetStatisticsUtils::TransformColumnStatistics(value, columns, parquet_options, file_meta_data);
 		//! Best-effort: nodes whose stats can't be converted are left UNKNOWN (not fully shredded) rather
 		//! than discarding the statistics for the entire variant column
 		ConvertUnshreddedStats(untyped_value_index_stats, value_stats.get());
 
 		auto parquet_typed_value_stats =
-		    ParquetStatisticsUtils::TransformColumnStatistics(typed_value, columns, parquet_options);
+		    ParquetStatisticsUtils::TransformColumnStatistics(typed_value, columns, parquet_options, file_meta_data);
 		ConvertShreddedStats(typed_value_stats, parquet_typed_value_stats.get());
 		//! Set validity to UNKNOWN
 		variant_stats.SetHasNoNull();
@@ -794,6 +796,10 @@ ParquetStatisticsUtils::TransformColumnStatistics(const ParquetColumnSchema &sch
 	auto &parquet_stats = column_chunk.meta_data.statistics;
 	row_group_stats = TransformParquetStatistics(type, schema, parquet_stats, parquet_options,
 	                                             parquet_options.can_have_nan, &column_chunk);
+	if (row_group_stats && row_group_stats->GetStatsType() == StatisticsType::GEOMETRY_STATS &&
+	    !HasReliableGeometryBounds(file_meta_data)) {
+		GeometryStats::GetExtent(*row_group_stats) = GeometryExtent::Unknown();
+	}
 
 	// null count is generic
 	if (row_group_stats) {
@@ -1184,6 +1190,29 @@ static bool ApplyBloomFilter(const TableFilter &duckdb_filter, ParquetBloomFilte
                              const ParquetColumnSchema &schema, ParquetBloomFilterHashStrategy hash_strategy) {
 	auto &expr_filter = ExpressionFilter::GetExpressionFilter(duckdb_filter, "ParquetStatistics::ApplyBloomFilter");
 	return ApplyBloomFilter(*expr_filter.expr, bloom_filter, schema, hash_strategy);
+}
+
+bool ParquetStatisticsUtils::HasReliableGeometryBounds(const duckdb_parquet::FileMetaData &file_meta_data) {
+	// DuckDB names itself as in "DuckDB version v1.5.6 (build 069cc9f9b5)"
+	auto words = StringUtil::Split(file_meta_data.created_by, ' ');
+	if (words.size() < 2 || words[0] != "DuckDB" || words[1] != "version") {
+		return true;
+	}
+	auto version = words.size() > 2 ? words[2] : string();
+	idx_t major, minor, patch;
+	if (VersioningUtils::ParseSemver(version, major, minor, patch)) {
+		return major >= RELIABLE_GEOMETRY_BOUNDS_MAJOR_VERSION;
+	}
+	// a development version ends in the number of commits it was built from, other versions are not trusted
+	static constexpr const char *DEV_MARKER = "-dev";
+	auto dev_marker_position = version.find(DEV_MARKER);
+	if (dev_marker_position == string::npos) {
+		return false;
+	}
+	idx_t dev_iteration;
+	auto dev_iteration_text = version.substr(dev_marker_position + strlen(DEV_MARKER));
+	return TryCast::Operation<string_t, idx_t>(string_t(dev_iteration_text), dev_iteration) &&
+	       dev_iteration >= RELIABLE_GEOMETRY_BOUNDS_DEV_ITERATION;
 }
 
 ParquetIntervalBloomFilterVersion
