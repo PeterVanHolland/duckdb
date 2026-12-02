@@ -66,6 +66,37 @@ namespace duckdb {
 using duckdb_parquet::ConvertedType;
 using duckdb_parquet::Type;
 
+//! The deprecated min and max come from a signed comparison, which orders neither byte arrays nor unsigned values
+static bool DeprecatedStatsAreBounds(const LogicalType &type, const ParquetColumnSchema &schema_ele) {
+	return schema_ele.parquet_type != Type::BYTE_ARRAY && schema_ele.parquet_type != Type::FIXED_LEN_BYTE_ARRAY &&
+	       !type.IsUnsigned();
+}
+
+//! Converts min_value or max_value, or else the deprecated field where that is a bound of the column
+static Value ConvertStatsBound(const LogicalType &type, const ParquetColumnSchema &schema_ele,
+                               const duckdb_parquet::ParquetString &value, bool has_value,
+                               const duckdb_parquet::ParquetString &deprecated, bool has_deprecated) {
+	if (has_value) {
+		return ParquetStatisticsUtils::ConvertValue(type, schema_ele, value);
+	}
+	if (has_deprecated && DeprecatedStatsAreBounds(type, schema_ele)) {
+		return ParquetStatisticsUtils::ConvertValue(type, schema_ele, deprecated);
+	}
+	return Value(type);
+}
+
+static Value ConvertStatsMin(const LogicalType &type, const ParquetColumnSchema &schema_ele,
+                             const duckdb_parquet::Statistics &parquet_stats) {
+	return ConvertStatsBound(type, schema_ele, parquet_stats.min_value, parquet_stats.__isset.min_value,
+	                         parquet_stats.min, parquet_stats.__isset.min);
+}
+
+static Value ConvertStatsMax(const LogicalType &type, const ParquetColumnSchema &schema_ele,
+                             const duckdb_parquet::Statistics &parquet_stats) {
+	return ConvertStatsBound(type, schema_ele, parquet_stats.max_value, parquet_stats.__isset.max_value,
+	                         parquet_stats.max, parquet_stats.__isset.max);
+}
+
 unique_ptr<BaseStatistics> ParquetStatisticsUtils::CreateNumericStats(const LogicalType &type,
                                                                       const ParquetColumnSchema &schema_ele,
                                                                       const duckdb_parquet::Statistics &parquet_stats) {
@@ -73,24 +104,8 @@ unique_ptr<BaseStatistics> ParquetStatisticsUtils::CreateNumericStats(const Logi
 
 	// for reasons unknown to science, Parquet defines *both* `min` and `min_value` as well as `max` and
 	// `max_value`. All are optional. such elegance.
-	Value min;
-	Value max;
-	if (parquet_stats.__isset.min_value) {
-		min = ParquetStatisticsUtils::ConvertValue(type, schema_ele, parquet_stats.min_value);
-	} else if (parquet_stats.__isset.min) {
-		min = ParquetStatisticsUtils::ConvertValue(type, schema_ele, parquet_stats.min);
-	} else {
-		min = Value(type);
-	}
-	if (parquet_stats.__isset.max_value) {
-		max = ParquetStatisticsUtils::ConvertValue(type, schema_ele, parquet_stats.max_value);
-	} else if (parquet_stats.__isset.max) {
-		max = ParquetStatisticsUtils::ConvertValue(type, schema_ele, parquet_stats.max);
-	} else {
-		max = Value(type);
-	}
-	NumericStats::SetMin(stats, min);
-	NumericStats::SetMax(stats, max);
+	NumericStats::SetMin(stats, ConvertStatsMin(type, schema_ele, parquet_stats));
+	NumericStats::SetMax(stats, ConvertStatsMax(type, schema_ele, parquet_stats));
 	return stats.ToUnique();
 }
 
@@ -98,20 +113,8 @@ unique_ptr<BaseStatistics> ParquetStatisticsUtils::CreateNumericStats(const Logi
 static unique_ptr<BaseStatistics> CreateWideDecimalStats(const LogicalType &type, const ParquetColumnSchema &schema_ele,
                                                          const duckdb_parquet::Statistics &parquet_stats) {
 	auto stats = BignumStats::CreateUnknown(type);
-	Value min;
-	Value max;
-	if (parquet_stats.__isset.min_value) {
-		min = ParquetStatisticsUtils::ConvertValue(type, schema_ele, parquet_stats.min_value);
-	} else if (parquet_stats.__isset.min) {
-		min = ParquetStatisticsUtils::ConvertValue(type, schema_ele, parquet_stats.min);
-	}
-	if (parquet_stats.__isset.max_value) {
-		max = ParquetStatisticsUtils::ConvertValue(type, schema_ele, parquet_stats.max_value);
-	} else if (parquet_stats.__isset.max) {
-		max = ParquetStatisticsUtils::ConvertValue(type, schema_ele, parquet_stats.max);
-	}
-	BignumStats::SetMin(stats, min);
-	BignumStats::SetMax(stats, max);
+	BignumStats::SetMin(stats, ConvertStatsMin(type, schema_ele, parquet_stats));
+	BignumStats::SetMax(stats, ConvertStatsMax(type, schema_ele, parquet_stats));
 	return stats.ToUnique();
 }
 
@@ -121,18 +124,8 @@ static unique_ptr<BaseStatistics> CreateFloatingPointStats(const LogicalType &ty
 	auto stats = NumericStats::CreateUnknown(type);
 
 	// floating point values can always have NaN values - hence we cannot use the max value from the file
-	Value min;
-	Value max;
-	if (parquet_stats.__isset.min_value) {
-		min = ParquetStatisticsUtils::ConvertValue(type, schema_ele, parquet_stats.min_value);
-	} else if (parquet_stats.__isset.min) {
-		min = ParquetStatisticsUtils::ConvertValue(type, schema_ele, parquet_stats.min);
-	} else {
-		min = Value(type);
-	}
-	max = Value("nan").DefaultCastAs(type);
-	NumericStats::SetMin(stats, min);
-	NumericStats::SetMax(stats, max);
+	NumericStats::SetMin(stats, ConvertStatsMin(type, schema_ele, parquet_stats));
+	NumericStats::SetMax(stats, Value("nan").DefaultCastAs(type));
 	return stats.ToUnique();
 }
 
@@ -528,14 +521,11 @@ bool StringStatsAreValid(const string &stats, bool is_varchar, StringStatsType s
 	return StringColumnReader::IsValid(stats, is_varchar);
 }
 
-static bool TryGetStringStats(const string &value, bool has_value, const string &fallback, bool has_fallback,
-                              bool is_varchar, StringStatsType stats_type, string &result) {
+//! A string is a byte array, so its deprecated min and max are no bounds
+static bool TryGetStringStats(const string &value, bool has_value, bool is_varchar, StringStatsType stats_type,
+                              string &result) {
 	if (has_value && StringStatsAreValid(value, is_varchar, stats_type)) {
 		result = value;
-		return true;
-	}
-	if (has_fallback && StringStatsAreValid(fallback, is_varchar, stats_type)) {
-		result = fallback;
 		return true;
 	}
 	return false;
@@ -614,12 +604,10 @@ unique_ptr<BaseStatistics> ParquetStatisticsUtils::TransformParquetStatistics(
 		                          : StringStatsType::TRUNCATED_STATS;
 		string min_stats;
 		string max_stats;
-		const bool has_min_stats =
-		    TryGetStringStats(parquet_stats.min_value, parquet_stats.__isset.min_value, parquet_stats.min,
-		                      parquet_stats.__isset.min, is_varchar, min_stats_type, min_stats);
-		const bool has_max_stats =
-		    TryGetStringStats(parquet_stats.max_value, parquet_stats.__isset.max_value, parquet_stats.max,
-		                      parquet_stats.__isset.max, is_varchar, max_stats_type, max_stats);
+		const bool has_min_stats = TryGetStringStats(parquet_stats.min_value, parquet_stats.__isset.min_value,
+		                                             is_varchar, min_stats_type, min_stats);
+		const bool has_max_stats = TryGetStringStats(parquet_stats.max_value, parquet_stats.__isset.max_value,
+		                                             is_varchar, max_stats_type, max_stats);
 		if (has_min_stats && has_max_stats && min_stats_type == StringStatsType::EXACT_STATS &&
 		    max_stats_type == StringStatsType::EXACT_STATS && min_stats == max_stats) {
 			auto constant_stats = StringStats::CreateEmpty(type);

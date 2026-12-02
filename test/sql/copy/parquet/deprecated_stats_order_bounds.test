@@ -1,0 +1,59 @@
+# name: test/sql/copy/parquet/deprecated_stats_order_bounds.test
+# description: Deprecated min and max are bounds only of columns that a signed comparison orders
+# group: [parquet]
+
+require parquet
+
+# byte arrays have no bounds
+query I
+SELECT stats(value) FROM '{DATA_DIR}/parquet-testing/decimal/fixed_length_decimal.parquet' LIMIT 1
+----
+{'has_no_null': true, 'has_null': false}
+
+query I
+SELECT stats(value) FROM '{DATA_DIR}/parquet-testing/decimal/byte_array_decimal_deprecated_stats.parquet' LIMIT 1
+----
+{'has_no_null': true, 'has_null': true}
+
+query I
+SELECT stats(value) FROM '{DATA_DIR}/parquet-testing/decimal/fixed_length_decimal_gt38_deprecated_stats.parquet'
+LIMIT 1
+----
+{'has_no_null': true, 'has_null': false}
+
+query I
+SELECT stats(comments) FROM '{DATA_DIR}/parquet-testing/userdata1.parquet' LIMIT 1
+----
+{'has_no_null': true, 'has_null': true, 'has_unicode': true}
+
+query I
+SELECT stats(s) FROM '{DATA_DIR}/parquet-testing/string_deprecated_stats.parquet' LIMIT 1
+----
+{'has_no_null': true, 'has_null': false, 'has_unicode': true}
+
+# neither have unsigned integers
+query I
+SELECT stats(u) FROM '{DATA_DIR}/parquet-testing/uint32_deprecated_stats.parquet' LIMIT 1
+----
+{'has_no_null': true, 'has_null': false}
+
+# signed integers, doubles and decimals in integers keep the deprecated bounds
+query I
+SELECT stats(id) FROM '{DATA_DIR}/parquet-testing/userdata1.parquet' LIMIT 1
+----
+{'has_no_null': true, 'has_null': false, 'max': 1000, 'min': 1}
+
+query I
+SELECT stats(salary) FROM '{DATA_DIR}/parquet-testing/userdata1.parquet' LIMIT 1
+----
+{'has_no_null': true, 'has_null': true, 'max': 286592.99, 'min': 12380.49}
+
+query I
+SELECT stats(value) FROM '{DATA_DIR}/parquet-testing/decimal/int32_decimal.parquet' LIMIT 1
+----
+{'has_no_null': true, 'has_null': false, 'max': 24.00, 'min': 1.00}
+
+query I
+SELECT stats(value) FROM '{DATA_DIR}/parquet-testing/decimal/int64_decimal.parquet' LIMIT 1
+----
+{'has_no_null': true, 'has_null': false, 'max': 24.00, 'min': 1.00}
