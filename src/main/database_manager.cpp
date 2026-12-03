@@ -105,6 +105,10 @@ bool RequiresTrackingAttaches(const string &path, const string &db_type) {
 
 shared_ptr<AttachedDatabase> DatabaseManager::AttachDatabase(ClientContext &context, AttachInfo &info,
                                                              AttachOptions &options) {
+	// checked before the lookup of an existing database, which finds the system catalog under its reserved name
+	if (AttachedDatabase::NameIsReserved(info.name)) {
+		throw BinderException("Attached database name %s cannot be used because it is a reserved name", info.name);
+	}
 	string extension = "";
 	// a storage extension named by an explicit TYPE interprets the path itself (e.g. as a connection URI)
 	// so a remote-looking path only implies a remote file (read-only, requiring e.g. httpfs) otherwise
@@ -194,9 +198,6 @@ shared_ptr<AttachedDatabase> DatabaseManager::AttachDatabase(ClientContext &cont
 		// we only need to prevent duplicate opening of DuckDB files
 		// if this is not a DuckDB file but e.g. a CSV or Parquet file, we don't need to do this duplicate protection
 		options.stored_database_path.reset();
-	}
-	if (AttachedDatabase::NameIsReserved(info.name)) {
-		throw BinderException("Attached database name %s cannot be used because it is a reserved name", info.name);
 	}
 	if (!extension.empty()) {
 		if (!ExtensionHelper::TryAutoLoadExtension(context, extension)) {
