@@ -57,6 +57,9 @@ unique_ptr<TableRef> ExpressionListRef::Copy() {
 	}
 	result->expected_names = expected_names;
 	result->expected_types = expected_types;
+	for (auto &bound_default : bound_defaults) {
+		result->bound_defaults.push_back(bound_default ? bound_default->Copy() : nullptr);
+	}
 	CopyProperties(*result);
 	return std::move(result);
 }

@@ -86,7 +86,15 @@ BoundStatement Binder::Bind(ExpressionListRef &expr) {
 			} else {
 				binder.target_type = LogicalType(LogicalTypeId::INVALID);
 			}
-			auto bound_expr = binder.Bind(expression_list[val_idx]);
+			auto &value = expression_list[val_idx];
+			unique_ptr<Expression> bound_expr;
+			if (value->GetExpressionType() == ExpressionType::VALUE_DEFAULT && val_idx < expr.bound_defaults.size() &&
+			    expr.bound_defaults[val_idx]) {
+				bound_expr = BoundCastExpression::AddCastToType(context, expr.bound_defaults[val_idx]->Copy(),
+				                                                binder.target_type);
+			} else {
+				bound_expr = binder.Bind(value);
+			}
 			list.push_back(std::move(bound_expr));
 		}
 		values.push_back(std::move(list));
