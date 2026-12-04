@@ -8,6 +8,7 @@
 #include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
 #include "duckdb/planner/operator/logical_merge_into.hpp"
 #include "duckdb/planner/operator/logical_projection.hpp"
+#include "duckdb/planner/expression/bound_cast_expression.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
 #include "duckdb/planner/expression_binder/insert_binder.hpp"
@@ -133,8 +134,13 @@ Binder::BindMergeAction(LogicalMergeInto &merge_into, TableCatalogEntry &table, 
 			InsertBinder insert_binder(*this, context);
 			insert_binder.target_type = table.GetExpectedTypeForInsert(column);
 
-			TryReplaceDefaultExpression(action.expressions[i], column);
-			auto insert_expr = insert_binder.Bind(action.expressions[i]);
+			unique_ptr<Expression> insert_expr;
+			if (action.expressions[i]->GetExpressionType() == ExpressionType::VALUE_DEFAULT) {
+				insert_expr = BoundCastExpression::AddCastToType(
+				    context, merge_into.bound_defaults[column.StorageOid()]->Copy(), insert_binder.target_type);
+			} else {
+				insert_expr = insert_binder.Bind(action.expressions[i]);
+			}
 			auto insert_type = insert_expr->GetReturnType();
 			auto expr_index = ColumnBinding::PushExpression(expressions, std::move(insert_expr));
 			insert_bindings.emplace_back(proj_index, expr_index);
