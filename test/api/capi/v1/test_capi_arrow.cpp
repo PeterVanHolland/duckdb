@@ -2,6 +2,8 @@
 #include "duckdb/common/arrow/arrow_wrapper.hpp"
 #include "duckdb/common/arrow/arrow_appender.hpp"
 #include "duckdb/common/arrow/arrow_converter.hpp"
+#include "duckdb/common/arrow/schema_metadata.hpp"
+#include "duckdb/common/string_util.hpp"
 #include "duckdb/common/types/arrow_string_view_type.hpp"
 
 using namespace duckdb;
@@ -1069,4 +1071,90 @@ TEST_CASE("Test C-API Arrow round trip of timestamps below the first midnight of
 	duckdb_destroy_arrow_options(&arrow_options);
 	duckdb_destroy_data_chunk(&chunk);
 	duckdb_destroy_result(&result);
+}
+
+// The conversion of an extension type with one storage format reads the layout of that format
+TEST_CASE("Test C-API Arrow extension types on another storage format", "[capi][arrow]") {
+	CAPITester tester;
+	REQUIRE(tester.OpenDatabase(nullptr));
+
+	struct ExtensionColumn {
+		ArrowSchemaMetadata metadata;
+		const char *format;
+		const char *name;
+		bool supported;
+	};
+	const vector<ExtensionColumn> columns = {
+	    {ArrowSchemaMetadata::ArrowCanonicalType("arrow.uuid"), "n", "arrow.uuid", false},
+	    {ArrowSchemaMetadata::ArrowCanonicalType("arrow.uuid"), "c", "arrow.uuid", false},
+	    {ArrowSchemaMetadata::ArrowCanonicalType("arrow.uuid"), "w:8", "arrow.uuid", false},
+	    {ArrowSchemaMetadata::ArrowCanonicalType("arrow.bool8"), "u", "arrow.bool8", false},
+	    {ArrowSchemaMetadata::NonCanonicalType("hugeint", "DuckDB"), "l", "DuckDB hugeint", false},
+	    {ArrowSchemaMetadata::NonCanonicalType("uhugeint", "DuckDB"), "w:8", "DuckDB uhugeint", false},
+	    {ArrowSchemaMetadata::NonCanonicalType("time_tz", "DuckDB"), "w:16", "DuckDB time_tz", false},
+	    {ArrowSchemaMetadata::ArrowCanonicalType("arrow.bool8"), "c", "arrow.bool8", true},
+	    {ArrowSchemaMetadata::NonCanonicalType("hugeint", "DuckDB"), "w:16", "DuckDB hugeint", true},
+	    {ArrowSchemaMetadata::NonCanonicalType("uhugeint", "DuckDB"), "w:16", "DuckDB uhugeint", true},
+	    {ArrowSchemaMetadata::NonCanonicalType("time_tz", "DuckDB"), "w:8", "DuckDB time_tz", true},
+	    {ArrowSchemaMetadata::ArrowCanonicalType("arrow.uuid"), "w:16", "arrow.uuid", true},
+	};
+	for (auto &column : columns) {
+		auto metadata = column.metadata.SerializeMetadata();
+		ArrowSchema child_schema = {};
+		child_schema.format = column.format;
+		child_schema.name = "a";
+		child_schema.metadata = metadata.get();
+		child_schema.release = ReleaseUnalignedSchema;
+		ArrowSchema *children[] = {&child_schema};
+		ArrowSchema schema = {};
+		schema.format = "+s";
+		schema.n_children = 1;
+		schema.children = children;
+		schema.release = ReleaseUnalignedSchema;
+
+		duckdb_arrow_converted_schema converted = nullptr;
+		auto err = duckdb_schema_from_arrow(tester.connection, &schema, &converted);
+		if (!column.supported) {
+			REQUIRE(err != nullptr);
+			REQUIRE(StringUtil::Contains(duckdb_error_data_message(err), column.name));
+			duckdb_destroy_error_data(&err);
+			continue;
+		}
+		REQUIRE(err == nullptr);
+		if (string(column.name) != "arrow.uuid") {
+			duckdb_destroy_arrow_converted_schema(&converted);
+			continue;
+		}
+
+		uint8_t uuid[16] = {0};
+		uuid[15] = 1;
+		const void *child_buffers[] = {nullptr, uuid};
+		ArrowArray child_array = {};
+		child_array.length = 1;
+		child_array.n_buffers = 2;
+		child_array.buffers = child_buffers;
+		child_array.release = ReleaseUnalignedArray;
+		ArrowArray *arrays[] = {&child_array};
+		const void *struct_buffers[] = {nullptr};
+		ArrowArray array = {};
+		array.length = 1;
+		array.n_buffers = 1;
+		array.buffers = struct_buffers;
+		array.n_children = 1;
+		array.children = arrays;
+		array.release = ReleaseUnalignedArray;
+
+		duckdb_data_chunk chunk = nullptr;
+		REQUIRE(duckdb_data_chunk_from_arrow(tester.connection, &array, converted, &chunk) == nullptr);
+		REQUIRE_NO_FAIL(tester.Query("CREATE TABLE uuids (u UUID)"));
+		duckdb_appender appender;
+		REQUIRE(duckdb_appender_create(tester.connection, nullptr, "uuids", &appender) == DuckDBSuccess);
+		REQUIRE(duckdb_append_data_chunk(appender, chunk) == DuckDBSuccess);
+		REQUIRE(duckdb_appender_destroy(&appender) == DuckDBSuccess);
+		auto result = tester.Query("SELECT u::VARCHAR FROM uuids");
+		REQUIRE_NO_FAIL(*result);
+		REQUIRE(result->Fetch<string>(0, 0) == "00000000-0000-0000-0000-000000000001");
+		duckdb_destroy_data_chunk(&chunk);
+		duckdb_destroy_arrow_converted_schema(&converted);
+	}
 }
