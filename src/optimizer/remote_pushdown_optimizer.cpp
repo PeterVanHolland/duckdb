@@ -248,6 +248,7 @@ void RemotePushdownOptimizer::Rewrite(unique_ptr<SQLStatement> &statement) {
 		return;
 	}
 	FinishPushdown(statement, result);
+	RestoreFoldedExpressions();
 }
 
 CatalogPushdownResult RemotePushdownOptimizer::Rewrite(QueryNode &node) {
@@ -440,7 +441,9 @@ CatalogPushdownResult RemotePushdownOptimizer::RewriteNode(InsertQueryNode &node
 	auto result = target_optimizer.Rewrite(target_ref);
 	if (node.select_statement) {
 		RemotePushdownOptimizer select_optimizer(this);
+		auto fold_start = pushdown_state.folded_expressions.size();
 		auto select_result = select_optimizer.Rewrite(*node.select_statement->node);
+		auto fold_end = pushdown_state.folded_expressions.size();
 		result = Merge(std::move(result), select_result);
 		if (select_result.reference_type == CatalogReferenceType::SINGLE_REMOTE_CATALOG) {
 			bool push_select_only = result.reference_type != CatalogReferenceType::SINGLE_REMOTE_CATALOG;
@@ -449,7 +452,7 @@ CatalogPushdownResult RemotePushdownOptimizer::RewriteNode(InsertQueryNode &node
 				push_select_only = true;
 			}
 			if (push_select_only) {
-				FinishPushdown(node.select_statement->node, select_result);
+				FinishPushdown(node.select_statement->node, select_result, fold_start, fold_end);
 			}
 		}
 	}
@@ -558,13 +561,18 @@ CatalogPushdownResult RemotePushdownOptimizer::RewriteNode(SetOperationNode &nod
 	// Rewrite each child independently so we can push down individual children if needed
 	vector<CatalogPushdownResult> child_results;
 	child_results.reserve(node.children.size());
+	// the folded expressions of child i end where those of child i + 1 start
+	vector<idx_t> child_fold_starts;
+	child_fold_starts.reserve(node.children.size() + 1);
 	auto result = CatalogPushdownResult::NoCatalogReference();
 	for (auto &child : node.children) {
 		RemotePushdownOptimizer child_optimizer(this);
+		child_fold_starts.push_back(pushdown_state.folded_expressions.size());
 		auto child_result = child_optimizer.Rewrite(*child);
 		result = Merge(std::move(result), child_result);
 		child_results.push_back(child_result);
 	}
+	child_fold_starts.push_back(pushdown_state.folded_expressions.size());
 
 	// Check result modifiers (ORDER BY / LIMIT on the set operation itself)
 	bool has_expression_modifiers = false;
@@ -618,7 +626,7 @@ CatalogPushdownResult RemotePushdownOptimizer::RewriteNode(SetOperationNode &nod
 		return result;
 	}
 	for (idx_t i = 0; i < node.children.size(); i++) {
-		FinishPushdown(node.children[i], child_results[i]);
+		FinishPushdown(node.children[i], child_results[i], child_fold_starts[i], child_fold_starts[i + 1]);
 	}
 	return result;
 }
@@ -689,11 +697,13 @@ CatalogPushdownResult RemotePushdownOptimizer::RewriteCreateInfo(CreateInfo &inf
 	// else a CREATE carries (column types and defaults, constraints, view / macro bodies, ...) is shipped
 	// verbatim: whether the statement can be pushed is decided by the target catalog alone
 	RemotePushdownOptimizer child_optimizer(this);
+	auto fold_start = pushdown_state.folded_expressions.size();
 	auto result = child_optimizer.Rewrite(*table_info.query->node);
+	auto fold_end = pushdown_state.folded_expressions.size();
 	if (result.reference_type == CatalogReferenceType::SINGLE_REMOTE_CATALOG &&
 	    (target.reference_type != CatalogReferenceType::SINGLE_REMOTE_CATALOG || target.catalog != result.catalog)) {
 		// the table itself is not created in the remote catalog - push down only the query that fills it
-		FinishPushdown(table_info.query->node, result);
+		FinishPushdown(table_info.query->node, result, fold_start, fold_end);
 	}
 	return result;
 }
@@ -1196,7 +1206,9 @@ RemotePushdownOptimizer::TryConstantFold(unique_ptr<ParsedExpression> &expr) {
 	// preserve the name DuckDB would generate for the original expression
 	folded->SetAlias(expr->GetAlias().empty() ? Identifier(expr->ToString()) : expr->GetAlias());
 	folded->SetQueryLocation(expr->GetQueryLocation());
-	expr = std::move(folded);
+	std::swap(expr, folded);
+	// the original is put back if this part of the statement is not pushed down
+	pushdown_state.folded_expressions.emplace_back(expr, std::move(folded));
 	return ConstantFoldResult::FOLDED;
 }
 
@@ -1856,6 +1868,7 @@ void RemotePushdownOptimizer::FinishPushdown(unique_ptr<SQLStatement> &statement
 	if (result.reference_type != CatalogReferenceType::SINGLE_REMOTE_CATALOG) {
 		return;
 	}
+	KeepFoldedExpressions(0, pushdown_state.folded_expressions.size());
 	// Strip the catalog name so the remote server doesn't recursively re-push
 	StripCatalogName(*statement, result.catalog->GetName());
 	auto node = GetNodeFromStatement(*statement);
@@ -1875,7 +1888,8 @@ void RemotePushdownOptimizer::FinishPushdown(unique_ptr<SQLStatement> &statement
 	statement = WrapRemoteRef(result.catalog->RemoteExecute(binder.context, std::move(statement)));
 }
 
-void RemotePushdownOptimizer::FinishPushdown(unique_ptr<QueryNode> &node, CatalogPushdownResult result) {
+void RemotePushdownOptimizer::FinishPushdown(unique_ptr<QueryNode> &node, CatalogPushdownResult result,
+                                             idx_t fold_start, idx_t fold_end) {
 	if (result.reference_type != CatalogReferenceType::SINGLE_REMOTE_CATALOG) {
 		return;
 	}
@@ -1893,11 +1907,30 @@ void RemotePushdownOptimizer::FinishPushdown(unique_ptr<QueryNode> &node, Catalo
 			}
 		}
 	}
+	KeepFoldedExpressions(fold_start, fold_end);
 	StripCatalogName(*node, result.catalog->GetName());
 	auto select_node = make_uniq<SelectNode>();
 	select_node->select_list.push_back(make_uniq<StarExpression>());
 	select_node->from_table = CreateRemoteFunctionRef(result, std::move(node));
 	node = std::move(select_node);
+}
+
+void RemotePushdownOptimizer::KeepFoldedExpressions(idx_t fold_start, idx_t fold_end) {
+	for (idx_t i = fold_start; i < fold_end; i++) {
+		pushdown_state.folded_expressions[i].original.reset();
+	}
+}
+
+void RemotePushdownOptimizer::RestoreFoldedExpressions() {
+	// in reverse, an expression that was folded later can hold the place of an earlier one
+	auto &folded_expressions = pushdown_state.folded_expressions;
+	for (idx_t i = folded_expressions.size(); i > 0; i--) {
+		auto &folded = folded_expressions[i - 1];
+		if (folded.original) {
+			folded.location.get() = std::move(folded.original);
+		}
+	}
+	folded_expressions.clear();
 }
 
 } // namespace duckdb
