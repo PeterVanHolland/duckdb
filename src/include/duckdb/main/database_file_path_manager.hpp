@@ -11,6 +11,7 @@
 #include "duckdb/common/common.hpp"
 #include "duckdb/common/mutex.hpp"
 #include "duckdb/common/case_insensitive_map.hpp"
+#include "duckdb/common/identifier.hpp"
 #include "duckdb/common/enums/on_create_conflict.hpp"
 #include "duckdb/common/enums/access_mode.hpp"
 #include "duckdb/common/reference_map.hpp"
@@ -27,8 +28,13 @@ struct DatabasePathInfo {
 
 	string name;
 	AccessMode access_mode;
-	reference_set_t<DatabaseManager> attached_databases;
+	//! How often each database manager has the path attached under a name
+	reference_map_t<DatabaseManager, identifier_map_t<idx_t>> attached_databases;
 	idx_t reference_count = 1;
+
+	bool IsAttached(DatabaseManager &manager, const Identifier &name_p) const;
+	void Attach(DatabaseManager &manager, const Identifier &name_p);
+	void Detach(DatabaseManager &manager, const Identifier &name_p);
 };
 
 //! The DatabaseFilePathManager is used to ensure we only ever open a single database file once
@@ -40,7 +46,10 @@ public:
 	//! Erase a database path - indicating we are done with using it
 	void EraseDatabasePath(const string &path);
 	//! Called when a database is detached, but before it is fully finished being used
-	void DetachDatabase(DatabaseManager &manager, const string &path);
+	void DetachDatabase(DatabaseManager &manager, const string &path, const Identifier &name);
+	//! Called when an attached database gets another name
+	void RenameDatabase(DatabaseManager &manager, const string &path, const Identifier &old_name,
+	                    const Identifier &new_name);
 	//! Whether the (canonicalized) path is in use by an attached database
 	bool IsDatabasePath(const string &path) const;
 
