@@ -1,10 +1,10 @@
 # name: test/sql/copy/parquet/deprecated_stats_order_bounds.test
-# description: Deprecated min and max are bounds only of columns that a signed comparison orders
+# description: Deprecated min and max are bounds only of columns that a signed comparison orders, or when equal
 # group: [parquet]
 
 require parquet
 
-# byte arrays have no bounds
+# byte arrays whose min and max differ have no bounds
 query I
 SELECT stats(value) FROM '{DATA_DIR}/parquet-testing/decimal/fixed_length_decimal.parquet' LIMIT 1
 ----
@@ -31,11 +31,17 @@ SELECT stats(s) FROM '{DATA_DIR}/parquet-testing/string_deprecated_stats.parquet
 ----
 {'has_no_null': true, 'has_null': false, 'has_unicode': true}
 
-# neither have unsigned integers
+# neither have unsigned integers, the min and max of the first row group differ
 query I
 SELECT stats(u) FROM '{DATA_DIR}/parquet-testing/uint32_deprecated_stats.parquet' LIMIT 1
 ----
 {'has_no_null': true, 'has_null': false}
+
+# the second row group keeps its equal min and max of 1, so a filter above them skips it
+query II
+EXPLAIN ANALYZE SELECT count(*) FROM '{DATA_DIR}/parquet-testing/uint32_deprecated_stats.parquet' WHERE u > 1
+----
+analyzed_plan	<REGEX>:(?s).*Row Groups Scanned: 1 / 2.*
 
 # signed integers, doubles and decimals in integers keep the deprecated bounds
 query I

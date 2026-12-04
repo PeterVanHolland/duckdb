@@ -1,5 +1,5 @@
 # name: test/sql/copy/parquet/deprecated_stats_order.test
-# description: The deprecated min and max of byte arrays and unsigned integers do not prune row groups or fold filters
+# description: Deprecated min and max of byte arrays and unsigned integers prune or fold filters only when equal
 # group: [parquet]
 
 require parquet
@@ -117,3 +117,10 @@ SELECT (SELECT count(*) FROM '{DATA_DIR}/parquet-testing/uint32_deprecated_stats
        (SELECT count(*) FROM '{DATA_DIR}/parquet-testing/uint32_deprecated_stats.parquet' WHERE u >= 1)
 ----
 1024	1024	2048	3072
+
+# the second row group holds only the value 1, filters that skip it on its equal min and max still read the first
+query II
+SELECT (SELECT count(*) FROM '{DATA_DIR}/parquet-testing/uint32_deprecated_stats.parquet' WHERE u > 1),
+       (SELECT count(*) FROM '{DATA_DIR}/parquet-testing/uint32_deprecated_stats.parquet' WHERE u < 1)
+----
+1024	1024
