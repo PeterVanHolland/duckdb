@@ -198,6 +198,7 @@ MacroFunction &ExpressionBinder::UnfoldMacroExpression(FunctionExpression &funct
 	{
 		macro_binding = new_macro_binding.get();
 		auto dummy_binder = Binder::CreateBinder(context);
+		dummy_binder->EntryRetriever().SetAtClause(binder.EntryRetriever().GetAtClause());
 		dummy_binder->macro_binding = new_macro_binding.get();
 		ExpressionBinder::QualifyColumnNames(*dummy_binder, macro_body);
 		vector<identifier_set_t> lambda_params;
