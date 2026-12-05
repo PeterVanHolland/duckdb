@@ -84,23 +84,31 @@ unique_ptr<BaseStatistics> ParquetStatisticsUtils::CreateNumericStats(const Logi
 
 	// for reasons unknown to science, Parquet defines *both* `min` and `min_value` as well as `max` and
 	// `max_value`. All are optional. such elegance.
-	Value min;
-	Value max;
 	const bool use_deprecated = CanUseDeprecatedMinMax(schema_ele, parquet_stats);
+	bool has_min = true;
+	bool has_max = true;
+	string min_stats;
+	string max_stats;
 	if (parquet_stats.__isset.min_value) {
-		min = ParquetStatisticsUtils::ConvertValue(type, schema_ele, parquet_stats.min_value);
+		min_stats = parquet_stats.min_value;
 	} else if (use_deprecated && parquet_stats.__isset.min) {
-		min = ParquetStatisticsUtils::ConvertValue(type, schema_ele, parquet_stats.min);
+		min_stats = parquet_stats.min;
 	} else {
-		min = Value(type);
+		has_min = false;
 	}
 	if (parquet_stats.__isset.max_value) {
-		max = ParquetStatisticsUtils::ConvertValue(type, schema_ele, parquet_stats.max_value);
+		max_stats = parquet_stats.max_value;
 	} else if (use_deprecated && parquet_stats.__isset.max) {
-		max = ParquetStatisticsUtils::ConvertValue(type, schema_ele, parquet_stats.max);
+		max_stats = parquet_stats.max;
 	} else {
-		max = Value(type);
+		has_max = false;
 	}
+	if (!ParquetStatisticsUtils::BoundsKeepOrder(type, schema_ele, has_min, min_stats, has_max, max_stats)) {
+		has_min = false;
+		has_max = false;
+	}
+	auto min = has_min ? ParquetStatisticsUtils::ConvertValue(type, schema_ele, min_stats) : Value(type);
+	auto max = has_max ? ParquetStatisticsUtils::ConvertValue(type, schema_ele, max_stats) : Value(type);
 	NumericStats::SetMin(stats, min);
 	NumericStats::SetMax(stats, max);
 	return stats.ToUnique();
@@ -165,6 +173,70 @@ bool ParquetStatisticsUtils::CanHaveNaN(const duckdb_parquet::Statistics &parque
 		return parquet_stats.nan_count != 0;
 	}
 	return can_have_nan;
+}
+
+//! The raw value of a bound of a TIME column, which is stored in 4 or in 8 bytes
+static bool TryLoadTimeBound(const std::string &stats, int64_t &result) {
+	auto stats_data = const_data_ptr_cast(stats.c_str());
+	if (stats.size() == sizeof(int32_t)) {
+		result = Load<int32_t>(stats_data);
+		return true;
+	}
+	if (stats.size() == sizeof(int64_t)) {
+		result = Load<int64_t>(stats_data);
+		return true;
+	}
+	return false;
+}
+
+static int64_t TimeUnitsPerDay(const ParquetColumnSchema &schema_ele) {
+	switch (schema_ele.type_info) {
+	case ParquetExtraTypeInfo::UNIT_MS:
+		return Interval::MSECS_PER_SEC * Interval::SECS_PER_DAY;
+	case ParquetExtraTypeInfo::UNIT_NS:
+		return Interval::NANOS_PER_DAY;
+	case ParquetExtraTypeInfo::UNIT_MICROS:
+	default:
+		return Interval::MICROS_PER_DAY;
+	}
+}
+
+//! Whether the Bloom filter of a TIME adjusted to UTC holds the hashes of the constants that it is probed with.
+//! Those are times from 00:00:00 to below 24:00:00, the filter holds the raw values of the column chunk
+static bool TimeTZBloomFilterIsUsable(const ParquetColumnSchema &schema_ele,
+                                      const duckdb_parquet::ColumnMetaData &column_meta_data) {
+	auto &stats = column_meta_data.statistics;
+	if (!column_meta_data.__isset.statistics || !(stats.__isset.min_value || stats.__isset.min) ||
+	    !(stats.__isset.max_value || stats.__isset.max)) {
+		return false;
+	}
+	int64_t raw_min;
+	int64_t raw_max;
+	if (!TryLoadTimeBound(stats.__isset.min_value ? stats.min_value : stats.min, raw_min) ||
+	    !TryLoadTimeBound(stats.__isset.max_value ? stats.max_value : stats.max, raw_max)) {
+		return false;
+	}
+	return raw_min >= 0 && raw_max < TimeUnitsPerDay(schema_ele);
+}
+
+bool ParquetStatisticsUtils::BoundsKeepOrder(const LogicalType &type, const ParquetColumnSchema &schema_ele,
+                                             bool min_is_set, const std::string &min, bool max_is_set,
+                                             const std::string &max) {
+	if (type.id() != LogicalTypeId::TIME_TZ) {
+		return true;
+	}
+	// the reader wraps the values into one day, which reorders them across a day boundary
+	if (!min_is_set || !max_is_set) {
+		// one bound alone does not tell on which side of a boundary the other values are
+		return false;
+	}
+	int64_t raw_min;
+	int64_t raw_max;
+	if (!TryLoadTimeBound(min, raw_min) || !TryLoadTimeBound(max, raw_max)) {
+		// ConvertValue reports a bound of another size
+		return true;
+	}
+	return ParquetTimeTZKeepsOrder(raw_min, raw_max, TimeUnitsPerDay(schema_ele));
 }
 
 Value ParquetStatisticsUtils::ConvertValue(const LogicalType &type, const ParquetColumnSchema &schema_ele,
@@ -313,11 +385,7 @@ Value ParquetStatisticsUtils::ConvertValueInternal(const LogicalType &type, cons
 		return Value::DATE(date_t(Load<int32_t>(stats_data)));
 	case LogicalTypeId::TIME: {
 		int64_t val;
-		if (stats.size() == sizeof(int32_t)) {
-			val = Load<int32_t>(stats_data);
-		} else if (stats.size() == sizeof(int64_t)) {
-			val = Load<int64_t>(stats_data);
-		} else {
+		if (!TryLoadTimeBound(stats, val)) {
 			throw InvalidInputException("Incorrect stats size for type TIME");
 		}
 		switch (schema_ele.type_info) {
@@ -349,11 +417,7 @@ Value ParquetStatisticsUtils::ConvertValueInternal(const LogicalType &type, cons
 	}
 	case LogicalTypeId::TIME_TZ: {
 		int64_t val;
-		if (stats.size() == sizeof(int32_t)) {
-			val = Load<int32_t>(stats_data);
-		} else if (stats.size() == sizeof(int64_t)) {
-			val = Load<int64_t>(stats_data);
-		} else {
+		if (!TryLoadTimeBound(stats, val)) {
 			throw InvalidInputException("Incorrect stats size for type TIMETZ");
 		}
 		switch (schema_ele.type_info) {
@@ -1315,6 +1379,9 @@ bool ParquetStatisticsUtils::BloomFilterExcludes(
     const ParquetReader &reader, int16_t row_group_ordinal, idx_t column_ordinal) {
 	if (!HasFilterConstants(duckdb_filter, hash_strategy) || !column_meta_data.__isset.bloom_filter_offset ||
 	    column_meta_data.bloom_filter_offset <= 0) {
+		return false;
+	}
+	if (schema.type.id() == LogicalTypeId::TIME_TZ && !TimeTZBloomFilterIsUsable(schema, column_meta_data)) {
 		return false;
 	}
 	optional_ptr<const duckdb_parquet::FileCryptoMetaData> file_crypto_metadata;

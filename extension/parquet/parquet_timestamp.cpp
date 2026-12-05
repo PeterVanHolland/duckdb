@@ -161,6 +161,14 @@ static T ParquetWrapTime(const T &raw, const T day) {
 	return modulus + (modulus < 0) * day;
 }
 
+bool ParquetTimeTZKeepsOrder(const int64_t &raw_min, const int64_t &raw_max, const int64_t day) {
+	// 24:00:00 is not wrapped and belongs to the day that it ends
+	auto day_of = [&](const int64_t &raw) {
+		return raw == day ? 0 : raw / day - (raw % day < 0);
+	};
+	return day_of(raw_min) == day_of(raw_max);
+}
+
 dtime_t ParquetMsIntToTime(const int32_t &raw_millis) {
 	CheckParquetTime(raw_millis, Interval::MSECS_PER_SEC * Interval::SECS_PER_DAY);
 	return Time::FromTimeMs(raw_millis);
