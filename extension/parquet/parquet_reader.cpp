@@ -26,6 +26,7 @@
 #include "parquet_prefetch_cost_model.hpp"
 #include "duckdb/common/encryption_state.hpp"
 #include "duckdb/common/helper.hpp"
+#include "duckdb/common/operator/add.hpp"
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/planner/table_filter.hpp"
 #include "duckdb/storage/object_cache.hpp"
@@ -1919,11 +1920,6 @@ void ParquetReader::PrepareRowGroupBuffer(ClientContext &context, ParquetReaderS
 		                                       GetGroup(state).ordinal);
 	}
 
-	if (group.num_rows < 0) {
-		throw InvalidInputException("Failed to read file \"%s\": metadata is corrupt. Row group has invalid "
-		                            "number of rows (%lld)",
-		                            GetFileName(), group.num_rows);
-	}
 	auto row_group_num_rows = NumericCast<idx_t>(group.num_rows);
 
 	if (filters && row_group_num_rows > 0 && state.offset_in_group == row_group_num_rows) {
@@ -2445,18 +2441,27 @@ struct ParquetPartitionRowGroup : public PartitionRowGroup {
 void ParquetReader::GetPartitionStats(const duckdb_parquet::FileMetaData &metadata, vector<PartitionStatistics> &result,
                                       optional_ptr<ParquetColumnSchema> root_schema,
                                       optional_ptr<ParquetOptions> parquet_options) {
-	idx_t offset = 0;
+	int64_t offset = 0;
 	for (idx_t i = 0; i < metadata.row_groups.size(); i++) {
 		auto &row_group = metadata.row_groups[i];
+		if (row_group.num_rows < 0) {
+			throw InvalidInputException("Parquet metadata is corrupt. Row group has invalid number of rows (%lld)",
+			                            row_group.num_rows);
+		}
+		// the counts of the row groups are added up to a BIGINT
+		int64_t next_offset;
+		if (!TryAddOperator::Operation(offset, row_group.num_rows, next_offset)) {
+			throw InvalidInputException("Parquet metadata is corrupt. Row groups have invalid total number of rows");
+		}
 		PartitionStatistics partition_stats;
-		partition_stats.row_start = offset;
-		partition_stats.count = row_group.num_rows;
+		partition_stats.row_start = NumericCast<idx_t>(offset);
+		partition_stats.count = NumericCast<idx_t>(row_group.num_rows);
 		partition_stats.count_type = CountType::COUNT_EXACT;
 		if (root_schema && parquet_options) {
 			partition_stats.partition_row_group =
 			    make_shared_ptr<ParquetPartitionRowGroup>(metadata, root_schema, parquet_options, i);
 		}
-		offset += row_group.num_rows;
+		offset = next_offset;
 		result.push_back(partition_stats);
 	}
 }
@@ -2592,6 +2597,12 @@ ParquetPrefetchStrategy ParquetReader::RegisterRowGroupReads(ClientContext &cont
 	state.group_offset = GetRowGroupOffset(*this, state.group_index);
 
 	auto &group = GetGroup(state);
+	// validate the row count even when no columns are read
+	if (group.num_rows < 0) {
+		throw InvalidInputException("Failed to read file \"%s\": metadata is corrupt. Row group has invalid "
+		                            "number of rows (%lld)",
+		                            GetFileName(), group.num_rows);
+	}
 	// rule the row group out on the statistics of all filters before any column reads a Bloom filter
 	if (filters && group.num_rows > 0 && FiltersExcludeRowGroup(context, state, false)) {
 		rows_read += NumericCast<idx_t>(group.num_rows);
