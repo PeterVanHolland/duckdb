@@ -154,11 +154,13 @@ BindResult BaseSelectBinder::BindWindowExpression(WindowExpression &window, idx_
 	if (!entry ||
 	    (entry->type != CatalogType::AGGREGATE_FUNCTION_ENTRY && entry->type != CatalogType::WINDOW_FUNCTION_ENTRY)) {
 		//	Not an aggregate or window function: Look it up to generate error
-		Catalog::GetEntry<AggregateFunctionCatalogEntry>(context,
-		                                                 QualifiedName(window.GetQualifiedName().Catalog(),
-		                                                               window.GetQualifiedName().Schema(),
-		                                                               window.FunctionName()),
-		                                                 error_context);
+		EntryLookupInfo aggregate_lookup(CatalogType::AGGREGATE_FUNCTION_ENTRY, window.GetQualifiedName(),
+		                                 error_context);
+		entry = GetCatalogEntry(aggregate_lookup, OnEntryNotFound::THROW_EXCEPTION);
+		if (entry->type != CatalogType::AGGREGATE_FUNCTION_ENTRY && entry->type != CatalogType::WINDOW_FUNCTION_ENTRY) {
+			throw CatalogException(error_context, "%s is not an %s", window.FunctionName().GetIdentifierName(),
+			                       AggregateFunctionCatalogEntry::Name);
+		}
 	}
 
 	// If we have range expressions, then only one order by clause is allowed.
