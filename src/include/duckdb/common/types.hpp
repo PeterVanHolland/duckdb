@@ -26,6 +26,7 @@ class Value;
 class TypeCatalogEntry;
 class Vector;
 class ClientContext;
+class Binder;
 class DecimalWidthLimit;
 class ParsedExpression;
 class CoordinateReferenceSystem;
@@ -728,9 +729,11 @@ DUCKDB_API string LogicalTypeIdToString(LogicalTypeId type);
 
 DUCKDB_API LogicalTypeId TransformStringToLogicalTypeId(const string &str);
 
-//! Parses and binds a type from its SQL text, binding decimals within the limit, if one is given
+//! Parses and binds a type from its SQL text, binding decimals within the limit, if one is given.
+//! The names of the type are resolved with the binder, if one is given
 DUCKDB_API LogicalType TransformStringToLogicalType(const string &str, ClientContext &context,
-                                                   optional_ptr<const DecimalWidthLimit> decimal_width_limit = nullptr);
+                                                   optional_ptr<const DecimalWidthLimit> decimal_width_limit = nullptr,
+                                                   optional_ptr<Binder> binder = nullptr);
 
 //! The PhysicalType used by the row identifiers column
 extern const PhysicalType ROW_TYPE;
