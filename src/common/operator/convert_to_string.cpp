@@ -12,6 +12,16 @@ string StandardStringCast(T input) {
 	return StringCast::Operation(input, heap).GetString();
 }
 
+//! A timestamp of seconds or milliseconds as a TIMESTAMP, or as its number when a TIMESTAMP cannot hold it
+template <class T>
+string TimestampUnitToString(T input) {
+	timestamp_t micros;
+	if (!TryCast::Operation(input, micros)) {
+		return to_string(input.value);
+	}
+	return StandardStringCast(micros);
+}
+
 template <>
 string ConvertToString::Operation(bool input) {
 	return StandardStringCast(input);
@@ -86,8 +96,11 @@ string ConvertToString::Operation(timestamp_ns_t input) {
 }
 template <>
 string ConvertToString::Operation(timestamp_ms_t input) {
-	StringHeap heap;
-	return CastFromTimestampMS::Operation(input, heap).GetString();
+	return TimestampUnitToString(input);
+}
+template <>
+string ConvertToString::Operation(timestamp_sec_t input) {
+	return TimestampUnitToString(input);
 }
 template <>
 string ConvertToString::Operation(timestamp_tz_t input) {
