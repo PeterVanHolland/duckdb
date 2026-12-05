@@ -1,0 +1,131 @@
+# name: test/sql/optimizer/temporal_cast_infinity.test
+# description: The relaxed filter of a temporal cast does not move an infinite bound
+# group: [optimizer]
+
+require icu
+
+statement ok
+SET timezone='UTC';
+
+statement ok
+CREATE TABLE dates (id INTEGER, d DATE);
+
+statement ok
+INSERT INTO dates VALUES (1, DATE '2020-01-01'), (2, DATE '-infinity'), (3, NULL), (4, DATE 'infinity');
+
+# no bound is pushed for -infinity, the day before it is not a date
+query II
+EXPLAIN SELECT id FROM dates WHERE d >= TIMESTAMPTZ '-infinity';
+----
+physical_plan	<!REGEX>:.*(optional|5877642).*
+
+query I
+SELECT id FROM dates WHERE d >= TIMESTAMPTZ '-infinity' ORDER BY id;
+----
+1
+2
+4
+
+query I
+SELECT id FROM dates WHERE d > TIMESTAMPTZ '-infinity' ORDER BY id;
+----
+1
+4
+
+query I
+SELECT id FROM dates WHERE d::TIMESTAMPTZ = TIMESTAMPTZ '-infinity' ORDER BY id;
+----
+2
+
+# towards the finite dates -infinity is the bound itself
+query II
+EXPLAIN SELECT id FROM dates WHERE d <= TIMESTAMPTZ '-infinity';
+----
+physical_plan	<REGEX>:.*optional: \(d <= '-infinity'::DATE\).*
+
+query I
+SELECT id FROM dates WHERE d <= TIMESTAMPTZ '-infinity' ORDER BY id;
+----
+2
+
+# the same for infinity
+query II
+EXPLAIN SELECT id FROM dates WHERE d <= TIMESTAMPTZ 'infinity';
+----
+physical_plan	<!REGEX>:.*optional.*
+
+query II
+EXPLAIN SELECT id FROM dates WHERE d >= TIMESTAMPTZ 'infinity';
+----
+physical_plan	<REGEX>:.*optional: \(d >= 'infinity'::DATE\).*
+
+query I
+SELECT id FROM dates WHERE d <= TIMESTAMPTZ 'infinity' ORDER BY id;
+----
+1
+2
+4
+
+query I
+SELECT id FROM dates WHERE d < TIMESTAMPTZ 'infinity' ORDER BY id;
+----
+1
+2
+
+query I
+SELECT id FROM dates WHERE d::TIMESTAMPTZ = TIMESTAMPTZ 'infinity' ORDER BY id;
+----
+4
+
+query I
+SELECT id FROM dates WHERE d >= TIMESTAMPTZ 'infinity' ORDER BY id;
+----
+4
+
+# an infinite bound of a timestamp column is not moved either, a day after -infinity is not a TIMESTAMP_S
+statement ok
+CREATE TABLE seconds (id INTEGER, ts TIMESTAMP_S);
+
+statement ok
+INSERT INTO seconds VALUES (1, TIMESTAMP_S '2020-01-01 00:00:00'), (2, '-infinity'), (3, NULL), (4, 'infinity');
+
+query II
+EXPLAIN SELECT id FROM seconds WHERE ts::DATE <= DATE '-infinity';
+----
+physical_plan	<REGEX>:.*optional: \(ts <= '-infinity'::TIMESTAMP_S\).*
+
+query II
+EXPLAIN SELECT id FROM seconds WHERE ts::DATE >= DATE 'infinity';
+----
+physical_plan	<REGEX>:.*optional: \(ts >= 'infinity'::TIMESTAMP_S\).*
+
+query I
+SELECT id FROM seconds WHERE ts::DATE <= DATE '-infinity' ORDER BY id;
+----
+2
+
+query I
+SELECT id FROM seconds WHERE ts::DATE >= DATE 'infinity' ORDER BY id;
+----
+4
+
+query I
+SELECT id FROM seconds WHERE ts::DATE >= DATE '-infinity' ORDER BY id;
+----
+1
+2
+4
+
+# the smallest TIMESTAMP_NS sorts before -infinity and is finite, a lower bound of -infinity would lose it
+statement ok
+CREATE TABLE nanos AS SELECT make_timestamp_ns(-9223372036854775807::BIGINT - 1) AS ts;
+
+query II
+EXPLAIN SELECT count(*) FROM nanos WHERE ts::DATE >= DATE '-infinity';
+----
+physical_plan	<!REGEX>:.*optional.*
+
+query I
+SELECT count(*) FROM nanos WHERE ts::DATE >= DATE '-infinity';
+----
+1
