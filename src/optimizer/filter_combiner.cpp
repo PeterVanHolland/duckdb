@@ -882,27 +882,9 @@ static int64_t GetTemporalCastMargin(LogicalTypeId source, LogicalTypeId target)
 	}
 }
 
-//! Create a temporal Value from a raw int64 (or int32 for DATE) value.
-static Value MakeTemporalValue(LogicalTypeId type_id, int64_t result) {
-	switch (type_id) {
-	case LogicalTypeId::TIMESTAMP:
-		return Value::TIMESTAMP(timestamp_t(result));
-	case LogicalTypeId::TIMESTAMP_TZ:
-		return Value::TIMESTAMPTZ(timestamp_tz_t(result));
-	case LogicalTypeId::TIMESTAMP_TZ_NS:
-		return Value::TIMESTAMPTZNS(timestamp_tz_ns_t(result));
-	case LogicalTypeId::TIMESTAMP_MS:
-		return Value::TIMESTAMPMS(timestamp_ms_t(result));
-	case LogicalTypeId::TIMESTAMP_SEC:
-		return Value::TIMESTAMPSEC(timestamp_sec_t(result));
-	case LogicalTypeId::TIMESTAMP_NS:
-		return Value::TIMESTAMPNS(timestamp_ns_t(result));
-	case LogicalTypeId::DATE:
-		return Value::DATE(date_t(static_cast<int32_t>(std::max<int64_t>(
-		    std::min<int64_t>(result, NumericLimits<int32_t>::Maximum()), NumericLimits<int32_t>::Minimum()))));
-	default:
-		throw InternalException("MakeTemporalValue: unsupported type");
-	}
+//! Keep an infinite bound only when widening toward finite values.
+static bool KeepInfiniteBound(bool positive_infinity, int64_t margin) {
+	return positive_infinity != (margin > 0);
 }
 
 //! Adjust a temporal Value by margin (positive = widen upper bound, negative = widen lower bound).
@@ -931,17 +913,30 @@ static bool AdjustTemporalValue(Value &val, int64_t margin) {
 	case LogicalTypeId::TIMESTAMP_NS:
 		raw = val.GetValueUnsafe<timestamp_ns_t>().value;
 		break;
-	case LogicalTypeId::DATE:
-		raw = val.GetValueUnsafe<date_t>().days;
-		break;
+	case LogicalTypeId::DATE: {
+		auto date = val.GetValueUnsafe<date_t>();
+		if (!date.IsFinite()) {
+			return KeepInfiniteBound(date == date_t::infinity(), margin);
+		}
+		// refuses a result that is not a finite date
+		if (!TryAddOperator::Operation(date, NumericCast<int32_t>(margin), date)) {
+			return false;
+		}
+		val = Value::DATE(date);
+		return true;
+	}
 	default:
 		return false;
+	}
+	timestamp_t timestamp(raw);
+	if (!timestamp.IsFinite()) {
+		return KeepInfiniteBound(timestamp == timestamp_t::infinity(), margin);
 	}
 	int64_t result;
 	if (!TryAddOperator::Operation(raw, margin, result)) {
 		return false;
 	}
-	val = MakeTemporalValue(val.type().id(), result);
+	val = Value::Numeric(val.type(), result);
 	return true;
 }
 
