@@ -12,6 +12,7 @@
 #include "duckdb/common/case_insensitive_map.hpp"
 #include "duckdb/common/enums/catalog_type.hpp"
 #include "duckdb/common/optional_ptr.hpp"
+#include "duckdb/parser/parsed_expression.hpp"
 #include "duckdb/parser/qualified_name.hpp"
 #include "duckdb/parser/tokens.hpp"
 
@@ -77,10 +78,22 @@ struct ExpressionPushdownResult {
 	ExpressionFoldability foldability = ExpressionFoldability::NOT_FOLDABLE;
 };
 
+//! An expression that was constant-folded, and the place in the statement that it was taken from
+struct FoldedExpression {
+	FoldedExpression(unique_ptr<ParsedExpression> &location_p, unique_ptr<ParsedExpression> original_p)
+	    : location(location_p), original(std::move(original_p)) {
+	}
+
+	reference<unique_ptr<ParsedExpression>> location;
+	//! Empty once the part of the statement that holds the expression is pushed down
+	unique_ptr<ParsedExpression> original;
+};
+
 struct RemotePushdownState {
 	bool search_path_initialized = false;
 	vector<reference<Catalog>> remote_catalogs_in_search_path;
 	vector<CatalogSearchEntry> local_catalogs_in_search_path;
+	vector<FoldedExpression> folded_expressions;
 };
 
 class RemotePushdownOptimizer {
@@ -188,7 +201,12 @@ private:
 	void TrackLocalTable(const SubqueryRef &ref);
 
 	void FinishPushdown(unique_ptr<SQLStatement> &statement, CatalogPushdownResult result);
-	void FinishPushdown(unique_ptr<QueryNode> &node, CatalogPushdownResult result);
+	//! "fold_start" and "fold_end" delimit the expressions that were folded while the node was rewritten
+	void FinishPushdown(unique_ptr<QueryNode> &node, CatalogPushdownResult result, idx_t fold_start, idx_t fold_end);
+	//! Put the original expressions back in the parts of the statement that are not pushed down
+	void RestoreFoldedExpressions();
+	//! Keep the constant folding of a part of the statement that is pushed down
+	void KeepFoldedExpressions(idx_t fold_start, idx_t fold_end);
 	//! Wrap a table ref that produces a remote statement's result into "SELECT * FROM <ref>"
 	static unique_ptr<SelectStatement> WrapRemoteRef(unique_ptr<TableRef> ref);
 
