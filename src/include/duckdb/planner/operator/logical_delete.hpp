@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include "duckdb/common/table_column.hpp"
 #include "duckdb/planner/logical_operator.hpp"
 #include "duckdb/planner/bound_constraint.hpp"
 
@@ -38,6 +39,9 @@ public:
 	idx_t EstimateCardinality(ClientContext &context) override;
 	vector<TableIndex> GetTableIndex() const override;
 	string GetName() const override;
+
+	//! The virtual columns (e.g., rowid) that the delete returns, only DuckDB tables have them
+	virtual_column_map_t GetReturnedVirtualColumns() const;
 
 protected:
 	vector<ColumnBinding> GetColumnBindings() override;
