@@ -13,11 +13,18 @@
 #include "duckdb/planner/logical_operator.hpp"
 
 namespace duckdb {
+class LogicalComparisonJoin;
 
 //! Rewrites fully decorrelated DelimJoins into materialized CTEs.
 class DelimJoinCTERewriter {
 public:
 	static void Rewrite(Binder &binder, unique_ptr<LogicalOperator> &plan);
+	//! Whether a projection or filter between the delim join and the join with its delimiter domain reads the domain
+	//! column of one of the given delim join conditions besides passing it on. The walk has those operators from the
+	//! top, each with the domain column of every delim join condition below it.
+	static bool ReadsDomainColumns(const LogicalComparisonJoin &delim_join,
+	                               const vector<pair<reference<LogicalOperator>, vector<ColumnBinding>>> &walk,
+	                               const vector<idx_t> &condition_indexes);
 
 private:
 	explicit DelimJoinCTERewriter(Binder &binder);
