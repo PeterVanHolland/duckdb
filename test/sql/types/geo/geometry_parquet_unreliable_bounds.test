@@ -1,0 +1,80 @@
+# name: test/sql/types/geo/geometry_parquet_unreliable_bounds.test
+# description: Geometry bounding boxes of Parquet files written before DuckDB 2.0 can leave out values and are not used
+# group: [geo]
+
+require parquet
+
+# the rows 3, 99 and 103 hold a point, a point with a NaN coordinate and a point
+query I
+SELECT created_by
+FROM parquet_file_metadata('{DATA_DIR}/parquet-testing/geometry_nan_bbox_duckdb_*.parquet')
+ORDER BY file_name
+----
+DuckDB version v1.5.6 (build 069cc9f9b5)
+DuckDB version v2.0.0-alpha1 (build 2fc24d0cbd)
+DuckDB version v2.0.0-dev86984 (build 2fc24d0cbd)
+DuckDB version v2.0.0-dev87073 (build cb78397be6)
+DuckDB version v2.0.1 (build 8d78114e90)
+DuckDB version v2.1.0-dev84994 (build 2bb5316a8b)
+
+foreach writer 1_5_6 2_0_0_alpha1 2_0_0_dev86984 2_1_0_dev84994
+
+# the box of the file starts after the first row
+query II
+SELECT geo_bbox.xmin, geo_bbox.xmax
+FROM parquet_metadata('{DATA_DIR}/parquet-testing/geometry_nan_bbox_duckdb_{writer}.parquet')
+WHERE path_in_schema = 'xy'
+----
+103.0	103.0
+
+query II
+SELECT (SELECT list(id) FROM '{DATA_DIR}/parquet-testing/geometry_nan_bbox_duckdb_{writer}.parquet'
+        WHERE xy && 'POINT(3 1)'::GEOMETRY),
+       (SELECT list(id) FROM '{DATA_DIR}/parquet-testing/geometry_nan_bbox_duckdb_{writer}.parquet'
+        WHERE s.g && 'POINT(3 1)'::GEOMETRY)
+----
+[3]	[3]
+
+query II
+SELECT (SELECT list(id ORDER BY id) FROM '{DATA_DIR}/parquet-testing/geometry_nan_bbox_duckdb_{writer}.parquet'
+        WHERE vertex_extract(z, 'z') >= 100),
+       (SELECT list(id ORDER BY id) FROM '{DATA_DIR}/parquet-testing/geometry_nan_bbox_duckdb_{writer}.parquet'
+        WHERE vertex_extract(z, 'z') < 50)
+----
+[103]	[3]
+
+query II
+EXPLAIN SELECT id FROM '{DATA_DIR}/parquet-testing/geometry_nan_bbox_duckdb_{writer}.parquet'
+WHERE vertex_extract(z, 'x') > 1000
+----
+physical_plan	<!REGEX>:.*Empty Result.*
+
+# the geometry types of the file are still used
+query II
+EXPLAIN SELECT id FROM '{DATA_DIR}/parquet-testing/geometry_nan_bbox_duckdb_{writer}.parquet'
+WHERE vertex_extract(xy, 'z') IS NOT NULL
+----
+physical_plan	<REGEX>:.*Empty Result.*
+
+endloop
+
+# the first development version with the writer fix and DuckDB 2.0.1 wrote boxes that are used
+foreach writer 2_0_0_dev87073 2_0_1
+
+query II
+EXPLAIN SELECT id FROM '{DATA_DIR}/parquet-testing/geometry_nan_bbox_duckdb_{writer}.parquet'
+WHERE vertex_extract(z, 'x') > 1000
+----
+physical_plan	<REGEX>:.*Empty Result.*
+
+query III
+SELECT (SELECT list(id) FROM '{DATA_DIR}/parquet-testing/geometry_nan_bbox_duckdb_{writer}.parquet'
+        WHERE xy && 'POINT(3 1)'::GEOMETRY),
+       (SELECT list(id ORDER BY id) FROM '{DATA_DIR}/parquet-testing/geometry_nan_bbox_duckdb_{writer}.parquet'
+        WHERE vertex_extract(z, 'z') >= 100),
+       (SELECT list(id ORDER BY id) FROM '{DATA_DIR}/parquet-testing/geometry_nan_bbox_duckdb_{writer}.parquet'
+        WHERE vertex_extract(z, 'z') < 50)
+----
+[3]	[103]	[3]
+
+endloop
