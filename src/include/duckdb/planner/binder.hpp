@@ -749,10 +749,10 @@ private:
 	void BindInsertColumnList(TableCatalogEntry &table, vector<Identifier> &columns, bool default_values,
 	                          vector<LogicalIndex> &named_column_map, vector<LogicalType> &expected_types,
 	                          IndexVector<idx_t, PhysicalIndex> &column_index_map);
-	void TryReplaceDefaultExpression(unique_ptr<ParsedExpression> &expr, const ColumnDefinition &column);
 	void ExpandDefaultInValuesList(InsertQueryNode &node, TableCatalogEntry &table,
 	                               optional_ptr<ExpressionListRef> values_list,
-	                               const vector<LogicalIndex> &named_column_map);
+	                               const vector<LogicalIndex> &named_column_map,
+	                               optional_ptr<const vector<unique_ptr<Expression>>> bound_defaults = nullptr);
 
 	unique_ptr<LogicalOperator> ResolveInputProjection(LogicalInsert &insert,
 	                                                   const IndexVector<idx_t, PhysicalIndex> &column_index_map,

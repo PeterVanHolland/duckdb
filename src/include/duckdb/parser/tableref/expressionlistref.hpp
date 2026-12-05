@@ -12,6 +12,7 @@
 #include "duckdb/parser/parsed_expression.hpp"
 #include "duckdb/common/types.hpp"
 #include "duckdb/common/vector.hpp"
+#include "duckdb/planner/expression.hpp"
 
 namespace duckdb {
 
@@ -31,6 +32,8 @@ public:
 	vector<LogicalType> expected_types;
 	//! Expected table names.
 	vector<Identifier> expected_names;
+	//! The bound default of each column that has a DEFAULT in the list, used during binding only
+	vector<unique_ptr<Expression>> bound_defaults;
 
 public:
 	string ToString() const override;

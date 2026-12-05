@@ -1,0 +1,95 @@
+# name: test/sql/attach/attach_default_in_values.test
+# description: DEFAULT in a VALUES list and in a MERGE binds the column default with the search path of its table
+# group: [attach]
+
+statement ok
+ATTACH ':memory:' AS db1
+
+statement ok
+USE db1
+
+statement ok
+CREATE MACRO inner_m(x) AS x + 1
+
+statement ok
+CREATE MACRO f(x) AS inner_m(x)
+
+statement ok
+CREATE SEQUENCE seq
+
+statement ok
+CREATE TABLE t (i INTEGER PRIMARY KEY, j INTEGER DEFAULT f(1), k INTEGER DEFAULT nextval('seq'), s VARCHAR)
+
+statement ok
+CREATE TABLE src (i INTEGER)
+
+statement ok
+INSERT INTO src VALUES (10), (11)
+
+statement ok
+USE memory
+
+# a column that is left out
+statement ok
+INSERT INTO db1.t (i) VALUES (1)
+
+# DEFAULT in a VALUES list
+statement ok
+INSERT INTO db1.t VALUES (2, DEFAULT, DEFAULT, DEFAULT)
+
+# in some of the rows
+statement ok
+INSERT INTO db1.t VALUES (3, DEFAULT, DEFAULT, 'a'), (4, 40, 400, DEFAULT), (5, DEFAULT, DEFAULT, 'b')
+
+# with a column list
+statement ok
+INSERT INTO db1.t (j, i) VALUES (DEFAULT, 6)
+
+# a macro of the same name in the database of the session is not the default
+statement ok
+CREATE MACRO f(x) AS x + 1000
+
+statement ok
+INSERT INTO db1.t VALUES (7, DEFAULT, DEFAULT, f(1)::VARCHAR)
+
+# an insert with a conflict clause
+statement ok
+INSERT INTO db1.t VALUES (8, DEFAULT, DEFAULT, DEFAULT) ON CONFLICT DO NOTHING
+
+statement ok
+INSERT OR REPLACE INTO db1.t VALUES (1, DEFAULT, DEFAULT, 'replaced')
+
+# the insert of a MERGE
+statement ok
+MERGE INTO db1.t USING db1.src ON (t.i = src.i) WHEN NOT MATCHED THEN INSERT VALUES (src.i, DEFAULT, DEFAULT, 'merged')
+
+query IIT
+SELECT i, j, s FROM db1.t ORDER BY i
+----
+1	2	replaced
+2	2	NULL
+3	2	a
+4	40	NULL
+5	2	b
+6	2	NULL
+7	2	1001
+8	2	NULL
+10	2	merged
+11	2	merged
+
+# every DEFAULT takes its own value of the sequence
+query II
+SELECT count(*), count(DISTINCT k) FROM db1.t
+----
+10	10
+
+# DEFAULT stays an error where no column gives it a meaning
+statement error
+SELECT * FROM (VALUES (DEFAULT))
+----
+DEFAULT is not allowed here
+
+statement error
+INSERT INTO db1.t VALUES (9, DEFAULT + 1, DEFAULT, DEFAULT)
+----
+DEFAULT is not allowed here
