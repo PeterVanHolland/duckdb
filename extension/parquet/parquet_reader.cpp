@@ -26,7 +26,6 @@
 #include "parquet_prefetch_cost_model.hpp"
 #include "duckdb/common/encryption_state.hpp"
 #include "duckdb/common/helper.hpp"
-#include "duckdb/common/operator/add.hpp"
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/planner/table_filter.hpp"
 #include "duckdb/storage/object_cache.hpp"
@@ -2441,27 +2440,22 @@ struct ParquetPartitionRowGroup : public PartitionRowGroup {
 void ParquetReader::GetPartitionStats(const duckdb_parquet::FileMetaData &metadata, vector<PartitionStatistics> &result,
                                       optional_ptr<ParquetColumnSchema> root_schema,
                                       optional_ptr<ParquetOptions> parquet_options) {
-	int64_t offset = 0;
+	idx_t offset = 0;
 	for (idx_t i = 0; i < metadata.row_groups.size(); i++) {
 		auto &row_group = metadata.row_groups[i];
 		if (row_group.num_rows < 0) {
 			throw InvalidInputException("Parquet metadata is corrupt. Row group has invalid number of rows (%lld)",
 			                            row_group.num_rows);
 		}
-		// the counts of the row groups are added up to a BIGINT
-		int64_t next_offset;
-		if (!TryAddOperator::Operation(offset, row_group.num_rows, next_offset)) {
-			throw InvalidInputException("Parquet metadata is corrupt. Row groups have invalid total number of rows");
-		}
 		PartitionStatistics partition_stats;
-		partition_stats.row_start = NumericCast<idx_t>(offset);
-		partition_stats.count = NumericCast<idx_t>(row_group.num_rows);
+		partition_stats.row_start = offset;
+		partition_stats.count = row_group.num_rows;
 		partition_stats.count_type = CountType::COUNT_EXACT;
 		if (root_schema && parquet_options) {
 			partition_stats.partition_row_group =
 			    make_shared_ptr<ParquetPartitionRowGroup>(metadata, root_schema, parquet_options, i);
 		}
-		offset = next_offset;
+		offset += row_group.num_rows;
 		result.push_back(partition_stats);
 	}
 }

@@ -51,10 +51,11 @@ FROM parquet_metadata('data/parquet-testing/broken/rg_num_rows_sum_overflow.parq
 0	9223372036854775807
 1	9223372036854775807
 
+# the count is not answered from the statistics, the scan compares each row group with its column chunks
 statement error
 SELECT count(*) FROM read_parquet('data/parquet-testing/broken/rg_num_rows_sum_overflow.parquet');
 ----
-Row groups have invalid total number of rows
+values but row group has 9223372036854775807 rows
 
 query I
 SELECT 42;
