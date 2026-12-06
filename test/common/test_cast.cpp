@@ -368,3 +368,29 @@ TEST_CASE("Test converting long double to HUGEINT and UHUGEINT", "[cast]") {
 	REQUIRE(Uhugeint::TryConvert(above_uint64, uhugeint_result));
 	REQUIRE(uhugeint_result == uhugeint_t(4, 8));
 }
+
+TEST_CASE("Test the text of a TIMESTAMP_S and a TIMESTAMP_MS in a cast error", "[cast]") {
+	// a value that fits in a TIMESTAMP is shown as a timestamp
+	REQUIRE(ConvertToString::Operation(timestamp_sec_t(1767229323)) == "2026-01-01 01:02:03");
+	REQUIRE(ConvertToString::Operation(timestamp_ms_t(1767229323500)) == "2026-01-01 01:02:03.5");
+	REQUIRE(ConvertToString::Operation(timestamp_sec_t(-1)) == "1969-12-31 23:59:59");
+	REQUIRE(ConvertToString::Operation(timestamp_ms_t(-1)) == "1969-12-31 23:59:59.999");
+	// up to the last second and millisecond of a TIMESTAMP
+	REQUIRE(ConvertToString::Operation(timestamp_sec_t(9223372036854)) == "294247-01-10 04:00:54");
+	REQUIRE(ConvertToString::Operation(timestamp_ms_t(9223372036854775)) == "294247-01-10 04:00:54.775");
+	REQUIRE(ConvertToString::Operation(timestamp_sec_t(9223372036855)) == "9223372036855");
+	REQUIRE(ConvertToString::Operation(timestamp_ms_t(-9223372036854776)) == "-9223372036854776");
+	// more seconds or milliseconds than a TIMESTAMP holds are shown as the number
+	timestamp_sec_t seconds(4503601394599819);
+	timestamp_ms_t millis(4503601394599819000);
+	REQUIRE(ConvertToString::Operation(seconds) == "4503601394599819");
+	REQUIRE(ConvertToString::Operation(millis) == "4503601394599819000");
+	// which is what the message of their failed cast has
+	REQUIRE((CastExceptionText<timestamp_sec_t, timestamp_t>(seconds)) ==
+	        "Type INT64 with value 4503601394599819 can't be cast to the destination type INT64");
+	REQUIRE((CastExceptionText<timestamp_ms_t, timestamp_t>(millis)) ==
+	        "Type INT64 with value 4503601394599819000 can't be cast to the destination type INT64");
+	// infinity is a value of both types
+	REQUIRE(ConvertToString::Operation(timestamp_sec_t::infinity()) == "infinity");
+	REQUIRE(ConvertToString::Operation(timestamp_ms_t::ninfinity()) == "-infinity");
+}
