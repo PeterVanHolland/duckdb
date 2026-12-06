@@ -675,12 +675,17 @@ void Executor::Flush(ThreadContext &thread_context) {
 }
 
 idx_t Executor::GetPipelinesProgress(ProgressData &progress) { // LCOV_EXCL_START
-	lock_guard<mutex> elock(executor_lock);
+	// the progress takes locks of the operators, and a task that holds one of them can ask to be rescheduled
+	vector<shared_ptr<Pipeline>> current_pipelines;
+	{
+		lock_guard<mutex> elock(executor_lock);
+		current_pipelines = pipelines;
+	}
 
 	progress.done = 0;
 	progress.total = 0;
 	idx_t count_invalid = 0;
-	for (auto &pipeline : pipelines) {
+	for (auto &pipeline : current_pipelines) {
 		if (pipeline->GetSource()->type == PhysicalOperatorType::RESULT_COLLECTOR) {
 			// this pipeline only holds the result collector as the root of the plan: it never runs, so including it
 			// would add a row that never completes to the total

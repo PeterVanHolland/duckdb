@@ -1,0 +1,36 @@
+# name: test/sql/copy/parquet/read_ahead/readahead_open_error_progress.test
+# description: A failed async file open that wakes parked scans while the query progress is read must not hang
+# group: [read_ahead]
+
+require parquet
+
+# the second file has no column c, so its open fails
+statement ok
+COPY (SELECT 42::INT a, 43::INT c) TO '{TEST_DIR}/oep_1.parquet' (FORMAT parquet)
+
+statement ok
+COPY (SELECT 88::INT b, 84::INT a) TO '{TEST_DIR}/oep_2.parquet' (FORMAT parquet)
+
+# the progress is read after every task of the thread that runs the query
+statement ok
+SET enable_progress_bar=true
+
+statement ok
+SET enable_progress_bar_print=false
+
+# scans park with any number of cores
+statement ok
+PRAGMA verify_parallelism
+
+# two files leave most of the scans parked
+statement ok
+SET threads=64
+
+loop x 0 200
+
+statement error
+SELECT c FROM '{TEST_DIR}/oep_*.parquet' ORDER BY 1
+----
+schema mismatch in glob
+
+endloop
