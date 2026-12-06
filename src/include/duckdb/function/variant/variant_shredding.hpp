@@ -80,9 +80,15 @@ public:
 	virtual ~VariantShredding() = default;
 
 public:
+	//! The cells that shredding may write for every value that the fields of the objects hold
+	static constexpr idx_t MAX_SHREDDED_CELLS_PER_VALUE = 10;
+
+public:
 	static LogicalType GetUnshreddedType() {
 		return LogicalType::STRUCT(StructType::GetChildTypes(LogicalType::VARIANT()));
 	}
+	//! How many objects have to hold a field for it to be shredded, zero if the objects hold enough values
+	static idx_t MinimumShreddedFieldCount(idx_t object_count, idx_t field_count, idx_t value_count);
 
 public:
 	virtual void WriteVariantValues(UnifiedVariantVectorData &variant, Vector &result,

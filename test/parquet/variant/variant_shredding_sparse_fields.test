@@ -1,0 +1,117 @@
+# name: test/parquet/variant/variant_shredding_sparse_fields.test
+# description: VARIANT objects with many keys that few of them hold are written with only the frequent keys shredded
+# group: [variant]
+
+require parquet
+
+require json
+
+# every object has the key common and one of 200 other keys
+statement ok
+CREATE MACRO sparse_objects() AS TABLE (
+	SELECT ('{"common": ' || i || ', "k' || (i % 200) || '": ' || (i % 7) || '}')::JSON::VARIANT AS v
+	FROM range(2000) t(i)
+)
+
+statement ok
+COPY (FROM sparse_objects()) TO '{TEST_DIR}/variant_sparse_fields.parquet'
+
+query II
+SELECT count(*) FILTER (name = 'common'), count(*) FILTER (regexp_matches(name, '^k[0-9]+$'))
+FROM parquet_schema('{TEST_DIR}/variant_sparse_fields.parquet')
+----
+1	0
+
+query I
+SELECT count(*) FROM (
+	SELECT v::JSON::VARCHAR FROM '{TEST_DIR}/variant_sparse_fields.parquet'
+	EXCEPT ALL
+	SELECT v::JSON::VARCHAR FROM sparse_objects()
+)
+----
+0
+
+query III
+SELECT count(*), sum(v.common::BIGINT), sum(v.k3::BIGINT) FROM '{TEST_DIR}/variant_sparse_fields.parquet'
+----
+2000	1999000	28
+
+# keys that one in ten of the objects hold are shredded
+statement ok
+COPY (
+	SELECT ('{"common": ' || i || ', "k' || (i % 10) || '": ' || i || ', "s' || (i % 200) || '": 1}')::JSON::VARIANT AS v
+	FROM range(2000) t(i)
+) TO '{TEST_DIR}/variant_tenth_fields.parquet'
+
+query II
+SELECT count(*) FILTER (regexp_matches(name, '^k[0-9]+$')), count(*) FILTER (regexp_matches(name, '^s[0-9]+$'))
+FROM parquet_schema('{TEST_DIR}/variant_tenth_fields.parquet')
+----
+10	0
+
+# with 1995 objects a key needs 200 of them, half of the ten keys have 199
+statement ok
+COPY (
+	SELECT ('{"common": ' || i || ', "k' || (i % 10) || '": ' || i || ', "s' || (i % 200) || '": 1}')::JSON::VARIANT AS v
+	FROM range(1995) t(i)
+) TO '{TEST_DIR}/variant_tenth_fields_rounded.parquet'
+
+query II
+SELECT count(*) FILTER (regexp_matches(name, '^k[0-9]+$')), count(*) FILTER (regexp_matches(name, '^s[0-9]+$'))
+FROM parquet_schema('{TEST_DIR}/variant_tenth_fields_rounded.parquet')
+----
+5	0
+
+query II
+SELECT count(v.k4), count(v.k5) FROM '{TEST_DIR}/variant_tenth_fields_rounded.parquet'
+----
+200	199
+
+# objects without a key that enough of them hold are not shredded
+statement ok
+COPY (
+	SELECT ('{"k' || (i % 200) || '": ' || (i % 7) || '}')::JSON::VARIANT AS v FROM range(2000) t(i)
+) TO '{TEST_DIR}/variant_only_sparse_fields.parquet'
+
+query II
+SELECT count(*) FILTER (name = 'typed_value'), count(*) FILTER (regexp_matches(name, '^k[0-9]+$'))
+FROM parquet_schema('{TEST_DIR}/variant_only_sparse_fields.parquet')
+----
+0	0
+
+query II
+SELECT count(*), sum(v.k3::BIGINT) FROM '{TEST_DIR}/variant_only_sparse_fields.parquet'
+----
+2000	28
+
+# a sparse key next to a dense one is shredded, the objects are not short of values
+statement ok
+COPY (
+	SELECT (CASE WHEN i % 100 = 0 THEN '{"common": ' || i || ', "rare": 1}'
+	        ELSE '{"common": ' || i || '}' END)::JSON::VARIANT AS v
+	FROM range(2000) t(i)
+) TO '{TEST_DIR}/variant_one_sparse_field.parquet'
+
+query I
+SELECT count(*) FROM parquet_schema('{TEST_DIR}/variant_one_sparse_field.parquet') WHERE name = 'rare'
+----
+1
+
+# the objects of a nested level follow the same rule
+statement ok
+COPY (
+	SELECT ('{"common": ' || i || ', "tags": {"t' || (i % 200) || '": true, "kind": "x"}}')::JSON::VARIANT AS v
+	FROM range(2000) t(i)
+) TO '{TEST_DIR}/variant_sparse_nested_fields.parquet'
+
+query III
+SELECT count(*) FILTER (name = 'tags'), count(*) FILTER (name = 'kind'),
+       count(*) FILTER (regexp_matches(name, '^t[0-9]+$'))
+FROM parquet_schema('{TEST_DIR}/variant_sparse_nested_fields.parquet')
+----
+1	1	0
+
+query II
+SELECT count(*), count(v.tags.t5) FROM '{TEST_DIR}/variant_sparse_nested_fields.parquet'
+----
+2000	10
