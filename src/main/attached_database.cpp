@@ -28,28 +28,20 @@
 namespace duckdb {
 
 StoredDatabasePath::StoredDatabasePath(DatabaseManager &db_manager, DatabaseFilePathManager &manager, string path_p,
-                                       const Identifier &name)
-    : db_manager(db_manager), manager(manager), path(std::move(path_p)), name(name) {
+                                       const Identifier &name_p)
+    : db_manager(db_manager), manager(manager), path(std::move(path_p)), name(name_p) {
 }
 
 StoredDatabasePath::~StoredDatabasePath() {
-	OnDetach();
-	manager.EraseDatabasePath(path);
+	manager.EraseDatabasePath(*this);
 }
 
 void StoredDatabasePath::OnDetach() {
-	if (!attached) {
-		return;
-	}
-	attached = false;
-	manager.DetachDatabase(db_manager, path, name);
+	manager.DetachDatabase(*this);
 }
 
-void StoredDatabasePath::Rename(const Identifier &new_name) {
-	if (attached) {
-		manager.RenameDatabase(db_manager, path, name, new_name);
-	}
-	name = new_name;
+void StoredDatabasePath::OnRename(const Identifier &new_name) {
+	manager.RenameDatabasePath(*this, new_name);
 }
 
 //===--------------------------------------------------------------------===//
@@ -472,10 +464,10 @@ void AttachedDatabase::OnDetach(ClientContext &context) {
 }
 
 void AttachedDatabase::SetName(const Identifier &new_name) {
-	if (stored_database_path) {
-		stored_database_path->Rename(new_name);
-	}
 	name = new_name;
+	if (stored_database_path) {
+		stored_database_path->OnRename(new_name);
+	}
 }
 
 unique_ptr<ResourceDeleter> AttachedDatabase::ExtractDeleter() {

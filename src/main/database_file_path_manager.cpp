@@ -8,38 +8,49 @@
 namespace duckdb {
 
 DatabasePathInfo::DatabasePathInfo(DatabaseManager &manager, const Identifier &name_p, AccessMode access_mode)
-    : name(name_p.GetIdentifierName()), access_mode(access_mode) {
-	Attach(manager, name_p);
+    : name(name_p), access_mode(access_mode) {
+	Attach(manager, name);
 }
 
-bool DatabasePathInfo::IsAttached(DatabaseManager &manager, const Identifier &name_p) const {
-	auto holder = attached_databases.find(manager);
-	return holder != attached_databases.end() && holder->second.find(name_p) != holder->second.end();
+bool DatabasePathInfo::IsAttachedIn(DatabaseManager &manager, const Identifier &alias) const {
+	auto manager_entry = attached_databases.find(manager);
+	if (manager_entry == attached_databases.end()) {
+		return false;
+	}
+	return manager_entry->second.find(alias) != manager_entry->second.end();
 }
 
-void DatabasePathInfo::Attach(DatabaseManager &manager, const Identifier &name_p) {
-	attached_databases[manager][name_p]++;
+void DatabasePathInfo::Attach(DatabaseManager &manager, const Identifier &alias) {
+	attached_databases[manager][alias]++;
 }
 
-void DatabasePathInfo::Detach(DatabaseManager &manager, const Identifier &name_p) {
-	auto holder = attached_databases.find(manager);
-	if (holder == attached_databases.end()) {
+void DatabasePathInfo::Detach(DatabaseManager &manager, const Identifier &alias) {
+	auto manager_entry = attached_databases.find(manager);
+	if (manager_entry == attached_databases.end()) {
 		return;
 	}
-	auto attached = holder->second.find(name_p);
-	if (attached == holder->second.end()) {
+	auto &aliases = manager_entry->second;
+	auto alias_entry = aliases.find(alias);
+	if (alias_entry == aliases.end()) {
 		return;
 	}
-	if (--attached->second > 0) {
-		return;
+	if (--alias_entry->second == 0) {
+		aliases.erase(alias_entry);
 	}
-	holder->second.erase(attached);
-	if (holder->second.empty()) {
-		attached_databases.erase(holder);
+	if (aliases.empty()) {
+		attached_databases.erase(manager_entry);
 	}
-	if (name == name_p && !attached_databases.empty()) {
-		name = attached_databases.begin()->second.begin()->first.GetIdentifierName();
+}
+
+Identifier DatabasePathInfo::GetAttachedName(DatabaseManager &manager) const {
+	auto manager_entry = attached_databases.find(manager);
+	if (manager_entry != attached_databases.end() && !manager_entry->second.empty()) {
+		return manager_entry->second.begin()->first;
 	}
+	if (!attached_databases.empty()) {
+		return attached_databases.begin()->second.begin()->first;
+	}
+	return name;
 }
 
 idx_t DatabaseFilePathManager::ApproxDatabaseCount() const {
@@ -58,21 +69,24 @@ InsertDatabasePathResult DatabaseFilePathManager::InsertDatabasePath(DatabaseMan
 	auto entry = db_paths.emplace(path, DatabasePathInfo(manager, name, options.access_mode));
 	if (!entry.second) {
 		auto &existing = entry.first->second;
-		bool already_exists = false;
 		bool attached_in_this_system = false;
+		bool already_exists = false;
 		if (on_conflict == OnCreateConflict::IGNORE_ON_CONFLICT) {
-			already_exists = existing.name == name;
-			attached_in_this_system = existing.IsAttached(manager, name);
-		}
-		if (attached_in_this_system) {
-			return InsertDatabasePathResult::ALREADY_EXISTS;
+			attached_in_this_system = existing.IsAttachedIn(manager, name);
+			already_exists = attached_in_this_system || (existing.attached_databases.empty() && existing.name == name);
 		}
 		if (options.access_mode == AccessMode::READ_ONLY && existing.access_mode == AccessMode::READ_ONLY) {
+			if (attached_in_this_system) {
+				return InsertDatabasePathResult::ALREADY_EXISTS;
+			}
 			// all attaches are in read-only mode - there is no conflict, just increase the reference count
 			existing.Attach(manager, name);
 			existing.reference_count++;
 		} else {
 			if (already_exists) {
+				if (attached_in_this_system) {
+					return InsertDatabasePathResult::ALREADY_EXISTS;
+				}
 				throw ResourceInUseException(
 				    "Unique file handle conflict: Cannot attach %s - the database file \"%s\" is in "
 				    "the process of being detached",
@@ -80,8 +94,8 @@ InsertDatabasePathResult DatabaseFilePathManager::InsertDatabasePath(DatabaseMan
 			}
 			throw ResourceInUseException(
 			    "Unique file handle conflict: Cannot attach %s - the database file \"%s\" is already "
-			    "attached by database \"%s\"",
-			    name, path, existing.name);
+			    "attached by database %s",
+			    name, path, existing.GetAttachedName(manager));
 		}
 	}
 	options.stored_database_path = make_uniq<StoredDatabasePath>(manager, *this, path, name);
@@ -93,45 +107,57 @@ bool DatabaseFilePathManager::IsDatabasePath(const string &path) const {
 	return db_paths.find(path) != db_paths.end();
 }
 
-void DatabaseFilePathManager::EraseDatabasePath(const string &path) {
-	if (path.empty() || path == IN_MEMORY_PATH) {
+void DatabaseFilePathManager::EraseDatabasePath(StoredDatabasePath &stored_path) {
+	if (stored_path.path.empty() || stored_path.path == IN_MEMORY_PATH) {
 		return;
 	}
 	lock_guard<mutex> path_lock(db_paths_lock);
-	auto entry = db_paths.find(path);
-	if (entry != db_paths.end()) {
-		if (entry->second.reference_count <= 1) {
-			db_paths.erase(entry);
-		} else {
-			entry->second.reference_count--;
-		}
-	}
-}
-
-void DatabaseFilePathManager::DetachDatabase(DatabaseManager &manager, const string &path, const Identifier &name) {
-	if (path.empty() || path == IN_MEMORY_PATH) {
-		return;
-	}
-	lock_guard<mutex> path_lock(db_paths_lock);
-	auto entry = db_paths.find(path);
-	if (entry != db_paths.end()) {
-		entry->second.Detach(manager, name);
-	}
-}
-
-void DatabaseFilePathManager::RenameDatabase(DatabaseManager &manager, const string &path, const Identifier &old_name,
-                                             const Identifier &new_name) {
-	lock_guard<mutex> path_lock(db_paths_lock);
-	auto entry = db_paths.find(path);
+	auto entry = db_paths.find(stored_path.path);
 	if (entry == db_paths.end()) {
 		return;
 	}
-	auto &info = entry->second;
-	info.Detach(manager, old_name);
-	info.Attach(manager, new_name);
-	if (info.name == old_name) {
-		info.name = new_name.GetIdentifierName();
+	if (!stored_path.detached) {
+		stored_path.detached = true;
+		entry->second.Detach(stored_path.db_manager, stored_path.name);
+		entry->second.name = stored_path.name;
 	}
+	if (entry->second.reference_count <= 1) {
+		db_paths.erase(entry);
+	} else {
+		entry->second.reference_count--;
+	}
+}
+
+void DatabaseFilePathManager::DetachDatabase(StoredDatabasePath &stored_path) {
+	if (stored_path.path.empty() || stored_path.path == IN_MEMORY_PATH) {
+		return;
+	}
+	lock_guard<mutex> path_lock(db_paths_lock);
+	if (stored_path.detached) {
+		return;
+	}
+	stored_path.detached = true;
+	auto entry = db_paths.find(stored_path.path);
+	if (entry != db_paths.end()) {
+		entry->second.Detach(stored_path.db_manager, stored_path.name);
+		entry->second.name = stored_path.name;
+	}
+}
+
+void DatabaseFilePathManager::RenameDatabasePath(StoredDatabasePath &stored_path, const Identifier &new_name) {
+	if (stored_path.path.empty() || stored_path.path == IN_MEMORY_PATH) {
+		return;
+	}
+	lock_guard<mutex> path_lock(db_paths_lock);
+	if (stored_path.detached) {
+		return;
+	}
+	auto entry = db_paths.find(stored_path.path);
+	if (entry != db_paths.end()) {
+		entry->second.Detach(stored_path.db_manager, stored_path.name);
+		entry->second.Attach(stored_path.db_manager, new_name);
+	}
+	stored_path.name = new_name;
 }
 
 } // namespace duckdb

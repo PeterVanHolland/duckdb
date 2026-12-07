@@ -60,10 +60,10 @@ struct StoredDatabasePath {
 	DatabaseFilePathManager &manager;
 	string path;
 	Identifier name;
-	bool attached = true;
+	bool detached = false;
 
 	void OnDetach();
-	void Rename(const Identifier &new_name);
+	void OnRename(const Identifier &new_name);
 };
 
 //! AttachOptions holds information about a database we plan to attach. These options are generalized, i.e.,
