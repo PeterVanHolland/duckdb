@@ -514,21 +514,45 @@ void StringValueResult::AddValueToVector(const char *value_ptr, idx_t size, bool
 	}
 	}
 	if (!success) {
-		current_errors.Insert(CAST_ERROR, cur_col_id, chunk_col_id, last_position);
-		if (!state_machine.options.IgnoreErrors()) {
-			// We have to write the cast error message.
-			std::ostringstream error;
-			// Casting Error Message
-			error << "Could not convert string \"" << std::string(value_ptr, size) << "\" to \'"
-			      << LogicalTypeIdToString(parse_types[chunk_col_id].type_id) << "\'";
-			auto error_string = error.str();
-			FullLinePosition::SanitizeError(error_string);
-
-			current_errors.ModifyErrorMessageOfLastError(error_string);
-		}
+		AddCastError(value_ptr, size);
 	}
 	cur_col_id++;
 	chunk_col_id++;
+}
+
+void StringValueResult::AddCastError(const char *value_ptr, const idx_t size) {
+	current_errors.Insert(CAST_ERROR, cur_col_id, chunk_col_id, last_position);
+	if (!state_machine.options.IgnoreErrors()) {
+		std::ostringstream error;
+		error << "Could not convert string \"" << std::string(value_ptr, size) << "\" to \'"
+		      << LogicalTypeIdToString(parse_types[chunk_col_id].type_id) << "\'";
+		auto error_string = error.str();
+		FullLinePosition::SanitizeError(error_string);
+		current_errors.ModifyErrorMessageOfLastError(error_string);
+	}
+}
+
+void StringValueResult::AddEscapedValue(const char *value_ptr, const idx_t size) {
+	const auto &options = state_machine.dialect_options.state_machine_options;
+	const char escape = options.escape.GetValue();
+	const char quote = options.quote.GetValue();
+	if (parse_chunk.data[chunk_col_id].GetType().id() == LogicalTypeId::VARCHAR) {
+		const auto value = StringValueScanner::RemoveEscape(
+		    value_ptr, size, escape, quote, options.strict_mode.GetValue(), parse_chunk.data[chunk_col_id]);
+		AddValueToVector(value.GetData(), value.GetSize());
+		return;
+	}
+	// Spaces behind the closing quote also mark a value as escaped
+	for (idx_t i = 0; i < size; i++) {
+		if (value_ptr[i] == escape || value_ptr[i] == quote) {
+			AddCastError(value_ptr, size);
+			validity_mask[chunk_col_id]->SetInvalid(static_cast<idx_t>(number_of_rows));
+			cur_col_id++;
+			chunk_col_id++;
+			return;
+		}
+	}
+	AddValueToVector(value_ptr, size);
 }
 
 DataChunk &StringValueResult::ToChunk() {
@@ -615,30 +639,7 @@ void StringValueResult::AddPossiblyEscapedValue(StringValueResult &result, const
 			return;
 		}
 		if (!result.HandleTooManyColumnsError(value_ptr, length)) {
-			// If it's an escaped value we have to remove all the escapes, this is not really great
-			// If we are going to escape, this vector must be a varchar vector
-			if (result.parse_chunk.data[result.chunk_col_id].GetType() != LogicalType::VARCHAR) {
-				result.current_errors.Insert(CAST_ERROR, result.cur_col_id, result.chunk_col_id, result.last_position);
-				if (!result.state_machine.options.IgnoreErrors()) {
-					// We have to write the cast error message.
-					std::ostringstream error;
-					// Casting Error Message
-					error << "Could not convert string \"" << std::string(value_ptr, length) << "\" to \'"
-					      << LogicalTypeIdToString(result.parse_types[result.chunk_col_id].type_id) << "\'";
-					auto error_string = error.str();
-					FullLinePosition::SanitizeError(error_string);
-					result.current_errors.ModifyErrorMessageOfLastError(error_string);
-				}
-				result.cur_col_id++;
-				result.chunk_col_id++;
-			} else {
-				auto value = StringValueScanner::RemoveEscape(
-				    value_ptr, length, result.state_machine.dialect_options.state_machine_options.escape.GetValue(),
-				    result.state_machine.dialect_options.state_machine_options.quote.GetValue(),
-				    result.state_machine.dialect_options.state_machine_options.strict_mode.GetValue(),
-				    result.parse_chunk.data[result.chunk_col_id]);
-				result.AddValueToVector(value.GetData(), value.GetSize());
-			}
+			result.AddEscapedValue(value_ptr, length);
 		}
 	} else {
 		if (empty) {
@@ -1661,79 +1662,29 @@ void StringValueScanner::ProcessOverBufferValue() {
 		bool removed_extra_delimiter_bytes = false;
 		if (result.quoted && (!result.comment || comment_in_value)) {
 			idx_t length = over_buffer_string.size() - 1 - result.quoted_position;
-			while (length > 0 && result.ignore_empty_values &&
-			       over_buffer_string.c_str()[result.quoted_position + length] == ' ') {
-				length--;
-			}
-			// remove the extra delimiter bytes before removing escapes, which can change the length of the value
+			// remove the extra delimiter bytes before the spaces behind the closing quote
 			if (extra_delimiter_bytes > length) {
 				throw InternalException(
 				    "Value size is lower than the number of extra delimiter bytes in the ProcessOverBufferValue()");
 			}
 			length -= extra_delimiter_bytes;
 			removed_extra_delimiter_bytes = true;
-			value = string_t(over_buffer_string.c_str() + result.quoted_position, UnsafeNumericCast<uint32_t>(length));
-			if (result.escaped) {
-				if (result.cur_col_id >= result.number_of_columns &&
-				    !result.state_machine.state_machine_options.strict_mode.GetValue()) {
-					result.used_unstrictness = true;
-				} else if (!result.HandleTooManyColumnsError(over_buffer_string.c_str(), over_buffer_string.size())) {
-					const auto str_ptr = over_buffer_string.c_str() + result.quoted_position;
-					if (result.parse_chunk.data[result.chunk_col_id].GetType() != LogicalType::VARCHAR) {
-						// We cant have escapes on non varchar columns
-						result.current_errors.Insert(CAST_ERROR, result.cur_col_id, result.chunk_col_id,
-						                             result.last_position);
-						if (!result.state_machine.options.IgnoreErrors()) {
-							// We have to write the cast error message.
-							std::ostringstream error;
-							// Casting Error Message
-							error << "Could not convert string \""
-							      << std::string(over_buffer_string.c_str(), over_buffer_string.size()) << "\" to \'"
-							      << LogicalTypeIdToString(result.parse_types[result.chunk_col_id].type_id) << "\'";
-							auto error_string = error.str();
-							FullLinePosition::SanitizeError(error_string);
-							result.current_errors.ModifyErrorMessageOfLastError(error_string);
-						}
-						return;
-					}
-					value = RemoveEscape(
-					    str_ptr, length, state_machine->dialect_options.state_machine_options.escape.GetValue(),
-					    state_machine->dialect_options.state_machine_options.quote.GetValue(),
-					    result.state_machine.dialect_options.state_machine_options.strict_mode.GetValue(),
-					    result.parse_chunk.data[result.chunk_col_id]);
-				}
+			while (length > 0 && result.ignore_empty_values &&
+			       over_buffer_string.c_str()[result.quoted_position + length] == ' ') {
+				length--;
 			}
+			value = string_t(over_buffer_string.c_str() + result.quoted_position, UnsafeNumericCast<uint32_t>(length));
 		} else {
 			value = string_t(over_buffer_string.c_str(), UnsafeNumericCast<uint32_t>(over_buffer_string.size()));
-			if (result.escaped) {
-				if (result.cur_col_id >= result.number_of_columns &&
-				    !result.state_machine.state_machine_options.strict_mode.GetValue()) {
-					result.used_unstrictness = true;
-				} else if (!result.HandleTooManyColumnsError(over_buffer_string.c_str(), over_buffer_string.size())) {
-					if (result.parse_chunk.data[result.chunk_col_id].GetType() != LogicalType::VARCHAR) {
-						// We cant have escapes on non varchar columns
-						result.current_errors.Insert(CAST_ERROR, result.cur_col_id, result.chunk_col_id,
-						                             result.last_position);
-						if (!result.state_machine.options.IgnoreErrors()) {
-							// We have to write the cast error message.
-							std::ostringstream error;
-							// Casting Error Message
-							error << "Could not convert string \""
-							      << std::string(over_buffer_string.c_str(), over_buffer_string.size()) << "\" to \'"
-							      << LogicalTypeIdToString(result.parse_types[result.chunk_col_id].type_id) << "\'";
-							auto error_string = error.str();
-							FullLinePosition::SanitizeError(error_string);
-							result.current_errors.ModifyErrorMessageOfLastError(error_string);
-						}
-						return;
-					}
-					value =
-					    RemoveEscape(over_buffer_string.c_str(), over_buffer_string.size(),
-					                 state_machine->dialect_options.state_machine_options.escape.GetValue(),
-					                 state_machine->dialect_options.state_machine_options.quote.GetValue(),
-					                 result.state_machine.dialect_options.state_machine_options.strict_mode.GetValue(),
-					                 result.parse_chunk.data[result.chunk_col_id]);
-				}
+		}
+		bool escaped_value = false;
+		if (result.escaped) {
+			if (result.cur_col_id >= result.number_of_columns &&
+			    !result.state_machine.state_machine_options.strict_mode.GetValue()) {
+				result.used_unstrictness = true;
+			} else {
+				escaped_value =
+				    !result.HandleTooManyColumnsError(over_buffer_string.c_str(), over_buffer_string.size());
 			}
 		}
 		if (single_column_empty_line) {
@@ -1749,7 +1700,11 @@ void StringValueScanner::ProcessOverBufferValue() {
 				}
 				value_size -= extra_delimiter_bytes;
 			}
-			result.AddValueToVector(value.GetData(), value_size, true);
+			if (escaped_value) {
+				result.AddEscapedValue(value.GetData(), value_size);
+			} else {
+				result.AddValueToVector(value.GetData(), value_size, true);
+			}
 		}
 	} else if (empty_line) {
 		result.EmptyLine(result, iterator.pos.buffer_pos);
