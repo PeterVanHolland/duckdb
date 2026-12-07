@@ -74,3 +74,29 @@ TEST_CASE("Test ATTACH IF NOT EXISTS in another access mode while the name is be
 		AttachInAnotherModeWhileAttaching("attach_in_progress_read_write.db", false, false);
 	}
 }
+
+TEST_CASE("Test ATTACH IF NOT EXISTS in another access mode under a name its transaction still uses", "[api]") {
+	auto path = TestCreatePath("attach_in_progress_transaction.db");
+	DuckDB db(nullptr);
+	Connection con(db);
+	Connection reader(db);
+	CreateDatabaseFile(con, path);
+	REQUIRE_NO_FAIL(con.Query("ATTACH '" + path + "' AS b (READ_ONLY)"));
+	// the transaction keeps the database it read after the name is detached
+	REQUIRE_NO_FAIL(reader.Query("BEGIN"));
+	REQUIRE_NO_FAIL(reader.Query("SELECT count(*) FROM b.t"));
+	REQUIRE_NO_FAIL(con.Query("DETACH b"));
+
+	unordered_map<string, Value> attach_kv;
+	AttachOptions options(*con.context, attach_kv, AccessMode::READ_ONLY);
+	RegisterAttachInProgress(con, path, options);
+	duckdb::unique_ptr<QueryResult> result;
+	{
+		DrainWatchdog watchdog(reader);
+		result = reader.Query("ATTACH IF NOT EXISTS '" + path + "' AS b (READ_WRITE)");
+	}
+	options.stored_database_path.reset();
+
+	REQUIRE(result->HasError());
+	REQUIRE(StringUtil::Contains(result->GetError(), "already attached in READ_ONLY mode"));
+}
