@@ -1,0 +1,91 @@
+# name: test/sql/pivot/pivot_macro_qualified_name.test
+# description: Test a pivot whose aggregate is wrapped in a function that is found through its qualified name
+# group: [pivot]
+
+statement ok
+ATTACH ':memory:' AS db1
+
+statement ok
+ATTACH ':memory:' AS db2
+
+statement ok
+CREATE SCHEMA db1.s
+
+statement ok
+CREATE TABLE db1.s.t AS SELECT range AS i FROM range(1, 4)
+
+statement ok
+CREATE MACRO db1.w(x) AS x + 1
+
+statement ok
+CREATE MACRO db1.s.w(x) AS x * 10
+
+# the name of an attached database alone qualifies the macro
+query I
+SELECT * FROM (PIVOT db1.s.t ON i IN (1) USING db1.w(sum(i)))
+----
+2
+
+query I
+PIVOT db1.s.t ON i IN (1) USING db1.w(sum(i))
+----
+2
+
+query II
+SELECT * FROM (PIVOT db1.s.t ON i IN (1) USING db1.w(sum(i)) AS a, db1.w(max(i)) AS b)
+----
+2	2
+
+query I
+SELECT * FROM (PIVOT db1.s.t ON i IN (1) USING db1.s.w(sum(i)))
+----
+10
+
+# more pivot values than pivot_filter_threshold
+statement ok
+SET pivot_filter_threshold = 1
+
+query II
+SELECT * FROM (PIVOT db1.s.t ON i IN (1, 2) USING db1.w(sum(i)))
+----
+2	3
+
+statement ok
+RESET pivot_filter_threshold
+
+# functions of the system database
+query I
+SELECT * FROM (PIVOT db1.s.t ON i IN (1) USING system.abs(system.sum(i)))
+----
+1
+
+statement error
+SELECT * FROM (PIVOT db1.s.t ON i IN (1) USING db1.nope(sum(i)))
+----
+Aggregate Function with name nope does not exist
+
+# without an aggregate inside the macro
+statement error
+SELECT * FROM (PIVOT db1.s.t ON i IN (1) USING db1.w(i))
+----
+Columns can only be referenced within the aggregate of a PIVOT expression
+
+# a view finds the unqualified macro in its own schema, also when it is read from another database
+statement ok
+USE db1.s
+
+statement ok
+CREATE VIEW v AS SELECT * FROM (PIVOT t ON i IN (1) USING w(sum(i)))
+
+query I
+SELECT * FROM v
+----
+10
+
+statement ok
+USE db2
+
+query I
+SELECT * FROM db1.s.v
+----
+10
