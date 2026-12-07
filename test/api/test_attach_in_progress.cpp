@@ -51,7 +51,7 @@ static void AttachInAnotherModeWhileAttaching(const string &file, bool read_only
 		std::thread waiting([&]() {
 			waiting_result = waiting_con.Query("ATTACH IF NOT EXISTS '" + path + "' AS b (" + waiting_mode + ")");
 		});
-		// the head start lets the other connection wait for the name before its database appears
+		// the head start gives the other connection time to wait for the name before its database appears
 		std::this_thread::sleep_for(std::chrono::milliseconds(500));
 		attach_result = con.Query("ATTACH '" + attach_path + "' AS b (" + attached_mode + ")");
 		waiting.join();
@@ -70,7 +70,7 @@ TEST_CASE("Test ATTACH IF NOT EXISTS in another access mode while the name is be
 	SECTION("Read-only attach in progress beside another alias") {
 		AttachInAnotherModeWhileAttaching("attach_in_progress_alias.db", true, true);
 	}
-	SECTION("Read-write attach in progress") {
+	SECTION("Read-write attach in progress, the name attached for another file") {
 		AttachInAnotherModeWhileAttaching("attach_in_progress_read_write.db", false, false);
 	}
 }
