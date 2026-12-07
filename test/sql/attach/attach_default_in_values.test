@@ -83,6 +83,19 @@ SELECT count(*), count(DISTINCT k) FROM db1.t
 ----
 10	10
 
+# a DEFAULT and a literal of another type than the column in one VALUES list
+statement ok
+CREATE TABLE db1.typed (i INTEGER, j INTEGER DEFAULT f(1), b BIGINT DEFAULT f(10), d DECIMAL(8,2) DEFAULT f(20))
+
+statement ok
+INSERT INTO db1.typed VALUES (1, DEFAULT, 1, DEFAULT), (2, '7', DEFAULT, 1)
+
+query IIIR
+SELECT * FROM db1.typed ORDER BY i
+----
+1	2	1	21.00
+2	7	11	1.00
+
 # DEFAULT stays an error where no column gives it a meaning
 statement error
 SELECT * FROM (VALUES (DEFAULT))
