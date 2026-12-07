@@ -29,6 +29,7 @@ set(TEST_API_OBJECTS
     test_compression_select.cpp
     test_os_util.cpp
     test_connection_secrets.cpp
+    test_copy_database_table_clauses.cpp
     test_copy_output_lifecycle.cpp
     test_custom_allocator.cpp
     test_database_instance_partial_init.cpp
