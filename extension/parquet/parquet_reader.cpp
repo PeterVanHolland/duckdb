@@ -2910,8 +2910,8 @@ ParquetPrefetchStrategy ParquetReader::ColumnWisePrefetch(ParquetReaderScanState
 static void ValidateRowGroupRowCount(const ParquetReader &reader, const duckdb_parquet::RowGroup &group) {
 	for (auto &column : group.columns) {
 		if (!column.__isset.meta_data) {
-			// only the metadata of an encrypted column is not part of the footer
-			if (!column.__isset.encrypted_column_metadata) {
+			// only a file with an encrypted footer leaves the metadata of an encrypted column out of its footer
+			if (!reader.metadata->IsEncrypted() || !column.__isset.encrypted_column_metadata) {
 				throw InvalidInputException("Failed to read file \"%s\": column chunk is missing its metadata",
 				                            reader.GetFileName());
 			}
