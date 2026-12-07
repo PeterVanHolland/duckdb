@@ -1919,11 +1919,6 @@ void ParquetReader::PrepareRowGroupBuffer(ClientContext &context, ParquetReaderS
 		                                       GetGroup(state).ordinal);
 	}
 
-	if (group.num_rows < 0) {
-		throw InvalidInputException("Failed to read file \"%s\": metadata is corrupt. Row group has invalid "
-		                            "number of rows (%lld)",
-		                            GetFileName(), group.num_rows);
-	}
 	auto row_group_num_rows = NumericCast<idx_t>(group.num_rows);
 
 	if (filters && row_group_num_rows > 0 && state.offset_in_group == row_group_num_rows) {
@@ -2448,6 +2443,10 @@ void ParquetReader::GetPartitionStats(const duckdb_parquet::FileMetaData &metada
 	idx_t offset = 0;
 	for (idx_t i = 0; i < metadata.row_groups.size(); i++) {
 		auto &row_group = metadata.row_groups[i];
+		if (row_group.num_rows < 0) {
+			throw InvalidInputException("Parquet metadata is corrupt. Row group has invalid number of rows (%lld)",
+			                            row_group.num_rows);
+		}
 		PartitionStatistics partition_stats;
 		partition_stats.row_start = offset;
 		partition_stats.count = row_group.num_rows;
@@ -2574,6 +2573,31 @@ ParquetPrefetchStrategy ParquetReader::ColumnWisePrefetch(ParquetReaderScanState
 	return strategy;
 }
 
+//! Rows that are produced without reading a column chunk come from the row count of the row group alone. Every
+//! column chunk has a value (or NULL) per row, so a row group cannot have more rows than its chunks have values
+static void ValidateRowGroupRowCount(const ParquetReader &reader, const duckdb_parquet::RowGroup &group) {
+	auto &row_groups = reader.GetFileMetadata()->row_groups;
+	if (group.columns.size() < row_groups[0].columns.size()) {
+		throw InvalidInputException("Failed to read file \"%s\": row group does not have enough columns",
+		                            reader.GetFileName());
+	}
+	for (auto &column : group.columns) {
+		if (!column.__isset.meta_data) {
+			// only the metadata of an encrypted column is not part of the footer
+			if (!column.__isset.encrypted_column_metadata) {
+				throw InvalidInputException("Failed to read file \"%s\": column chunk is missing its metadata",
+				                            reader.GetFileName());
+			}
+			continue;
+		}
+		if (column.meta_data.num_values < group.num_rows) {
+			throw DataCorruptionException(
+			    "Failed to read file \"%s\": metadata is corrupt. Column has %lld values but row group has %lld rows",
+			    reader.GetFileName(), column.meta_data.num_values, group.num_rows);
+		}
+	}
+}
+
 ParquetPrefetchStrategy ParquetReader::RegisterRowGroupReads(ClientContext &context, ParquetReaderScanState &state) {
 	const bool log_prefetch =
 	    Logger::Get(context).ShouldLog(ParquetPrefetchLogType::NAME, ParquetPrefetchLogType::LEVEL);
@@ -2592,6 +2616,12 @@ ParquetPrefetchStrategy ParquetReader::RegisterRowGroupReads(ClientContext &cont
 	state.group_offset = GetRowGroupOffset(*this, state.group_index);
 
 	auto &group = GetGroup(state);
+	// validate the row count even when no columns are read
+	if (group.num_rows < 0) {
+		throw InvalidInputException("Failed to read file \"%s\": metadata is corrupt. Row group has invalid "
+		                            "number of rows (%lld)",
+		                            GetFileName(), group.num_rows);
+	}
 	// rule the row group out on the statistics of all filters before any column reads a Bloom filter
 	if (filters && group.num_rows > 0 && FiltersExcludeRowGroup(context, state, false)) {
 		rows_read += NumericCast<idx_t>(group.num_rows);
@@ -2603,6 +2633,10 @@ ParquetPrefetchStrategy ParquetReader::RegisterRowGroupReads(ClientContext &cont
 		auto col_idx = MultiFileLocalIndex(i);
 		PrepareRowGroupBuffer(context, state, col_idx);
 		state.GetColumnReader(i).GatherColumnChunks(scanned_column_chunks);
+	}
+	if (scanned_column_chunks.empty() && group.num_rows > 0) {
+		// no column chunk is read: nothing else compares the row count with the contents of the row group
+		ValidateRowGroupRowCount(*this, group);
 	}
 	// the row group statistics could not rule the row group out - the page index may still rule out pages
 	PreparePageIndex(context, state);
