@@ -1,0 +1,84 @@
+# name: test/sql/copy/csv/parallel/test_parallel_buffer_rest.test
+# description: The parallel reader reads the rows that cross the rest of a buffer behind its last full range
+# group: [parallel]
+
+statement ok
+SET threads=4
+
+statement ok
+COPY (SELECT (';64150' || chr(10) || ';397' || chr(10) || ';73' || chr(10) || '973;68468' || chr(10))::BLOB)
+TO '{TEST_DIR}/rest_rows.csv' (FORMAT BLOB)
+
+statement ok
+COPY (SELECT ('0;7869795;87171' || chr(10) || '1273429;66;')::BLOB) TO '{TEST_DIR}/rest_last_row.csv' (FORMAT BLOB)
+
+statement ok
+COPY (SELECT ('32;;9' || chr(10) || '1;18675;43506;292' || chr(10))::BLOB)
+TO '{TEST_DIR}/rest_error.csv' (FORMAT BLOB)
+
+statement ok
+COPY (SELECT i, repeat('a', 30 + (i * 7) % 31) FROM range(400) t(i))
+TO '{TEST_DIR}/rest_lines.csv' (HEADER false, DELIMITER ';')
+
+statement ok
+COPY (SELECT i AS a, repeat('a', 30 + (i * 7) % 31) AS b FROM range(400) t(i))
+TO '{TEST_DIR}/rest_lines_header.csv' (HEADER true, DELIMITER ';')
+
+statement ok
+COPY (SELECT i, repeat('a', 30 + (i * 7) % 31) FROM range(400) t(i))
+TO '{TEST_DIR}/rest_lines.csv.gz' (HEADER false, DELIMITER ';')
+
+# buffers of 11 bytes with ranges of 10 bytes, two rows cross a buffer end
+query II rowsort
+SELECT * FROM read_csv('{TEST_DIR}/rest_rows.csv', auto_detect=false, delim=';', quote='', escape='', new_line='\n',
+    header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, parallel=true, max_line_size=10, buffer_size=11)
+----
+973	68468
+NULL	397
+NULL	64150
+NULL	73
+
+# the last row has no line break
+query III rowsort
+SELECT * FROM read_csv('{TEST_DIR}/rest_last_row.csv', auto_detect=false, delim=';', quote='', escape='',
+    new_line='\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR', 'c': 'VARCHAR'}, parallel=true,
+    max_line_size=16, buffer_size=17)
+----
+0	7869795	87171
+1273429	66	NULL
+
+# a row with too many values is an error and does not disappear
+statement error
+SELECT * FROM read_csv('{TEST_DIR}/rest_error.csv', auto_detect=false, delim=';', quote='', escape='', new_line='\n',
+    header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR', 'c': 'VARCHAR'}, parallel=true, max_line_size=18,
+    buffer_size=19)
+----
+Expected Number of Columns: 3 Found: 4
+
+# lines far below the maximum line size, the rest of a buffer is shorter than a line
+foreach buffer_size 1015 3015 4001 4015 4017 4031 5000 8015 16001
+
+query III
+SELECT count(*), count(DISTINCT a), sum(a) FROM read_csv('{TEST_DIR}/rest_lines.csv', auto_detect=false, delim=';',
+    quote='', escape='', new_line='\n', header=false, columns={'a': 'BIGINT', 'b': 'VARCHAR'}, parallel=true,
+    max_line_size=1000, buffer_size={buffer_size})
+----
+400	400	79800
+
+# the first range starts behind the header
+query III
+SELECT count(*), count(DISTINCT a), sum(a) FROM read_csv('{TEST_DIR}/rest_lines_header.csv', auto_detect=false,
+    delim=';', quote='', escape='', new_line='\n', header=true, columns={'a': 'BIGINT', 'b': 'VARCHAR'},
+    parallel=true, max_line_size=1000, buffer_size={buffer_size})
+----
+400	400	79800
+
+# a compressed file, whose buffer sizes are not known ahead
+query III
+SELECT count(*), count(DISTINCT a), sum(a) FROM read_csv('{TEST_DIR}/rest_lines.csv.gz', auto_detect=false,
+    delim=';', quote='', escape='', new_line='\n', header=false, columns={'a': 'BIGINT', 'b': 'VARCHAR'},
+    parallel=true, max_line_size=1000, buffer_size={buffer_size})
+----
+400	400	79800
+
+endloop
