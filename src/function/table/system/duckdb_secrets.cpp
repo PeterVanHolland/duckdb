@@ -127,7 +127,7 @@ void DuckDBSecretsFunction(ClientContext &context, TableFunctionInput &data_p, D
 		persistent.Append(Value::BOOLEAN(secret_entry.persist_type == SecretPersistType::PERSISTENT));
 		storage.Append(Value(secret_entry.storage_mode));
 		scope.Append(Value::LIST(LogicalType::VARCHAR, scope_value));
-		secret_string.Append(Value(secret.ToString(bind_data.redact)));
+		secret_string.Append(Value(secret_manager.ToString(secret, bind_data.redact)));
 
 		data.offset++;
 		count++;
