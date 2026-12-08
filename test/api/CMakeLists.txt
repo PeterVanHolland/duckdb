@@ -85,6 +85,7 @@ set(TEST_API_OBJECTS
     test_insertion_order_preserving_map.cpp
     test_bignum.cpp
     test_persistent_secret_write_failure.cpp
+    test_secret_type_redact_keys.cpp
     test_threads.cpp
     test_windows_header_compatibility.cpp
     test_windows_unicode_path.cpp
