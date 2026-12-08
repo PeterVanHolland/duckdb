@@ -1,0 +1,327 @@
+# name: test/sql/alter/alter_type/alter_type_deleted_rows.test
+# description: ALTER TYPE does not convert the rows that are deleted for the altering transaction
+# group: [alter_type]
+
+load {TEST_DIR}/alter_type_deleted_rows.db
+
+# a deleted row whose value does not fit the new type
+statement ok
+CREATE TABLE s (id INTEGER, v VARCHAR)
+
+statement ok
+INSERT INTO s VALUES (0, 'abc'), (1, '42')
+
+statement ok
+DELETE FROM s WHERE id = 0
+
+statement ok
+ALTER TABLE s ALTER v SET DATA TYPE INTEGER
+
+query ITI
+SELECT id, typeof(v), v FROM s
+----
+1	INTEGER	42
+
+# the expression of USING is not evaluated for a deleted row either
+statement ok
+CREATE TABLE u (id INTEGER, v VARCHAR)
+
+statement ok
+INSERT INTO u VALUES (0, 'abc'), (1, '42'), (2, NULL)
+
+statement ok
+DELETE FROM u WHERE id = 0
+
+statement ok
+ALTER TABLE u ALTER v SET DATA TYPE INTEGER USING (COALESCE(v, '7')::INTEGER + id)
+
+query II
+SELECT * FROM u ORDER BY id
+----
+1	43
+2	9
+
+# the error of a row that is not deleted is still raised
+statement ok
+CREATE TABLE e (id INTEGER, v VARCHAR)
+
+statement ok
+INSERT INTO e VALUES (0, 'abc'), (1, 'def'), (2, '42')
+
+statement ok
+DELETE FROM e WHERE id = 0
+
+statement error
+ALTER TABLE e ALTER v SET DATA TYPE INTEGER
+----
+Could not convert string 'def' to INT32
+
+query IT
+SELECT * FROM e ORDER BY id
+----
+1	def
+2	42
+
+# a NOT NULL column keeps its constraint
+statement ok
+CREATE TABLE n (id INTEGER, v VARCHAR NOT NULL)
+
+statement ok
+INSERT INTO n VALUES (0, 'abc'), (1, '42')
+
+statement ok
+DELETE FROM n WHERE id = 0
+
+statement ok
+ALTER TABLE n ALTER v SET DATA TYPE INTEGER
+
+statement error
+INSERT INTO n VALUES (2, NULL)
+----
+NOT NULL constraint failed
+
+query II
+SELECT * FROM n
+----
+1	42
+
+# a nested type whose cast fails for the deleted row
+statement ok
+CREATE TABLE m (id INTEGER, c MAP(STRUCT(a INTEGER, b INTEGER), VARCHAR))
+
+statement ok
+INSERT INTO m VALUES (0, MAP {{'a': 1, 'b': 1}: 'x', {'a': 1, 'b': 2}: 'y'}), (1, MAP {{'a': 1, 'b': 1}: 'x'})
+
+statement ok
+DELETE FROM m WHERE id = 0
+
+statement ok
+ALTER TABLE m ALTER c SET DATA TYPE MAP(STRUCT(a INTEGER), VARCHAR)
+
+query IT
+SELECT * FROM m
+----
+1	{{'a': 1}=x}
+
+# rows that the altering transaction deleted itself
+statement ok
+CREATE TABLE o (id INTEGER, v VARCHAR)
+
+statement ok
+INSERT INTO o VALUES (0, 'abc'), (1, '42')
+
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM o WHERE id = 0
+
+statement ok
+ALTER TABLE o ALTER v SET DATA TYPE INTEGER
+
+query II
+SELECT * FROM o
+----
+1	42
+
+statement ok
+ROLLBACK
+
+query IT
+SELECT * FROM o ORDER BY id
+----
+0	abc
+1	42
+
+statement ok
+BEGIN
+
+statement ok
+DELETE FROM o WHERE id = 0
+
+statement ok
+ALTER TABLE o ALTER v SET DATA TYPE INTEGER
+
+statement ok
+COMMIT
+
+query II
+SELECT * FROM o
+----
+1	42
+
+# rows that the altering transaction inserted and deleted
+statement ok
+CREATE TABLE l (id INTEGER, v VARCHAR)
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO l VALUES (0, 'abc'), (1, '42')
+
+statement ok
+DELETE FROM l WHERE id = 0
+
+statement ok
+ALTER TABLE l ALTER v SET DATA TYPE INTEGER
+
+statement ok
+COMMIT
+
+query II
+SELECT * FROM l
+----
+1	42
+
+# nested types in whole vectors of deleted rows and in vectors with some deleted rows
+statement ok
+CREATE TABLE nested (id INTEGER, a INTEGER, l INTEGER, s INTEGER, k INTEGER, q INTEGER)
+
+statement ok
+INSERT INTO nested SELECT i, i, i, i, i, i FROM range(6000) t(i)
+
+statement ok
+DELETE FROM nested WHERE id < 3000
+
+statement ok
+ALTER TABLE nested ALTER a SET DATA TYPE VARCHAR[2]
+USING (CASE WHEN a < 3000 THEN error('a deleted row') ELSE [a::VARCHAR, 'x'] END)
+
+statement ok
+ALTER TABLE nested ALTER l SET DATA TYPE VARCHAR[]
+USING (CASE WHEN l < 3000 THEN error('a deleted row') ELSE [l::VARCHAR, 'y', 'z'] END)
+
+statement ok
+ALTER TABLE nested ALTER s SET DATA TYPE STRUCT(k VARCHAR, n INTEGER)
+USING (CASE WHEN s < 3000 THEN error('a deleted row') ELSE {'k': s::VARCHAR, 'n': s} END)
+
+# a constant and a sequence, which only the rows that are not deleted take values from
+statement ok
+ALTER TABLE nested ALTER k SET DATA TYPE VARCHAR[2] USING (['abc', 'def'])
+
+statement ok
+CREATE SEQUENCE seq
+
+statement ok
+ALTER TABLE nested ALTER q SET DATA TYPE BIGINT USING (nextval('seq'))
+
+query IIIIII
+SELECT count(*), sum(a[1]::INTEGER), count(DISTINCT a[2]), sum(l[1]::INTEGER), sum(len(l)), sum(s.n) FROM nested
+----
+3000	13498500	1	13498500	9000	13498500
+
+query I
+SELECT count(*) FROM nested WHERE a[1] <> id::VARCHAR OR l[1] <> id::VARCHAR OR s.k <> id::VARCHAR OR s.n <> id
+----
+0
+
+query IIII
+SELECT count(DISTINCT k), min(q), max(q), count(DISTINCT q) FROM nested
+----
+1	1	3000	3000
+
+# the deleted rows store no copy of a converted value
+statement ok
+CREATE TABLE x (id INTEGER, v INTEGER)
+
+statement ok
+INSERT INTO x SELECT i, i FROM range(2048) t(i)
+
+statement ok
+DELETE FROM x WHERE id > 0
+
+statement ok
+ALTER TABLE x ALTER v SET DATA TYPE INTEGER[] USING (range(1000))
+
+query I
+SELECT len(v) FROM x
+----
+1000
+
+query I
+SELECT sum(count) FROM pragma_storage_info('x') WHERE column_path = '[1, 1]'
+----
+1000
+
+# a row that another transaction deleted after the altering transaction began is still visible to it
+statement ok con1
+CREATE TABLE c (id INTEGER, v VARCHAR)
+
+statement ok con1
+INSERT INTO c VALUES (0, '7'), (1, '42'), (2, 'abc')
+
+statement ok con1
+BEGIN
+
+query I con1
+SELECT count(*) FROM c
+----
+3
+
+statement ok con2
+DELETE FROM c WHERE id = 2
+
+statement error con1
+ALTER TABLE c ALTER v SET DATA TYPE INTEGER
+----
+Could not convert string 'abc' to INT32
+
+statement ok con1
+ROLLBACK
+
+statement ok con1
+BEGIN
+
+query I con1
+SELECT count(*) FROM c
+----
+2
+
+statement ok con2
+DELETE FROM c WHERE id = 0
+
+statement ok con1
+ALTER TABLE c ALTER v SET DATA TYPE INTEGER
+
+query II con1
+SELECT * FROM c ORDER BY id
+----
+0	7
+1	42
+
+statement ok con1
+COMMIT
+
+query II con1
+SELECT * FROM c ORDER BY id
+----
+1	42
+
+# the tables are the same after a restart
+restart
+
+query ITI
+SELECT id, typeof(v), v FROM s
+----
+1	INTEGER	42
+
+query II
+SELECT * FROM n
+----
+1	42
+
+query IIIIII
+SELECT count(*), sum(a[1]::INTEGER), count(DISTINCT a[2]), sum(l[1]::INTEGER), sum(len(l)), sum(s.n) FROM nested
+----
+3000	13498500	1	13498500	9000	13498500
+
+query IIII
+SELECT count(DISTINCT k), min(q), max(q), count(DISTINCT q) FROM nested
+----
+1	1	3000	3000
+
+query II
+SELECT * FROM c ORDER BY id
+----
+1	42
