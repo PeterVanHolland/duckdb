@@ -232,6 +232,10 @@ optional_ptr<AttachedDatabase> DatabaseManager::FinalizeAttach(ClientContext &co
 	shared_ptr<AttachedDatabase> detached_db;
 	{
 		lock_guard<mutex> guard(databases_lock);
+		if (databases.find(name) == databases.end()) {
+			// verified before the database is published, a replaced database releases the name instead
+			MetaTransaction::Get(context).VerifyDatabaseName(*attached_db);
+		}
 		auto entry = databases.emplace(name, attached_db);
 		if (!entry.second) {
 			if (info.on_conflict == OnCreateConflict::REPLACE_ON_CONFLICT) {

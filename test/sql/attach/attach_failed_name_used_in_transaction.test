@@ -1,0 +1,71 @@
+# name: test/sql/attach/attach_failed_name_used_in_transaction.test
+# description: An ATTACH that fails because the transaction used its name for another database leaves no database
+# group: [attach]
+
+statement ok
+ATTACH '{TEST_DIR}/attach_failed_name_first.db' AS a
+
+statement ok
+CREATE TABLE a.t AS SELECT 42 AS i
+
+# the transaction reads a, so it keeps the name for that database after the rename
+statement ok
+BEGIN
+
+query I
+SELECT * FROM a.t
+----
+42
+
+statement ok
+ALTER DATABASE a SET ALIAS TO b
+
+statement error
+ATTACH '{TEST_DIR}/attach_failed_name_second.db' AS a
+----
+was already used by a different database in this transaction
+
+statement ok
+ROLLBACK
+
+query I
+SELECT database_name FROM duckdb_databases() WHERE database_name IN ('a', 'b') ORDER BY 1
+----
+b
+
+query I
+SELECT * FROM b.t
+----
+42
+
+# the file of the failed ATTACH is not held open
+statement ok
+ATTACH '{TEST_DIR}/attach_failed_name_second.db' AS c
+
+statement ok
+DETACH c
+
+# the same with a database in memory
+statement ok
+BEGIN
+
+query I
+SELECT * FROM b.t
+----
+42
+
+statement ok
+ALTER DATABASE b SET ALIAS TO d
+
+statement error
+ATTACH IF NOT EXISTS ':memory:' AS b
+----
+was already used by a different database in this transaction
+
+statement ok
+ROLLBACK
+
+query I
+SELECT database_name FROM duckdb_databases() WHERE database_name IN ('a', 'b', 'd') ORDER BY 1
+----
+d
