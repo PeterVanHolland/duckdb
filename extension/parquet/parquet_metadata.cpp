@@ -16,6 +16,7 @@
 #include "parquet_reader.hpp"
 #include "duckdb/common/numeric_utils.hpp"
 #include "duckdb/common/allocator.hpp"
+#include "duckdb/common/atomic.hpp"
 #include "duckdb/common/assert.hpp"
 #include "duckdb/common/enums/expression_type.hpp"
 #include "duckdb/common/enums/file_glob_options.hpp"
@@ -154,21 +155,36 @@ struct ParquetMetadataGlobalState : public GlobalTableFunctionState {
 		return max_threads;
 	}
 
-	bool NextFile(ClientContext &context, OpenFileInfo &result) {
-		return file_paths->NextFile(result);
+	//! Claims the next run of files, which make up one batch
+	bool NextBatch(vector<OpenFileInfo> &files, idx_t &batch_index) {
+		lock_guard<mutex> guard(lock);
+		// the runs double with every round of the threads, so that many small files share few batches
+		auto doublings = MinValue<idx_t>(current_batch / max_threads, 32);
+		auto run_length = MinValue<idx_t>(STANDARD_VECTOR_SIZE, idx_t(1) << doublings);
+		files.clear();
+		OpenFileInfo file;
+		while (files.size() < run_length && file_paths->NextFile(file)) {
+			files.push_back(std::move(file));
+		}
+		if (files.empty()) {
+			return false;
+		}
+		batch_index = current_batch++;
+		return true;
 	}
 
 	double GetProgress() const {
 		// Not the most accurate, instantly assumes all files are done and equal
 		unique_lock<mutex> lock(file_paths->file_lock);
-		return static_cast<double>(file_paths->scan_data.current_file_idx) /
-		       static_cast<double>(file_paths->file_list->GetTotalFileCount());
+		return static_cast<double>(files_started) / static_cast<double>(file_paths->file_list->GetTotalFileCount());
 	}
 
 	unique_ptr<ParquetMetadataFilePaths> file_paths;
 	idx_t max_threads;
+	//! The files that the threads opened, the scan of the file list is a run ahead of them
+	atomic<idx_t> files_started {0};
 	mutex lock;
-	idx_t current_file = 0;
+	idx_t current_batch = 0;
 };
 
 struct ParquetMetadataLocalState : public LocalTableFunctionState {
@@ -177,15 +193,16 @@ struct ParquetMetadataLocalState : public LocalTableFunctionState {
 	bool file_exhausted = true;
 	idx_t row_idx = 0;
 	idx_t total_rows = 0;
-	optional_idx file_idx;
+	vector<OpenFileInfo> files;
+	idx_t next_file = 0;
+	optional_idx batch_index;
 
-	void Initialize(ClientContext &context, OpenFileInfo &file_info, idx_t next_file_idx) {
+	void Initialize(ClientContext &context, OpenFileInfo &file_info) {
 		ParquetOptions parquet_options(context);
 		reader = make_uniq<ParquetReader>(context, file_info, parquet_options);
 		processor->Initialize(context, *reader);
 		total_rows = processor->TotalRowCount(*reader);
 		row_idx = 0;
-		file_idx = next_file_idx;
 		file_exhausted = false;
 	}
 };
@@ -1436,21 +1453,22 @@ void ParquetMetaDataOperator::Function(ClientContext &context, TableFunctionInpu
 	while (output_count < STANDARD_VECTOR_SIZE) {
 		// Check if we need a new file
 		if (local_state.file_exhausted) {
-			if (output_count > 0) {
-				// we already have rows - emit them first
-				break;
-			}
-			idx_t next_file_idx;
-			OpenFileInfo next_file;
-			{
-				lock_guard<mutex> guard(global_state.lock);
-				if (!global_state.file_paths->NextFile(next_file)) {
+			if (local_state.next_file == local_state.files.size()) {
+				if (output_count > 0) {
+					// the rows of this batch are emitted before the next batch starts
+					break;
+				}
+				idx_t batch_index;
+				if (!global_state.NextBatch(local_state.files, batch_index)) {
 					break; // No more files to process
 				}
-				next_file_idx = global_state.current_file++;
+				local_state.next_file = 0;
+				local_state.batch_index = batch_index;
 			}
-
-			local_state.Initialize(context, next_file, next_file_idx);
+			// a chunk can span many files
+			context.InterruptCheck();
+			local_state.Initialize(context, local_state.files[local_state.next_file++]);
+			global_state.files_started++;
 		}
 
 		idx_t left_in_vector = STANDARD_VECTOR_SIZE - output_count;
@@ -1478,7 +1496,7 @@ void ParquetMetaDataOperator::Function(ClientContext &context, TableFunctionInpu
 OperatorPartitionData ParquetMetaDataOperator::GetPartitionData(ClientContext &context,
                                                                 TableFunctionGetPartitionInput &input) {
 	auto &local_state = input.local_state->Cast<ParquetMetadataLocalState>();
-	return OperatorPartitionData(local_state.file_idx.GetIndex());
+	return OperatorPartitionData(local_state.batch_index.GetIndex());
 }
 
 double ParquetMetaDataOperator::Progress(ClientContext &context, const FunctionData *bind_data_p,
