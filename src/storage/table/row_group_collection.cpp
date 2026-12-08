@@ -2309,6 +2309,9 @@ shared_ptr<RowGroupCollection> RowGroupCollection::AlterType(ClientContext &cont
 	scan_state.table_state.Initialize(context, GetTypes());
 	scan_state.table_state.max_row = row_groups->GetBaseRowId() + next_row_id.load();
 
+	// deletes are resolved with the snapshot of the altering transaction
+	TransactionData altering_transaction(DuckTransaction::Get(context, GetAttached()));
+
 	// now alter the type of the column within all of the row_groups individually
 	auto lock = result->stats.GetLock();
 	auto &changed_stats = result->stats.GetStats(*lock, changed_idx);
@@ -2318,7 +2321,7 @@ shared_ptr<RowGroupCollection> RowGroupCollection::AlterType(ClientContext &cont
 		auto &current_row_group = node.GetNode();
 		auto new_row_group =
 		    current_row_group.AlterType(*result, target_type, changed_idx, executor, scan_state.table_state, node,
-		                                scan_chunk, transaction, changed_stats);
+		                                scan_chunk, transaction, altering_transaction, changed_stats);
 		new_row_group->MergeIntoStatistics(changed_idx, changed_stats.Statistics());
 		result_row_groups->AppendSegment(std::move(new_row_group), node.GetRowStart());
 	}
