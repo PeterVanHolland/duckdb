@@ -86,6 +86,8 @@ auto GetErrorCodeFromExceptionType(ExceptionType type) -> DUCKDB_V2_ERROR {
 		return DUCKDB_V2_ERROR_DATABASE_STATISTICS;
 	case ExceptionType::SERIALIZATION:
 		return DUCKDB_V2_ERROR_DATABASE_SERIALIZATION;
+	case ExceptionType::DATA_CORRUPTION:
+		return DUCKDB_V2_ERROR_DATABASE_CORRUPTION;
 	// Configuration
 	case ExceptionType::SETTINGS:
 		return DUCKDB_V2_ERROR_CONFIGURATION_SETTINGS;
@@ -221,6 +223,9 @@ auto TryGetExceptionTypeFromErrorCode(DUCKDB_V2_ERROR code) -> optional<Exceptio
 	case DUCKDB_V2_ERROR_DATABASE_SERIALIZATION:
 		return ExceptionType::SERIALIZATION;
 
+	case DUCKDB_V2_ERROR_DATABASE_CORRUPTION:
+		return ExceptionType::DATA_CORRUPTION;
+
 	// Configuration
 	case DUCKDB_V2_ERROR_CONFIGURATION_SETTINGS:
 		return ExceptionType::SETTINGS;
@@ -255,6 +260,11 @@ auto RenderCaughtError(DUCKDB_V2_ERROR &code, string &text, optional<string> &ra
 		// The bare throw re-raises the exception currently being handled so the catch clauses can dispatch on its type.
 		try {
 			throw;
+		} catch (const MetadataDeferredException &ex) {
+			ErrorData error_data(ex);
+			code = DUCKDB_V2_ERROR_INPUT_METADATA_DEFERRED;
+			text = error_data.Message();
+			raw_message = error_data.RawMessage();
 		} catch (const duckdb::Exception &ex) {
 			ErrorData error_data(ex);
 			code = GetErrorCodeFromExceptionType(error_data.Type());
@@ -398,7 +408,7 @@ static unique_ptr<CV2Option> PopulateOptionFromCore(const ConfigurationOption &o
 	out->name = option.name ? option.name : "";
 	out->description = option.description ? option.description : "";
 	PopulateOptionScopes(out, option);
-	if (!DBConfig::TryGetDefaultValue(&option, out->default_value)) {
+	if (!source.GetConfig().TryGetDefaultValue(&option, out->default_value)) {
 		out->default_value = Value();
 	}
 	out->aliases.clear();

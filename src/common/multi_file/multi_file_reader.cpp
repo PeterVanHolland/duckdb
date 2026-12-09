@@ -1,4 +1,5 @@
 #include "duckdb/common/multi_file/multi_file_reader.hpp"
+#include "duckdb/common/static_string_table.hpp"
 #include "duckdb/function/partition_stats.hpp"
 #include "duckdb/storage/statistics/numeric_stats.hpp"
 #include "duckdb/storage/statistics/struct_stats.hpp"
@@ -10,6 +11,7 @@
 #include "duckdb/common/types/value.hpp"
 #include "duckdb/function/function_set.hpp"
 #include "duckdb/function/table_function.hpp"
+#include "duckdb/common/multi_file/table_function_multi_file_list.hpp"
 #include "duckdb/main/config.hpp"
 #include "duckdb/common/multi_file/multi_file_column_mapper.hpp"
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
@@ -74,18 +76,47 @@ unique_ptr<FunctionData> MultiFileBindData::Copy() const {
 	return std::move(result);
 }
 
+bool MultiFileBindData::IsGeneratedColumn(idx_t column_idx) const {
+	if ((reader_bind.filename_idx.IsValid() && reader_bind.filename_idx.GetIndex() == column_idx) ||
+	    (reader_bind.file_row_number_idx.IsValid() && reader_bind.file_row_number_idx.GetIndex() == column_idx)) {
+		return true;
+	}
+	for (const auto &partition : reader_bind.hive_partitioning_indexes) {
+		if (partition.index == column_idx) {
+			return true;
+		}
+	}
+	return false;
+}
+
+bool MultiFileBindData::MatchesPhysicalColumn(idx_t column_idx, const Identifier &physical_name,
+                                              const LogicalType &physical_type) const {
+	return column_idx < names.size() && column_idx < types.size() && !IsGeneratedColumn(column_idx) &&
+	       names[column_idx] == physical_name && types[column_idx].EqualsIncludingCollation(physical_type);
+}
+
+bool MultiFileBindData::HasIdentityMapping(const vector<MultiFileColumnDefinition> &physical_columns) const {
+	if (physical_columns.size() > names.size() || names.size() != types.size()) {
+		return false;
+	}
+	for (idx_t i = 0; i < physical_columns.size(); i++) {
+		if (!MatchesPhysicalColumn(i, physical_columns[i].name, physical_columns[i].type)) {
+			return false;
+		}
+	}
+	// Appended generated columns have no physical statistics to misinterpret.
+	for (idx_t i = physical_columns.size(); i < names.size(); i++) {
+		if (!IsGeneratedColumn(i)) {
+			return false;
+		}
+	}
+	return true;
+}
+
 unique_ptr<MultiFileReader> MultiFileReader::CreateDefault(const string &function_name) {
 	auto res = make_uniq<MultiFileReader>();
 	res->function_name = Identifier(function_name);
 	return res;
-}
-
-Value MultiFileReader::CreateValueFromFileList(const vector<string> &file_list) {
-	vector<Value> files;
-	for (auto &file : file_list) {
-		files.push_back(file);
-	}
-	return Value::LIST(LogicalType::VARCHAR, std::move(files));
 }
 
 void MultiFileReader::AddParameters(TableFunction &table_function, MultiFileParameters which) {
@@ -186,9 +217,27 @@ vector<OpenFileInfo> MultiFileReader::ParseFileList(const Value &input) {
 	return files;
 }
 
+//! A file list that expands the globs with the glob table function
+static unique_ptr<MultiFileList> CreateGlobFileList(ClientContext &context, Value globs,
+                                                    const FileGlobInput &glob_input) {
+	vector<Value> inputs {std::move(globs)};
+	named_argument_map_t named_parameters;
+	named_parameters["full_file_info"] = Value::BOOLEAN(true);
+	named_parameters["allow_empty"] = Value::BOOLEAN(glob_input.AllowsEmpty());
+	if (glob_input.behavior == FileGlobOptions::FALLBACK_GLOB) {
+		named_parameters["fallback_extension"] = Value(glob_input.extension);
+	}
+	return make_uniq<TableFunctionMultiFileList>(context, Identifier("glob"), std::move(inputs),
+	                                             std::move(named_parameters));
+}
+
 shared_ptr<MultiFileList> MultiFileReader::CreateFileList(ClientContext &context, const vector<string> &paths,
                                                           const FileGlobInput &glob_input) {
-	auto res = make_uniq<GlobMultiFileList>(context, paths, glob_input);
+	vector<Value> globs;
+	for (auto &path : paths) {
+		globs.emplace_back(path);
+	}
+	auto res = CreateGlobFileList(context, Value::LIST(LogicalType::VARCHAR, std::move(globs)), glob_input);
 	if (res->GetExpandResult() == FileExpandResult::NO_FILES && !glob_input.AllowsEmpty()) {
 		throw IOException("%s needs at least one file to read", function_name);
 	}
@@ -213,7 +262,12 @@ shared_ptr<MultiFileList> MultiFileReader::CreateFileList(ClientContext &context
 		}
 		return CreateFileList(context, paths, glob_input);
 	}
-	auto res = make_uniq<GlobMultiFileList>(context, std::move(files), glob_input);
+	// glob lists the files with open options as-is - a VARIANT lets every file have its own options
+	vector<Value> entries;
+	for (auto &file : files) {
+		entries.push_back(file.ToValue().CastAs(context, LogicalType::VARIANT()));
+	}
+	auto res = CreateGlobFileList(context, Value::LIST(LogicalType::VARIANT(), std::move(entries)), glob_input);
 	if (res->GetExpandResult() == FileExpandResult::NO_FILES && !glob_input.AllowsEmpty()) {
 		throw IOException("%s needs at least one file to read", function_name);
 	}
@@ -381,7 +435,79 @@ vector<MultiFileColumnDefinition> MultiFileReader::ParseSchemaOption(ClientConte
 	return ParseSchemaMap(context, schema_value, MapType::KeyType(schema_value.type()), true);
 }
 
-bool MultiFileReader::ParseCopyOption(const Identifier &key, const vector<Value> &values, MultiFileOptions &options) {
+void MultiFileOptions::SetBoundSchema(const Value &value, ClientContext &context) {
+	if (value.IsNull() || value.type().id() != LogicalTypeId::STRUCT) {
+		throw BinderException("'bound_schema' expects a non-NULL STRUCT of column names to type strings");
+	}
+	auto &values = StructValue::GetChildren(value);
+	if (values.empty()) {
+		throw BinderException("'bound_schema' cannot be empty");
+	}
+	for (idx_t i = 0; i < values.size(); i++) {
+		if (values[i].IsNull() || values[i].type().id() != LogicalTypeId::VARCHAR) {
+			throw BinderException("'bound_schema' types must be non-NULL VARCHAR values");
+		}
+		auto type = TransformStringToLogicalType(StringValue::Get(values[i]), context);
+		bound_schema.push_back(
+		    MultiFileColumnDefinition::CreateNested(StructType::GetChildName(value.type(), i), type));
+	}
+}
+
+void MultiFileOptions::ValidateBoundSchema() const {
+	if (bound_schema.empty()) {
+		return;
+	}
+	if (!schema.empty()) {
+		throw BinderException("'bound_schema' cannot be combined with 'schema'");
+	}
+	if (union_by_name || maximum_sample_files != 1) {
+		throw BinderException("'bound_schema' does not support union_by_name or multi-file schema sampling");
+	}
+	if (auto_detect_hive_partitioning) {
+		throw BinderException("'bound_schema' requires explicit hive_partitioning=true or false");
+	}
+	if (hive_partitioning && hive_types_autocast) {
+		throw BinderException("'bound_schema' requires hive_types_autocast=false and complete hive_types");
+	}
+	if (!hive_partitioning && !hive_types_schema.empty()) {
+		throw BinderException("'bound_schema' cannot combine hive_types with hive_partitioning=false");
+	}
+	case_insensitive_map_t<LogicalType> columns;
+	for (auto &column : bound_schema) {
+		if (!column.type.IsComplete() || !columns.emplace(column.name.GetIdentifierName(), column.type).second) {
+			throw BinderException("'bound_schema' requires complete types and distinct column names");
+		}
+	}
+	auto require_type = [&](const string &name, const LogicalType &type) {
+		auto entry = columns.find(name);
+		if (entry == columns.end() || !entry->second.EqualsIncludingCollation(type)) {
+			throw BinderException("'bound_schema' must include column \"%s\" with type %s", name, type.ToString());
+		}
+	};
+	if (filename) {
+		require_type(filename_column, LogicalType::VARCHAR);
+	}
+	if (file_row_number) {
+		require_type("file_row_number", LogicalType::BIGINT);
+		if (filename && StringUtil::CIEquals(filename_column, "file_row_number")) {
+			throw BinderException("'bound_schema' cannot assign filename and file_row_number to the same column");
+		}
+	}
+	for (auto &partition : hive_types_schema) {
+		require_type(partition.first, partition.second);
+		if ((filename && StringUtil::CIEquals(filename_column, partition.first)) ||
+		    (file_row_number && StringUtil::CIEquals("file_row_number", partition.first))) {
+			throw BinderException("'bound_schema' cannot assign generated and Hive roles to column \"%s\"",
+			                      partition.first);
+		}
+	}
+	if (allow_empty) {
+		throw BinderException("'bound_schema' does not support allow_empty");
+	}
+}
+
+bool MultiFileReader::ParseCopyOption(Context &context, const Identifier &key, const vector<Value> &values,
+                                      MultiFileOptions &options) {
 	if (key != "file_row_number") {
 		return false;
 	}
@@ -391,17 +517,38 @@ bool MultiFileReader::ParseCopyOption(const Identifier &key, const vector<Value>
 		return true;
 	}
 	string error_message;
-	auto value = values[0].DefaultTryCastAs(LogicalType::BOOLEAN, &error_message);
+	auto value = values[0].TryCastAs(context, LogicalType::BOOLEAN, &error_message);
 	if (!value) {
-		throw InvalidInputException("Unable to cast \"%s\" to BOOLEAN for boolean option \"%s\"", values[0].ToString(),
+		throw InvalidInputException("Unable to cast \"%s\" to BOOLEAN for boolean option %s", values[0].ToString(),
 		                            key);
 	}
 	options.file_row_number = BooleanValue::Get(*value);
 	return true;
 }
 
+bool MultiFileReader::IsOption(const Identifier &key) {
+	static constexpr const char *const OPTION_NAMES[] = {"filename",
+	                                                     "hive_partitioning",
+	                                                     "union_by_name",
+	                                                     "allow_empty",
+	                                                     "column_statistics",
+	                                                     "maximum_sample_files",
+	                                                     "maximum_files_for_stats",
+	                                                     "hive_types_autocast",
+	                                                     "hive_type_autocast",
+	                                                     "hive_types",
+	                                                     "hive_type",
+	                                                     "bound_schema",
+	                                                     "schema",
+	                                                     "file_row_number"};
+	return StaticStringSet(OPTION_NAMES).Contains(key);
+}
+
 bool MultiFileReader::ParseOption(const Identifier &key, const Value &val, MultiFileOptions &options,
                                   ClientContext &context) {
+	if (!IsOption(key)) {
+		return false;
+	}
 	if (key == "filename") {
 		if (val.IsNull()) {
 			throw InvalidInputException("Cannot use NULL as argument for %s", key);
@@ -412,7 +559,7 @@ bool MultiFileReader::ParseOption(const Identifier &key, const Value &val, Multi
 			options.filename_column = StringValue::Get(val);
 		} else {
 			string error_message;
-			auto boolean_value = val.DefaultTryCastAs(LogicalType::BOOLEAN, &error_message);
+			auto boolean_value = val.TryCastAs(context, LogicalType::BOOLEAN, &error_message);
 			if (boolean_value) {
 				// If the argument can be cast to boolean, we just interpret it as a boolean
 				options.filename = BooleanValue::Get(*boolean_value);
@@ -435,9 +582,14 @@ bool MultiFileReader::ParseOption(const Identifier &key, const Value &val, Multi
 		}
 		options.allow_empty = BooleanValue::Get(val);
 	} else if (key == "column_statistics") {
-		options.SetColumnStatistics(key, val);
+		options.SetColumnStatistics(context.GetContext(), key, val);
 	} else if (key == "maximum_sample_files") {
-		options.SetMaximumSampleFiles(key, val);
+		options.SetMaximumSampleFiles(context.GetContext(), key, val);
+	} else if (key == "maximum_files_for_stats") {
+		if (val.IsNull()) {
+			throw InvalidInputException("Cannot use NULL as argument for %s", key);
+		}
+		options.maximum_files_for_stats = val.CastAs(context, LogicalType::UBIGINT).GetValue<idx_t>();
 	} else if (key == "hive_types_autocast" || key == "hive_type_autocast") {
 		if (val.IsNull()) {
 			throw InvalidInputException("Cannot use NULL as argument for %s", key);
@@ -469,19 +621,22 @@ bool MultiFileReader::ParseOption(const Identifier &key, const Value &val, Multi
 			options.hive_types_schema[name] = transformed_type;
 		}
 		D_ASSERT(!options.hive_types_schema.empty());
+	} else if (key == "bound_schema") {
+		options.SetBoundSchema(val, context);
 	} else if (key == "schema") {
 		options.schema = ParseSchemaOption(context, val);
 		if (options.schema.empty()) {
 			throw BinderException("'schema' cannot be empty");
 		}
-		options.auto_detect_hive_partitioning = false;
+		// A given schema is not detected from the paths; that is decided where the schema is bound, so
+		// auto_detect_hive_partitioning keeps meaning what it says - whether the CALLER left it to us
 	} else if (key == "file_row_number") {
 		if (val.IsNull()) {
 			throw InvalidInputException("Cannot use NULL as argument for %s", key);
 		}
 		options.file_row_number = BooleanValue::Get(val);
 	} else {
-		return false;
+		throw InternalException("MultiFileReader::ParseOption: option %s is declared in IsOption but not parsed", key);
 	}
 	return true;
 }
@@ -516,8 +671,9 @@ bool MultiFileReader::Bind(MultiFileOptions &options, MultiFileList &files, vect
 		// the default MultiFileReader has no schema information of its own - the files have to be bound
 		return false;
 	}
-	if (options.union_by_name || options.hive_partitioning) {
-		throw BinderException("'schema' cannot be combined with union_by_name=true or hive_partitioning=true");
+	if (options.union_by_name) {
+		// both decide the schema of the scan, from the files and from the option respectively
+		throw BinderException("'schema' cannot be combined with union_by_name=true");
 	}
 	// the files are mapped onto the schema by field id when its columns are identified by INTEGER, by name otherwise
 	const bool by_field_id = options.schema[0].identifier.type().id() == LogicalTypeId::INTEGER;
@@ -532,27 +688,46 @@ bool MultiFileReader::Bind(MultiFileOptions &options, MultiFileList &files, vect
 
 void MultiFileReader::BindOptions(MultiFileOptions &options, MultiFileList &files, vector<LogicalType> &return_types,
                                   vector<Identifier> &names, MultiFileReaderBindData &bind_data) {
+	const bool has_bound_schema = !options.bound_schema.empty();
+	if (has_bound_schema) {
+		// Roles bind directly to their final declared positions; the physical reader's schema is unchanged.
+		names.clear();
+		return_types.clear();
+		for (auto &column : options.bound_schema) {
+			names.push_back(column.name);
+			return_types.push_back(column.type);
+		}
+	}
+	auto bind_generated_column = [&](const Identifier &name, const LogicalType &type) -> idx_t {
+		if (has_bound_schema) {
+			auto index = StringUtil::CIFind(names, name);
+			if (index == DConstants::INVALID_INDEX || !return_types[index].EqualsIncludingCollation(type)) {
+				throw BinderException("'bound_schema' column \"%s\" does not match the resolved output", name);
+			}
+			return index;
+		}
+		auto index = names.size();
+		names.push_back(name);
+		return_types.push_back(type);
+		return index;
+	};
 	// Add the file_row_number column - it is read from the row number virtual column of the reader
 	if (options.file_row_number) {
-		if (StringUtil::CIFind(names, "file_row_number") != DConstants::INVALID_INDEX) {
+		if (!has_bound_schema && StringUtil::CIFind(names, "file_row_number") != DConstants::INVALID_INDEX) {
 			throw BinderException("Option file_row_number adds column \"file_row_number\", but a column with this "
 			                      "name is also in the file");
 		}
-		bind_data.file_row_number_idx = names.size();
-		return_types.emplace_back(LogicalType::BIGINT);
-		names.emplace_back("file_row_number");
+		bind_data.file_row_number_idx = bind_generated_column("file_row_number", LogicalType::BIGINT);
 	}
 
 	// Add generated constant column for filename
 	if (options.filename) {
-		if (std::find(names.begin(), names.end(), options.filename_column) != names.end()) {
+		if (!has_bound_schema && std::find(names.begin(), names.end(), options.filename_column) != names.end()) {
 			throw BinderException("Option filename adds column \"%s\", but a column with this name is also in the "
 			                      "file. Try setting a different name: filename='<filename column name>'",
 			                      options.filename_column);
 		}
-		bind_data.filename_idx = names.size();
-		return_types.emplace_back(LogicalType::VARCHAR);
-		names.emplace_back(options.filename_column);
+		bind_data.filename_idx = bind_generated_column(Identifier(options.filename_column), LogicalType::VARCHAR);
 	}
 
 	// Add generated constant columns from hive partitioning scheme
@@ -582,12 +757,20 @@ void MultiFileReader::BindOptions(MultiFileOptions &options, MultiFileList &file
 			}
 		}
 
+		if (has_bound_schema && partitions.size() != options.hive_types_schema.size()) {
+			throw BinderException("'bound_schema' requires hive_types for every Hive partition column");
+		}
 		if (!options.hive_types_schema.empty()) {
 			// verify that all hive_types are existing partitions
 			options.VerifyHiveTypesArePartitions(partitions);
 		}
 
 		for (auto &part : partitions) {
+			if (has_bound_schema) {
+				auto index = bind_generated_column(Identifier(part.first), options.GetHiveLogicalType(part.first));
+				bind_data.hive_partitioning_indexes.emplace_back(part.first, index);
+				continue;
+			}
 			idx_t hive_partitioning_index;
 			auto lookup = std::find_if(names.begin(), names.end(),
 			                           [&](const Identifier &col_name) { return col_name == part.first; });
@@ -599,9 +782,18 @@ void MultiFileReader::BindOptions(MultiFileOptions &options, MultiFileList &file
 					    "name also exists. Try setting a different name: filename='<filename column name>'",
 					    options.filename_column);
 				}
+				auto hive_type = options.GetHiveLogicalType(part.first);
+				// the path does not get to change a type the schema declares
+				if (!options.schema.empty() && idx < bind_data.schema.size() &&
+				    !bind_data.schema[idx].type.EqualsIncludingCollation(hive_type)) {
+					throw BinderException("'schema' declares column \"%s\" as %s, but its hive partition type is %s - "
+					                      "set the partition type with hive_types",
+					                      bind_data.schema[idx].name.GetIdentifierName(),
+					                      bind_data.schema[idx].type.ToString(), hive_type.ToString());
+				}
 				// hive partitioning column also exists in file - override
 				hive_partitioning_index = idx;
-				return_types[idx] = options.GetHiveLogicalType(part.first);
+				return_types[idx] = hive_type;
 			} else {
 				// hive partitioning column does not exist in file - add a new column containing the key
 				hive_partitioning_index = names.size();
@@ -925,7 +1117,41 @@ MultiFileReaderBindData MultiFileReader::BindReader(ClientContext &context, vect
 	if (file_options.maximum_sample_files > 1) {
 		return BindSampledReader(context, return_types, names, files, result, options, file_options);
 	}
-	return BindFirstReader(context, return_types, names, files, result, options, file_options);
+	auto bind_data = BindFirstReader(context, return_types, names, files, result, options, file_options);
+	ReadFilesForStatistics(context, files, result, options, file_options);
+	return bind_data;
+}
+
+void MultiFileReader::ReadFilesForStatistics(ClientContext &context, MultiFileList &files, MultiFileBindData &result,
+                                             BaseFileReaderOptions &options, MultiFileOptions &file_options) {
+	auto max_files = file_options.maximum_files_for_stats;
+	if (max_files == 0 || !result.union_readers.empty()) {
+		return;
+	}
+	// a single file bound on its own already has its statistics from the initial reader
+	const idx_t min_files = result.initial_reader ? 2 : 1;
+	auto count = files.GetFileCount(max_files + 1);
+	if (count.type != FileExpansionType::ALL_FILES_EXPANDED || count.count < min_files || count.count > max_files) {
+		return;
+	}
+	// an open first file is reused: only the others are read. A file that cannot be read gives no statistics rather
+	// than failing the bind: the scan reports it
+	auto all_files = files.GetAllFiles();
+	if (result.initial_reader && result.initial_reader->GetFileName() != all_files[0].path) {
+		return;
+	}
+	vector<OpenFileInfo> unread_files(all_files.begin() + (result.initial_reader ? 1 : 0), all_files.end());
+	auto readers = UnionByName::ReadUnionData(context, unread_files, options, file_options, *this, *result.interface,
+	                                          true, TaskSchedulerType::ASYNC);
+	for (auto &reader : readers) {
+		if (!reader) {
+			return;
+		}
+	}
+	if (result.initial_reader) {
+		readers.insert(readers.begin(), result.initial_reader->GetUnionData(0));
+	}
+	std::move(readers.begin(), readers.end(), std::back_inserter(result.union_readers));
 }
 
 MultiFileReaderBindData MultiFileReader::BindFirstReader(ClientContext &context, vector<LogicalType> &return_types,
@@ -1041,7 +1267,7 @@ bool MultiFileReader::CanSkipFileFromFilters(ClientContext &context, const OpenF
 	bool hive_partitions_parsed = false;
 	Value constant;
 
-	for (auto &it : *filters) {
+	for (auto &it : filters->ColumnFilters()) {
 		auto projection_idx = it.GetIndex().GetIndex();
 		D_ASSERT(projection_idx < global_column_ids.size());
 		auto column_id = global_column_ids[projection_idx].GetPrimaryIndex();
@@ -1155,7 +1381,8 @@ bool MultiFileOptions::AutoDetectHivePartitioningInternal(MultiFileList &files, 
 	return true;
 }
 void MultiFileOptions::AutoDetectHiveTypesInternal(MultiFileList &files, ClientContext &context) {
-	const LogicalType candidates[] = {LogicalType::DATE, LogicalType::TIMESTAMP, LogicalType::BIGINT};
+	const LogicalType candidates[] = {LogicalType::DATE, LogicalType::TIMESTAMP, LogicalType::BIGINT,
+	                                  LogicalType::TIME};
 
 	unordered_map<string, LogicalType> detected_types;
 	for (const auto &file : files.Files()) {
@@ -1174,7 +1401,7 @@ void MultiFileOptions::AutoDetectHiveTypesInternal(MultiFileList &files, ClientC
 				continue; // don't update detected_types for this partition/file
 			}
 			LogicalType detected_type = LogicalType::VARCHAR;
-			Value value(part.second);
+			Value value(HivePartitioning::Unescape(part.second));
 			for (auto &candidate : candidates) {
 				const bool success = value.TryCastAs(context, candidate, nullptr, true).has_value();
 				if (success) {
@@ -1199,7 +1426,8 @@ void MultiFileOptions::AutoDetectHiveTypesInternal(MultiFileList &files, ClientC
 		hive_types_schema.insert(make_pair(entry.first, std::move(entry.second)));
 	}
 }
-void MultiFileOptions::AutoDetectHivePartitioning(MultiFileList &files, ClientContext &context) {
+void MultiFileOptions::AutoDetectHivePartitioning(MultiFileList &files, ClientContext &context,
+                                                  bool detect_partitioning) {
 	if (files.GetExpandResult() == FileExpandResult::NO_FILES) {
 		return;
 	}
@@ -1213,7 +1441,7 @@ void MultiFileOptions::AutoDetectHivePartitioning(MultiFileList &files, ClientCo
 		hive_partitioning = true;
 		auto_detect_hive_partitioning = false;
 	}
-	if (auto_detect_hive_partitioning) {
+	if (detect_partitioning && auto_detect_hive_partitioning) {
 		hive_partitioning = AutoDetectHivePartitioningInternal(files, context);
 	}
 	if (hive_partitioning && hive_types_autocast) {
@@ -1237,22 +1465,22 @@ LogicalType MultiFileOptions::GetHiveLogicalType(const string &hive_partition_co
 	return LogicalType::VARCHAR;
 }
 
-void MultiFileOptions::SetMaximumSampleFiles(const Identifier &key, const Value &val) {
+void MultiFileOptions::SetMaximumSampleFiles(Context &context, const Identifier &key, const Value &val) {
 	if (val.IsNull()) {
 		throw BinderException("Cannot use NULL as argument to key %s", key);
 	}
-	if (!TrySetMaximumSampleFiles(val)) {
-		throw BinderException("\"%s\" parameter must be positive, or -1 to remove the limit on the number of files "
+	if (!TrySetMaximumSampleFiles(context, val)) {
+		throw BinderException("%s parameter must be positive, or -1 to remove the limit on the number of files "
 		                      "used to determine the schema.",
 		                      key);
 	}
 }
 
-bool MultiFileOptions::TrySetMaximumSampleFiles(const Value &val) {
+bool MultiFileOptions::TrySetMaximumSampleFiles(Context &context, const Value &val) {
 	if (val.IsNull()) {
 		return false;
 	}
-	auto sample_files = val.DefaultCastAs(LogicalType::BIGINT).GetValue<int64_t>();
+	auto sample_files = val.CastAs(context, LogicalType::BIGINT).GetValue<int64_t>();
 	if (sample_files == -1) {
 		maximum_sample_files = NumericLimits<idx_t>::Maximum();
 		return true;
@@ -1264,7 +1492,7 @@ bool MultiFileOptions::TrySetMaximumSampleFiles(const Value &val) {
 	return true;
 }
 
-void MultiFileOptions::SetColumnStatistics(const Identifier &key, const Value &val) {
+void MultiFileOptions::SetColumnStatistics(Context &context, const Identifier &key, const Value &val) {
 	if (val.IsNull()) {
 		column_statistics = Value();
 		return;
@@ -1273,10 +1501,10 @@ void MultiFileOptions::SetColumnStatistics(const Identifier &key, const Value &v
 	// next scan as it is. Anything that casts to it (a MAP literal of other value types, say) is taken.
 	auto target = LogicalType::MAP(LogicalType::VARCHAR, LogicalType::MAP(LogicalType::VARCHAR, LogicalType::VARCHAR));
 	string error;
-	auto cast = val.DefaultTryCastAs(target, &error);
+	auto cast = val.TryCastAs(context, target, &error);
 	if (!cast) {
 		throw InvalidInputException(
-		    "'%s' must be a MAP of column name to a MAP of statistic name ('min', 'max', 'count', 'null_count', "
+		    "%s must be a MAP of column name to a MAP of statistic name ('min', 'max', 'count', 'null_count', "
 		    "'distinct_count') to its value, but '%s' was provided",
 		    key, val.type().ToString());
 	}
@@ -1328,7 +1556,7 @@ static vector<string> ParseColumnStatisticsKey(const string &key) {
 }
 
 // Apply the statistics given for one (possibly nested) column to the statistics object of that column.
-static void ApplyColumnStatistics(BaseStatistics &result, const Value &given, const string &key) {
+static void ApplyColumnStatistics(Context &context, BaseStatistics &result, const Value &given, const string &key) {
 	Value min, max;
 	optional<idx_t> count, null_count, distinct_count;
 	for (auto &stat : MapValue::GetChildren(given)) {
@@ -1344,7 +1572,7 @@ static void ApplyColumnStatistics(BaseStatistics &result, const Value &given, co
 			max = stat_value;
 		} else if (stat_name == "count" || stat_name == "null_count" || stat_name == "distinct_count") {
 			string error;
-			auto parsed = stat_value.DefaultTryCastAs(LogicalType::UBIGINT, &error);
+			auto parsed = stat_value.TryCastAs(context, LogicalType::UBIGINT, &error);
 			if (!parsed) {
 				throw InvalidInputException("column_statistics: '%s' of '%s' must be a count, got '%s'", stat_name, key,
 				                            stat_value.ToString());
@@ -1373,8 +1601,8 @@ static void ApplyColumnStatistics(BaseStatistics &result, const Value &given, co
 	auto &type = result.GetType();
 	if (has_values && !min.IsNull() && !max.IsNull() &&
 	    BaseStatistics::GetStatsType(type) == StatisticsType::NUMERIC_STATS) {
-		NumericStats::SetMin(result, min.DefaultCastAs(type, true));
-		NumericStats::SetMax(result, max.DefaultCastAs(type, true));
+		NumericStats::SetMin(result, min.CastAs(context, type, true));
+		NumericStats::SetMax(result, max.CastAs(context, type, true));
 	}
 	if (distinct_count.has_value() && *distinct_count > 0) {
 		result.SetDistinctCount(*distinct_count);
@@ -1421,7 +1649,8 @@ static optional_ptr<BaseStatistics> DescendColumnStatistics(BaseStatistics &stat
 	}
 }
 
-void MultiFileOptions::VerifyColumnStatistics(const vector<Identifier> &names, const vector<LogicalType> &types) const {
+void MultiFileOptions::VerifyColumnStatistics(Context &context, const vector<Identifier> &names,
+                                              const vector<LogicalType> &types) const {
 	if (column_statistics.IsNull()) {
 		return;
 	}
@@ -1450,11 +1679,11 @@ void MultiFileOptions::VerifyColumnStatistics(const vector<Identifier> &names, c
 			throw InvalidInputException("column_statistics: '%s' names no part of column \"%s\" of type %s", key,
 			                            path[0], types[column.GetIndex()].ToString());
 		}
-		ApplyColumnStatistics(*target, key_value[1], key);
+		ApplyColumnStatistics(context, *target, key_value[1], key);
 	}
 }
 
-unique_ptr<BaseStatistics> MultiFileOptions::GetColumnStatistics(const Identifier &column_name,
+unique_ptr<BaseStatistics> MultiFileOptions::GetColumnStatistics(Context &context, const Identifier &column_name,
                                                                  const LogicalType &type) const {
 	if (column_statistics.IsNull()) {
 		return nullptr;
@@ -1480,13 +1709,13 @@ unique_ptr<BaseStatistics> MultiFileOptions::GetColumnStatistics(const Identifie
 			throw InternalException("column_statistics: '%s' names no part of column \"%s\"", key,
 			                        column_name.GetIdentifierName());
 		}
-		ApplyColumnStatistics(*target, key_value[1], key);
+		ApplyColumnStatistics(context, *target, key_value[1], key);
 	}
 	return result;
 }
 
 bool MultiFileOptions::AnySet() const {
-	return filename || hive_partitioning || union_by_name || !schema.empty();
+	return filename || hive_partitioning || union_by_name || !schema.empty() || !bound_schema.empty();
 }
 
 Value MultiFileOptions::GetHivePartitionValue(const string &value, const string &key, ClientContext &context) const {

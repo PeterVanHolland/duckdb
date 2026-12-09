@@ -31,7 +31,7 @@ struct ResolvedSQLColumnReference {
 	//! Type represented by the exported SQL expression.
 	LogicalType type;
 	//! Optimizer-selected type accepted from the bound plan, when different.
-	optional<LogicalType> optimizer_type;
+	optional<LogicalType> optimizer_type = {};
 };
 
 using BoundExpressionSQLBindingResolver =
@@ -41,7 +41,7 @@ struct BoundExpressionSQLExportContext {
 	BoundExpressionSQLBindingResolver resolve_binding;
 	//! The context that will bind the exported expression, when known
 	optional_ptr<ClientContext> client_context;
-	//! Internal pruning expressions may be discarded only while exporting their complete logical plan.
+	//! Internal optimizer metadata may be discarded only while exporting its complete logical plan.
 	bool discard_optimizer_metadata = false;
 };
 

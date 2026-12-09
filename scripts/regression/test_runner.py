@@ -109,6 +109,7 @@ def parse_arguments():
     parser = argparse.ArgumentParser(description="Compare benchmarks from base and PR benchmark runners.")
     parser.add_argument("--old", required=True, help="Path to the base benchmark runner.")
     parser.add_argument("--new", required=True, help="Path to the PR benchmark runner.")
+    parser.add_argument("--old-tpcds-answers", help="Base revision's TPC-DS answers directory.")
     parser.add_argument("--benchmarks", required=True, help="Path to the benchmark list.")
     parser.add_argument("--threads", type=int, help="Number of threads used by each benchmark runner.")
     parser.add_argument("--memory-limit", help="Memory limit used by each benchmark runner.")
@@ -909,12 +910,17 @@ def main() -> int:
         print(f"Failed to find benchmark list {args.benchmarks}")
         return 1
 
+    old_tpcds_answers = Path(args.old_tpcds_answers).resolve() if args.old_tpcds_answers else None
+    if old_tpcds_answers is not None and not old_tpcds_answers.is_dir():
+        print(f"Failed to find base TPC-DS answers directory {old_tpcds_answers}")
+        return 1
+
     isolated_directories = tempfile.TemporaryDirectory(prefix="duckdb-regression-benchmarks-")
     isolation_root = Path(isolated_directories.name)
     source_root = Path.cwd()
     old_root_directory = isolation_root / "base"
     new_root_directory = isolation_root / "pr"
-    create_isolated_benchmark_root(source_root, old_root_directory)
+    create_isolated_benchmark_root(source_root, old_root_directory, old_tpcds_answers)
     create_isolated_benchmark_root(source_root, new_root_directory)
     if args.verbose:
         print("benchmark cache: isolated Base and PR directories")
@@ -969,11 +975,8 @@ def main() -> int:
     ]
     missing_base_names = [display_names[result.benchmark] for result in missing_base]
     rows.sort(key=row_sort_key)
-    geomean_measurements = [
-        result.initial_measurement if args.samples is None else result.measurement
-        for result in results
-        if (result.initial_measurement if args.samples is None else result.measurement) is not None
-    ]
+    # a confirmed benchmark contributes its confirmation samples, not its noisier initial ones
+    geomean_measurements = [result.measurement for result in results if result.measurement is not None]
     old_geomean = geomean([measurement.old_timing for measurement in geomean_measurements])
     new_geomean = geomean([measurement.new_timing for measurement in geomean_measurements])
     gate_failed = geomean_regressed(old_geomean, new_geomean)
@@ -991,7 +994,7 @@ def main() -> int:
     )
     print_failure_summary(execution_failures)
     if args.samples is None:
-        sample_text = f"(initial {INITIAL_RUNS} samples)"
+        sample_text = "(final samples per benchmark)"
     elif args.early_stop:
         sample_text = f"(up to {rounded_samples} samples)"
     else:

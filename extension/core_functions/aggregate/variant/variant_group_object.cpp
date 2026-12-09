@@ -81,7 +81,10 @@ public:
 			return true;
 		}
 
-		Vector packed(GetInternalBufferType(), logical_count);
+		// a group can be the whole input, so the flattened pairs are allocated through the (tracked) base allocator
+		DataChunk packed_chunk;
+		packed_chunk.Initialize(allocator.GetUnderlyingAllocator(), {GetInternalBufferType()}, logical_count);
+		auto &packed = packed_chunk.data[0];
 		functions.BuildListVector(state.linked_list, packed, 0);
 		FlatVector::SetSize(packed, logical_count);
 
@@ -174,7 +177,7 @@ void VariantObjClusterUpdate(Vector inputs[], AggregateInputData &aggr_input_dat
 
 AggregateStateLayout VariantObjStateLayout(AggregateLayoutInput &input) {
 	AggregateStateLayout layout;
-	if (input.function.GetReturnType().IsAggregateState()) {
+	if (input.function.ReturnsExportedState()) {
 		layout.type = input.function.GetReturnType();
 	} else {
 		layout.type = LogicalType::LIST(GetInternalBufferType());
@@ -196,6 +199,7 @@ AggregateFunction VariantGroupObjectFun::GetFunction() {
 	function.GetSignature().GetParameter(0).SetName("key");
 	function.GetSignature().GetParameter(1).SetName("value");
 	function.SetStructStateExport(VariantObjStateLayout);
+	function.SetFallible(); // NULL keys are rejected at update time and duplicate keys at finalize time
 	return function;
 }
 

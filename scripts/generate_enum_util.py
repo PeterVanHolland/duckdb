@@ -9,8 +9,13 @@ os.chdir(os.path.dirname(__file__))
 # Dont generate serialization for these enums
 blacklist = [
     "CMExpressionType",
+    "WakeState",
     "RegexOptions",
     "Flags",
+    "FlushState",
+    "GroupingTraversal",
+    "ReclaimMode",
+    "PoolState",
     "ContainerType",
     "Type",
     "DictionaryAppendState",
@@ -30,6 +35,8 @@ blacklist = [
     "IdleFilter",
     "IdentifierConversionPolicy",
     "CreateDirectoryMode",
+    "MatchKind",
+    "MatchRecognizeScope",
     "RemoveDirectoryMode",
     "CopyOutputOwnership",
     "CopyOutputPublicationState",
@@ -38,6 +45,9 @@ blacklist = [
     "ClaimState",
     "MoveBufferResult",
     "CSVBufferResidency",
+    "BlockKind",
+    "DecodeStep",
+    "AggregatePartitionState",
     "AppendAdmission",
     "AppendReservationState",
     "BufferedPushState",
@@ -75,6 +85,13 @@ blacklist = [
     "ParquetGroupKind",
     "VariantBasicType",
     "VariantPrimitiveType",
+    # ClientContext::Retention, nested and private to the client context
+    "Retention",
+    # HTTPRetryBudget::RecordedOutcome is a nested enum of the HTTP retry budget,
+    # which this script would emit unqualified.
+    "RecordedOutcome",
+    # PEGRuleId is generated from the grammar and ships its own PEGRuleIdToString/PEGRuleIdFromString
+    "PEGRuleId",
 ]
 
 enum_util_header_file = os.path.join("..", "src", "include", "duckdb", "common", "enum_util.hpp")
@@ -134,6 +151,7 @@ overrides = {
         "DELETE_REQUEST": "DELETE",
         "POST_REQUEST": "POST",
         "OPTIONS_REQUEST": "OPTIONS",
+        "PATCH_REQUEST": "PATCH",
     },
     "CompressionType": {
         "COMPRESSION_AUTO": "AUTO",

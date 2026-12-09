@@ -24,6 +24,12 @@ AsyncResult BaseFileReader::ScheduleIO(ClientContext &, GlobalTableFunctionState
 	return SourceResultType::HAVE_MORE_OUTPUT;
 }
 
+AsyncResult BaseFileReader::ScanOrPark(ClientContext &context, GlobalTableFunctionState &global_state,
+                                       LocalTableFunctionState &local_state, DataChunk &chunk,
+                                       const TableFunctionInput &) {
+	return Scan(context, global_state, local_state, chunk);
+}
+
 void BaseFileReader::PrepareReader(ClientContext &context, GlobalTableFunctionState &) {
 }
 
@@ -42,6 +48,10 @@ InsertionOrderPreservingMap<Value> BaseFileReader::GetMetadata() const {
 }
 
 unique_ptr<BaseStatistics> BaseUnionData::GetStatistics(ClientContext &context, const Identifier &name) {
+	return nullptr;
+}
+
+unique_ptr<BaseStatistics> BaseUnionData::GetVirtualColumnStatistics(ClientContext &, column_t) {
 	return nullptr;
 }
 
