@@ -9,6 +9,7 @@
 #pragma once
 
 #include "duckdb/planner/logical_operator.hpp"
+#include "duckdb/parser/parsed_data/create_info.hpp"
 #include "duckdb/common/enums/merge_action_type.hpp"
 #include "duckdb/common/index_vector.hpp"
 #include "duckdb/planner/bound_constraint.hpp"
@@ -47,6 +48,8 @@ public:
 
 	//! The base table to merge into
 	TableCatalogEntry &table;
+	//! What Serialize writes of the table, kept for a plan that outlives its transaction (Connection::ExtractPlan)
+	unique_ptr<CreateInfo> kept_table_info;
 	//! projection index
 	TableIndex table_index;
 	vector<unique_ptr<Expression>> bound_defaults;

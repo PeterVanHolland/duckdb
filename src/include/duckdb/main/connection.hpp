@@ -140,7 +140,10 @@ public:
 	//! works as for ClientContext::IterateStatements.
 	DUCKDB_API vector<unique_ptr<SQLStatement>> ExtractStatements(const string &query,
 	                                                              bool apply_invalidation_policy = true);
-	//! Extract the logical plan that corresponds to a query
+	//! Extract the logical plan that corresponds to a query.
+	//! The plan refers to catalog entries of the transaction it is planned in, which ends with this call unless the
+	//! connection has a transaction open. The write operators (INSERT, UPDATE, DELETE, MERGE INTO) keep what they
+	//! serialize of their own table. Their children and any other use of the plan need the entries to still exist.
 	DUCKDB_API unique_ptr<LogicalOperator> ExtractPlan(const string &query);
 
 	//! Appends a ColumnDataCollection to the described table.

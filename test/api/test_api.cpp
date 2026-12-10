@@ -1,6 +1,8 @@
 #include "catch.hpp"
 #include "test_helpers.hpp"
 #include "duckdb/common/checksum.hpp"
+#include "duckdb/common/serializer/binary_serializer.hpp"
+#include "duckdb/common/serializer/memory_stream.hpp"
 #include "duckdb/parser/parser.hpp"
 #include "duckdb/planner/logical_operator.hpp"
 #include "duckdb/main/connection_manager.hpp"
@@ -10,6 +12,10 @@
 #include "duckdb/parser/statement/select_statement.hpp"
 #include "duckdb/optimizer/optimizer.hpp"
 #include "duckdb/planner/operator/logical_comparison_join.hpp"
+#include "duckdb/planner/operator/logical_delete.hpp"
+#include "duckdb/planner/operator/logical_insert.hpp"
+#include "duckdb/planner/operator/logical_merge_into.hpp"
+#include "duckdb/planner/operator/logical_update.hpp"
 #include "duckdb/planner/planner.hpp"
 #include "duckdb/parser/query_node/select_node.hpp"
 #include "duckdb/storage/metadata/metadata_manager.hpp"
@@ -565,6 +571,76 @@ TEST_CASE("Extract the plan of joins the optimizer rewrites", "[api]") {
 		auto result = con.Query(query);
 		REQUIRE_NO_FAIL(*result);
 		REQUIRE(plan->types == result->GetTypes());
+	}
+}
+
+//! Forgets what a write operator kept of its table, so that it serializes the catalog entry again
+static void ForgetKeptTableInfo(LogicalOperator &op) {
+	switch (op.type) {
+	case LogicalOperatorType::LOGICAL_INSERT:
+		op.Cast<LogicalInsert>().kept_table_info.reset();
+		break;
+	case LogicalOperatorType::LOGICAL_DELETE:
+		op.Cast<LogicalDelete>().kept_table_info.reset();
+		break;
+	case LogicalOperatorType::LOGICAL_UPDATE:
+		op.Cast<LogicalUpdate>().kept_table_info.reset();
+		break;
+	case LogicalOperatorType::LOGICAL_MERGE_INTO:
+		op.Cast<LogicalMergeInto>().kept_table_info.reset();
+		break;
+	default:
+		break;
+	}
+	for (auto &child : op.children) {
+		ForgetKeptTableInfo(*child);
+	}
+}
+
+static string SerializePlan(LogicalOperator &plan) {
+	MemoryStream stream;
+	BinarySerializer::Serialize(plan, stream);
+	return string(const_char_ptr_cast(stream.GetData()), stream.GetPosition());
+}
+
+TEST_CASE("An extracted write plan is serialized after its table is gone", "[api]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	Connection other(db);
+	// the plans of the two INSERT statements have no scan of the table, the second INSERT is below a projection
+	const vector<string> statements {
+	    "INSERT INTO t VALUES (5, 'five')", "INSERT INTO t VALUES (5, 'five') RETURNING k + 1",
+	    "DELETE FROM t WHERE k = 1", "UPDATE t SET v = 'x' WHERE k = 1",
+	    "MERGE INTO t USING (SELECT 5 AS k, 'five' AS v) AS src ON t.k = src.k WHEN MATCHED THEN UPDATE SET v = src.v "
+	    "WHEN NOT MATCHED THEN INSERT VALUES (src.k, src.v)"};
+	for (idx_t i = 0; i < statements.size(); i++) {
+		// the table is dropped by another connection, or created by a transaction that is rolled back
+		for (bool rollback : {false, true}) {
+			if (rollback) {
+				REQUIRE_NO_FAIL(con.Query("BEGIN"));
+			}
+			REQUIRE_NO_FAIL(con.Query("CREATE TABLE t (k BIGINT, v VARCHAR)"));
+			auto plan = con.ExtractPlan(statements[i]);
+			auto live_plan = con.ExtractPlan(statements[i]);
+			REQUIRE(plan);
+			REQUIRE(live_plan);
+			if (i >= 2) {
+				// the scan of the table below the write operator has its own reference to the table
+				plan->children.clear();
+				live_plan->children.clear();
+			}
+			// what the operator kept is what it serializes of the entry
+			ForgetKeptTableInfo(*live_plan);
+			auto expected = SerializePlan(*live_plan);
+			REQUIRE(SerializePlan(*plan) == expected);
+			// the end of the transaction frees the entry of the table, no transaction is left that can see it
+			if (rollback) {
+				REQUIRE_NO_FAIL(con.Query("ROLLBACK"));
+			} else {
+				REQUIRE_NO_FAIL(other.Query("DROP TABLE t"));
+			}
+			REQUIRE(SerializePlan(*plan) == expected);
+		}
 	}
 }
 
