@@ -1,0 +1,99 @@
+# name: test/sql/copy/csv/parallel/csv_parallel_line_break_split_by_range_end.test
+# description: A scanner whose range holds no line break but the carriage return at its end reads the row behind it
+# group: [parallel]
+
+statement ok
+SET threads=4
+
+statement ok
+SET VARIABLE crlf = chr(13) || chr(10)
+
+# scan ranges of 10 bytes, the third row and its line break are 10 bytes and start one byte into the second range
+statement ok
+COPY (SELECT ('1;a' || getvariable('crlf') || '2;bc' || getvariable('crlf') || '3;defghi' || getvariable('crlf') ||
+    '4;jklmn' || getvariable('crlf'))::BLOB) TO '{TEST_DIR}/row_fills_range.csv' (FORMAT BLOB)
+
+# an empty line follows the row that fills the second range
+statement ok
+COPY (SELECT ('1;a' || getvariable('crlf') || '2;bc' || getvariable('crlf') || '3;defghi' || getvariable('crlf') ||
+    getvariable('crlf') || '4;jklmn' || getvariable('crlf'))::BLOB)
+    TO '{TEST_DIR}/empty_line_behind_row.csv' (FORMAT BLOB)
+
+# the second range ends behind a carriage return inside a quoted value of a record that is too long
+statement ok
+COPY (SELECT ('1;a' || getvariable('crlf') || '2;bc' || getvariable('crlf') || '3;"defgh' || getvariable('crlf') ||
+    '4;x"' || getvariable('crlf') || '5;y' || getvariable('crlf'))::BLOB)
+    TO '{TEST_DIR}/quoted_line_break_at_range_end.csv' (FORMAT BLOB)
+
+# every range from the second on is a line feed, eight bytes of a row and its carriage return
+statement ok
+COPY (SELECT ('1;abcdefg' || getvariable('crlf') || string_agg(i || ';abcdef', getvariable('crlf') ORDER BY i) ||
+    getvariable('crlf'))::BLOB FROM range(2, 10) t(i)) TO '{TEST_DIR}/rows_fill_ranges.csv' (FORMAT BLOB)
+
+# scan ranges of 1000 bytes in buffers of 2000, the carriage return of the third row ends the first buffer
+statement ok
+COPY (SELECT ('1;a' || getvariable('crlf') || '2;' || repeat('b', 992) || getvariable('crlf') || '3;' ||
+    repeat('c', 996) || getvariable('crlf') || '4;d' || getvariable('crlf') || '5;e' || getvariable('crlf'))::BLOB)
+    TO '{TEST_DIR}/row_fills_buffer_end.csv' (FORMAT BLOB)
+
+statement ok
+COPY (SELECT ('1;a' || getvariable('crlf') || '2;' || repeat('b', 992) || getvariable('crlf') || '3;' ||
+    repeat('c', 996) || getvariable('crlf') || getvariable('crlf') || '4;d' || getvariable('crlf') || '5;e' ||
+    getvariable('crlf'))::BLOB) TO '{TEST_DIR}/empty_line_behind_buffer_end.csv' (FORMAT BLOB)
+
+foreach parallel true false
+
+foreach buffer_size 40 20
+
+query II
+SELECT count(*), string_agg(a, ',' ORDER BY a)
+FROM read_csv('{TEST_DIR}/row_fills_range.csv', auto_detect=false, delim=';', quote='', escape='', new_line='\r\n',
+    header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, max_line_size=10, buffer_size={buffer_size},
+    parallel={parallel})
+----
+4	1,2,3,4
+
+query II
+SELECT count(*), string_agg(a, ',' ORDER BY a)
+FROM read_csv('{TEST_DIR}/empty_line_behind_row.csv', auto_detect=false, delim=';', quote='', escape='',
+    new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, max_line_size=10,
+    buffer_size={buffer_size}, parallel={parallel})
+----
+4	1,2,3,4
+
+# the scanner of the second range reads nothing, the record is too long and skipped
+query II
+SELECT count(*), string_agg(a, ',' ORDER BY a)
+FROM read_csv('{TEST_DIR}/quoted_line_break_at_range_end.csv', auto_detect=false, delim=';', quote='"', escape='"',
+    new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, max_line_size=10,
+    buffer_size={buffer_size}, ignore_errors=true, parallel={parallel})
+----
+3	1,2,5
+
+query II
+SELECT count(*), string_agg(a, ',' ORDER BY a)
+FROM read_csv('{TEST_DIR}/rows_fill_ranges.csv', auto_detect=false, delim=';', quote='', escape='', new_line='\r\n',
+    header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, max_line_size=10, buffer_size={buffer_size},
+    parallel={parallel})
+----
+9	1,2,3,4,5,6,7,8,9
+
+endloop
+
+query II
+SELECT count(*), string_agg(a, ',' ORDER BY a)
+FROM read_csv('{TEST_DIR}/row_fills_buffer_end.csv', auto_detect=false, delim=';', quote='', escape='',
+    new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, max_line_size=1000, buffer_size=2000,
+    parallel={parallel})
+----
+5	1,2,3,4,5
+
+query II
+SELECT count(*), string_agg(a, ',' ORDER BY a)
+FROM read_csv('{TEST_DIR}/empty_line_behind_buffer_end.csv', auto_detect=false, delim=';', quote='', escape='',
+    new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, max_line_size=1000, buffer_size=2000,
+    parallel={parallel})
+----
+5	1,2,3,4,5
+
+endloop

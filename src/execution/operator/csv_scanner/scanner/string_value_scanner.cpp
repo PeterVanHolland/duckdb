@@ -1927,8 +1927,7 @@ bool StringValueScanner::FirstValueEndsOnQuote(CSVIterator iterator) const {
 }
 
 bool StringValueScanner::SkipUntilState(CSVState initial_state, CSVState until_state, CSVIterator &current_iterator,
-                                        bool &quoted) const {
-	CSVStates current_state;
+                                        bool &quoted, CSVStates &current_state) const {
 	current_state.Initialize(initial_state);
 	bool first_column = true;
 	const idx_t to_pos = current_iterator.GetEndPos();
@@ -2026,7 +2025,8 @@ ValidRowInfo StringValueScanner::TryRow(CSVState state, idx_t start_pos, idx_t e
 	current_iterator.SetStart(start_pos);
 	current_iterator.SetEnd(end_pos);
 	bool quoted = false;
-	if (SkipUntilState(state, CSVState::RECORD_SEPARATOR, current_iterator, quoted)) {
+	CSVStates end_states;
+	if (SkipUntilState(state, CSVState::RECORD_SEPARATOR, current_iterator, quoted, end_states)) {
 		auto iterator_start = current_iterator;
 		idx_t current_pos = current_iterator.pos.buffer_pos;
 		current_iterator.SetEnd(iterator.GetEndPos());
@@ -2099,9 +2099,21 @@ void StringValueScanner::SetStart() {
 			iterator.pos.buffer_pos = best_row.start_pos;
 			iterator.done = true;
 		} else {
+			const idx_t range_start = iterator.pos.buffer_pos;
+			const idx_t range_end = iterator.GetEndPos();
 			bool mock;
-			if (!SkipUntilState(CSVState::STANDARD_NEWLINE, CSVState::RECORD_SEPARATOR, iterator, mock)) {
-				iterator.CheckIfDone();
+			CSVStates end_states;
+			if (!SkipUntilState(CSVState::STANDARD_NEWLINE, CSVState::RECORD_SEPARATOR, iterator, mock, end_states)) {
+				// One row fills a range of the maximum line size without a line break, the scanner starts behind it
+				const bool line_feed_follows =
+				    range_end == cur_buffer_handle->actual_size || buffer_handle_ptr[range_end] == '\n';
+				if (end_states.IsCarriageReturn() && line_feed_follows &&
+				    range_end - range_start >= state_machine->options.maximum_line_size.GetValue()) {
+					iterator.pos.buffer_pos++;
+					states.Initialize(CSVState::RECORD_SEPARATOR);
+				} else {
+					iterator.CheckIfDone();
+				}
 			}
 		}
 	} else {
