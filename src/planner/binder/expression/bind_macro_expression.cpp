@@ -69,14 +69,14 @@ void ExpressionBinder::ReplaceMacroParameters(unique_ptr<ParsedExpression> &expr
 			// the table qualifier is the component directly before the column name
 			auto &names = col_ref.ColumnNames();
 			if (names[names.size() - 2].StartsWith(DummyBinding::DUMMY_NAME)) {
-				bind_macro_parameter = true;
+				// a body whose bind was postponed to the call can name a column that is no parameter
+				bind_macro_parameter = macro_binding->HasMatchingBinding(col_ref.GetColumnName());
 			}
 		} else {
 			bind_macro_parameter = macro_binding->HasMatchingBinding(col_ref.GetColumnName());
 		}
 
 		if (bind_macro_parameter) {
-			D_ASSERT(macro_binding->HasMatchingBinding(col_ref.GetColumnName()));
 			expr = macro_binding->ParamToArg(col_ref);
 		}
 		return;
