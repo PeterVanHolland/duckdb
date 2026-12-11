@@ -82,6 +82,42 @@ TEST_CASE("Field-id mapping requires a match or an explicit default", "[multifil
 		    mapper.CreateMapping(MultiFileColumnMappingMode::BY_FIELD_ID),
 		    Catch::Contains("(field id 42) is missing from the file schema and has no default expression"));
 	}
+	SECTION("A MAP whose key has the type NULL in the file needs no default for its key") {
+		auto map_type = LogicalType::MAP(LogicalType::INTEGER, LogicalType::VARCHAR);
+		columns[0] = Field("m", map_type, 1);
+		columns[0].children.push_back(Field("key", LogicalType::INTEGER, 2));
+		columns[0].children.push_back(Field("value", LogicalType::VARCHAR, 3));
+		auto file_type = LogicalType::MAP(LogicalType::SQLNULL, LogicalType::SQLNULL);
+		auto local_map = Field("m", file_type, 1);
+		MultiFileColumnDefinition key_value("key_value", ListType::GetChildType(file_type));
+		key_value.children.push_back(Field("key", LogicalType::SQLNULL, 2));
+		key_value.children.push_back(Field("value", LogicalType::SQLNULL, 3));
+		local_map.children.push_back(key_value);
+		reader->columns.push_back(local_map);
+		REQUIRE(mapper.CreateMapping(MultiFileColumnMappingMode::BY_FIELD_ID) == ReaderInitializeType::INITIALIZED);
+		REQUIRE(reader_data.expressions.size() == 1);
+		REQUIRE(reader_data.expressions[0]->GetReturnType() == map_type);
+	}
+	SECTION("The value of a MAP whose key has the type NULL in the file is still mapped by field id") {
+		auto value_type = LogicalType::STRUCT({{"new_name", LogicalType::INTEGER}});
+		auto map_type = LogicalType::MAP(LogicalType::INTEGER, value_type);
+		columns[0] = Field("m", map_type, 1);
+		columns[0].children.push_back(Field("key", LogicalType::INTEGER, 2));
+		columns[0].children.push_back(Field("value", value_type, 3));
+		columns[0].children[1].children.push_back(Field("new_name", LogicalType::INTEGER, 4));
+		auto file_value_type = LogicalType::STRUCT({{"old_name", LogicalType::INTEGER}});
+		auto file_type = LogicalType::MAP(LogicalType::SQLNULL, file_value_type);
+		auto local_map = Field("m", file_type, 1);
+		MultiFileColumnDefinition key_value("key_value", ListType::GetChildType(file_type));
+		key_value.children.push_back(Field("key", LogicalType::SQLNULL, 2));
+		key_value.children.push_back(Field("value", file_value_type, 3));
+		key_value.children[1].children.push_back(Field("old_name", LogicalType::INTEGER, 4));
+		local_map.children.push_back(key_value);
+		reader->columns.push_back(local_map);
+		REQUIRE(mapper.CreateMapping(MultiFileColumnMappingMode::BY_FIELD_ID) == ReaderInitializeType::INITIALIZED);
+		REQUIRE(reader_data.expressions.size() == 1);
+		REQUIRE(reader_data.expressions[0]->GetReturnType() == map_type);
+	}
 	con.Rollback();
 	REQUIRE_NO_FAIL(con.Query("SELECT 42"));
 }
