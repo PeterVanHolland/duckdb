@@ -83,17 +83,63 @@ bool CSVIterator::Next(CSVBufferManager &buffer_manager, const CSVReaderOptions 
 	// If we are calling next this is not the first one anymore
 	first_one = false;
 	boundary.boundary_idx++;
+	// Figure out the shape of our start buffer
 	idx_t buffer_actual_size;
-	if (!GetBufferSize(buffer_manager, boundary.buffer_idx, buffer_actual_size)) {
-		return false;
-	}
-	if (boundary.end_pos >= buffer_actual_size) {
-		boundary.buffer_idx++;
-		boundary.buffer_pos = 0;
-		if (!GetBufferSize(buffer_manager, boundary.buffer_idx, buffer_actual_size)) {
+	bool is_last_buffer;
+	const bool known_ranges = buffer_manager.HasKnownBufferRanges();
+	const bool predictable_ranges = buffer_manager.HasPredictableBufferRanges();
+	if (known_ranges) {
+		// We know exactly the layout of the buffers, can do the whole shebang without IO
+		if (boundary.buffer_idx >= buffer_manager.KnownBufferCount()) {
 			return false;
 		}
+		buffer_actual_size = buffer_manager.KnownBufferSize(boundary.buffer_idx);
+		is_last_buffer = boundary.buffer_idx + 1 == buffer_manager.KnownBufferCount();
+	} else if (predictable_ranges) {
+		// The buffers that were not loaded yet are full, parts past the end of the file are found empty when scanned
+		auto extent = buffer_manager.GetBufferExtent(boundary.buffer_idx);
+		if (!extent.exists) {
+			return false;
+		}
+		buffer_actual_size = extent.size;
+		is_last_buffer = extent.is_last;
 	} else {
+		auto buffer = buffer_manager.GetBuffer(boundary.buffer_idx);
+		if (!buffer) {
+			return false;
+		}
+		buffer_actual_size = buffer->actual_size;
+		is_last_buffer = buffer->is_last_buffer;
+	}
+	if (is_last_buffer && boundary.end_pos > buffer_actual_size) {
+		// 1) We are done with the current file
+		return false;
+	} else if (boundary.end_pos >= buffer_actual_size) {
+		// 2) We still have data to scan in this file, we set the iterator accordingly.
+		// We must move the buffer
+		boundary.buffer_idx++;
+		boundary.buffer_pos = 0;
+		// Verify this buffer really exists
+		if (known_ranges) {
+			if (boundary.buffer_idx >= buffer_manager.KnownBufferCount()) {
+				return false;
+			}
+			buffer_actual_size = buffer_manager.KnownBufferSize(boundary.buffer_idx);
+		} else if (predictable_ranges) {
+			const auto next_extent = buffer_manager.GetBufferExtent(boundary.buffer_idx);
+			if (!next_extent.exists) {
+				return false;
+			}
+			buffer_actual_size = next_extent.size;
+		} else {
+			auto next_buffer = buffer_manager.GetBuffer(boundary.buffer_idx);
+			if (!next_buffer) {
+				return false;
+			}
+			buffer_actual_size = next_buffer->actual_size;
+		}
+	} else {
+		// 3) We are not done with the current buffer, hence we just move where we start within the buffer
 		boundary.buffer_pos = boundary.end_pos;
 	}
 	SetBoundaryEnd(buffer_actual_size, bytes_per_thread);
