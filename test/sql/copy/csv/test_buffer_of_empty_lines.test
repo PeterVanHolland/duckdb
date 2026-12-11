@@ -139,33 +139,31 @@ statement ok
 COPY (SELECT ('a,b' || chr(10) || 'c,d' || repeat(chr(10), 2) || 'e,f' || chr(10))::BLOB)
 TO '{TEST_DIR}/row_behind_empty_line.csv' (FORMAT BLOB);
 
-# ignore_errors skips the validator of the scans, the third row still comes back once as with one thread
-query II
-SELECT
-(SELECT count(*) FROM read_csv('{TEST_DIR}/row_behind_empty_line.csv', auto_detect=false, header=false, delim=',',
-quote='', escape='', new_line='\n', columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, max_line_size=8, buffer_size=8,
-ignore_errors=true)),
-(SELECT count(*) FROM read_csv('{TEST_DIR}/row_behind_empty_line.csv', auto_detect=false, header=false, delim=',',
-quote='', escape='', new_line='\n', columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, max_line_size=8, buffer_size=8,
-parallel=false))
-----
-3	3
+# no validator runs with these options, each row must come back once
+foreach option ignore_errors store_rejects
 
-# store_rejects skips it too and records no reject
 statement ok
-CREATE TABLE store_rejects_rows AS SELECT * FROM read_csv('{TEST_DIR}/row_behind_empty_line.csv', auto_detect=false,
+CREATE TABLE {option}_rows AS SELECT * FROM read_csv('{TEST_DIR}/row_behind_empty_line.csv', auto_detect=false,
 header=false, delim=',', quote='', escape='', new_line='\n', columns={'a': 'VARCHAR', 'b': 'VARCHAR'},
-max_line_size=8, buffer_size=8, store_rejects=true);
+max_line_size=8, buffer_size=8, {option}=true);
 
-query III
-SELECT
-(SELECT count(*) FROM store_rejects_rows),
+query II
+SELECT * FROM {option}_rows ORDER BY ALL
+----
+a	b
+c	d
+e	f
+
+endloop
+
+# both counts match the count of parallel=false, no reject is recorded
+query IIII
+SELECT (SELECT count(*) FROM ignore_errors_rows), (SELECT count(*) FROM store_rejects_rows),
 (SELECT count(*) FROM read_csv('{TEST_DIR}/row_behind_empty_line.csv', auto_detect=false, header=false, delim=',',
 quote='', escape='', new_line='\n', columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, max_line_size=8, buffer_size=8,
-parallel=false)),
-(SELECT count(*) FROM reject_errors)
+parallel=false)), (SELECT count(*) FROM reject_errors)
 ----
-3	3	0
+3	3	3	0
 
 # the same two rows with \r\n, a buffer starts with the line feed of a split \r\n and an empty line
 statement ok
