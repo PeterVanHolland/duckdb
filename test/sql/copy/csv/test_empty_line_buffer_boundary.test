@@ -1,0 +1,251 @@
+# name: test/sql/copy/csv/test_empty_line_buffer_boundary.test
+# description: An empty line at the start of a buffer reads as in one buffer
+# group: [csv]
+
+statement ok
+SET VARIABLE crlf = chr(13) || chr(10)
+
+statement ok
+COPY (SELECT ('1;2' || getvariable('crlf') || '3;4' || getvariable('crlf') || getvariable('crlf') || '5;6' ||
+    getvariable('crlf'))::BLOB) TO '{TEST_DIR}/empty_line_crlf.csv' (FORMAT BLOB)
+
+statement ok
+COPY (SELECT ('1;2' || getvariable('crlf') || '3;4' || getvariable('crlf') || getvariable('crlf') || '#c' ||
+    getvariable('crlf'))::BLOB) TO '{TEST_DIR}/empty_line_comment_crlf.csv' (FORMAT BLOB)
+
+statement ok
+COPY (SELECT ('1;2' || chr(10) || '3;4' || chr(10) || chr(10) || '5' || chr(10))::BLOB)
+TO '{TEST_DIR}/empty_line_short_row.csv' (FORMAT BLOB)
+
+# the line feed of an empty \r\n line is not part of the next value
+loop buffer_size 10 21
+
+query III
+SELECT a, hex(a), b FROM read_csv('{TEST_DIR}/empty_line_crlf.csv', auto_detect=false, delim=';', quote='',
+    escape='', new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, max_line_size=9,
+    buffer_size={buffer_size}, parallel=false)
+----
+1	31	2
+3	33	4
+5	35	6
+
+query II
+SELECT * FROM read_csv('{TEST_DIR}/empty_line_comment_crlf.csv', auto_detect=false, delim=';', comment='#',
+    quote='', escape='', new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, max_line_size=9,
+    buffer_size={buffer_size}, parallel=false)
+----
+1	2
+3	4
+
+endloop
+
+# the empty line counts for the line number of a later error
+loop buffer_size 6 13
+
+statement error
+SELECT * FROM read_csv('{TEST_DIR}/empty_line_short_row.csv', auto_detect=false, delim=';', quote='', escape='',
+    new_line='\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, max_line_size=4,
+    buffer_size={buffer_size}, parallel=false)
+----
+CSV Error on Line: 4
+
+endloop
+
+# files whose first 4096 bytes end with a row, behind its delimiter or between its carriage return and line feed
+statement ok
+SET VARIABLE two_columns = repeat('1234;7' || getvariable('crlf'), 511)
+
+statement ok
+SET VARIABLE one_column = repeat('123456' || getvariable('crlf'), 511)
+
+statement ok
+COPY (SELECT (getvariable('two_columns') || '1234;7' || getvariable('crlf') || getvariable('crlf') || '5;6' ||
+    getvariable('crlf'))::BLOB) TO '{TEST_DIR}/buffer_start_crlf.csv' (FORMAT BLOB)
+
+statement ok
+COPY (SELECT (repeat('12345;7' || chr(10), 512) || chr(10) || '5;6' || chr(10))::BLOB)
+TO '{TEST_DIR}/buffer_start.csv' (FORMAT BLOB)
+
+statement ok
+COPY (SELECT (getvariable('two_columns') || '12345;7' || getvariable('crlf') || getvariable('crlf') || '5;6' ||
+    getvariable('crlf'))::BLOB) TO '{TEST_DIR}/split_line_break_crlf.csv' (FORMAT BLOB)
+
+statement ok
+COPY (SELECT (getvariable('one_column') || '1234567' || getvariable('crlf') || getvariable('crlf') ||
+    getvariable('crlf') || '5' || getvariable('crlf'))::BLOB)
+TO '{TEST_DIR}/split_line_break_one_column_crlf.csv' (FORMAT BLOB)
+
+statement ok
+COPY (SELECT (getvariable('one_column') || '123456' || getvariable('crlf') || getvariable('crlf') ||
+    getvariable('crlf') || '5' || getvariable('crlf'))::BLOB)
+TO '{TEST_DIR}/one_column_buffer_start_crlf.csv' (FORMAT BLOB)
+
+statement ok
+COPY (SELECT (getvariable('one_column') || '123456' || getvariable('crlf') || getvariable('crlf') ||
+    getvariable('crlf') || '5' || getvariable('crlf') || 'x' || getvariable('crlf'))::BLOB)
+TO '{TEST_DIR}/one_column_error_crlf.csv' (FORMAT BLOB)
+
+statement ok
+COPY (SELECT (getvariable('two_columns') || '1234;7' || getvariable('crlf') || chr(13) || '5;6' ||
+    getvariable('crlf'))::BLOB) TO '{TEST_DIR}/carriage_return_buffer_start_crlf.csv' (FORMAT BLOB)
+
+statement ok
+COPY (SELECT (getvariable('two_columns') || '1234567;' || chr(10) || getvariable('crlf') || '5;6' ||
+    getvariable('crlf'))::BLOB) TO '{TEST_DIR}/empty_last_value_line_feed_crlf.csv' (FORMAT BLOB)
+
+statement ok
+COPY (SELECT (getvariable('two_columns') || '1234;7' || getvariable('crlf') || chr(10) || '5;6' ||
+    getvariable('crlf'))::BLOB) TO '{TEST_DIR}/line_feed_buffer_start_crlf.csv' (FORMAT BLOB)
+
+statement ok
+COPY (SELECT (getvariable('one_column') || '123456' || getvariable('crlf') || chr(10) || '5' ||
+    getvariable('crlf') || '6' || getvariable('crlf'))::BLOB)
+TO '{TEST_DIR}/one_column_line_feed_buffer_start_crlf.csv' (FORMAT BLOB)
+
+statement ok
+COPY (SELECT (getvariable('two_columns') || '12345;7' || getvariable('crlf') || chr(10) || '5;6' ||
+    getvariable('crlf'))::BLOB) TO '{TEST_DIR}/split_line_feed_crlf.csv' (FORMAT BLOB)
+
+statement ok
+COPY (SELECT (getvariable('one_column') || '1234567' || getvariable('crlf') || chr(10) || '5' ||
+    getvariable('crlf') || '6' || getvariable('crlf'))::BLOB)
+TO '{TEST_DIR}/one_column_split_line_feed_crlf.csv' (FORMAT BLOB)
+
+statement ok
+COPY (SELECT (getvariable('two_columns') || '1234567;' || getvariable('crlf') || getvariable('crlf') ||
+    getvariable('crlf') || '5;6' || getvariable('crlf'))::BLOB) TO '{TEST_DIR}/row_end_crlf.csv' (FORMAT BLOB)
+
+statement ok
+COPY (SELECT (getvariable('two_columns') || '1234567;' || getvariable('crlf') || getvariable('crlf') ||
+    getvariable('crlf') || '5;6' || getvariable('crlf') || '9' || getvariable('crlf'))::BLOB)
+TO '{TEST_DIR}/row_end_error_crlf.csv' (FORMAT BLOB)
+
+statement ok
+SET threads=4
+
+foreach options buffer_size=4096 buffer_size=4096,parallel=false
+
+# the scanner of the first buffer reads the empty line and the next one the row behind it
+query III
+SELECT count(*), count(*) FILTER (b = '7'), max(hex(a)) FILTER (b = '6')
+FROM read_csv('{TEST_DIR}/buffer_start_crlf.csv', auto_detect=false, delim=';', quote='', escape='',
+    new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, {options})
+----
+513	512	35
+
+query III
+SELECT count(*), count(*) FILTER (b = '7'), max(hex(a)) FILTER (b = '6')
+FROM read_csv('{TEST_DIR}/buffer_start.csv', auto_detect=false, delim=';', quote='', escape='', new_line='\n',
+    header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, {options})
+----
+513	512	35
+
+# the first buffer ends between the carriage return and the line feed of a row, an empty line follows
+query III
+SELECT count(*), count(*) FILTER (b = '7'), max(hex(a)) FILTER (b = '6')
+FROM read_csv('{TEST_DIR}/split_line_break_crlf.csv', auto_detect=false, delim=';', quote='', escape='',
+    new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, {options})
+----
+513	512	35
+
+# the same with one column, where an empty line is a row
+query II
+SELECT count(*), count(a)
+FROM read_csv('{TEST_DIR}/split_line_break_one_column_crlf.csv', auto_detect=false, delim=';', quote='',
+    escape='', new_line='\r\n', header=false, columns={'a': 'VARCHAR'}, {options})
+----
+515	513
+
+# with one column and a NULL string that is not empty the empty line is no row
+query II
+SELECT count(*), count(*) FILTER (a = '')
+FROM read_csv('{TEST_DIR}/one_column_buffer_start_crlf.csv', auto_detect=false, delim=';', quote='', escape='',
+    new_line='\r\n', header=false, columns={'a': 'VARCHAR'}, nullstr='NULL', {options})
+----
+513	0
+
+# with one column the empty line counts for the line number of a later error
+statement error
+SELECT sum(a) FROM read_csv('{TEST_DIR}/one_column_error_crlf.csv', auto_detect=false, delim=';', quote='',
+    escape='', new_line='\r\n', header=false, columns={'a': 'BIGINT'}, {options})
+----
+CSV Error on Line: 516
+
+# a carriage return without a line feed at the start of the second buffer is not an empty line
+statement error
+SELECT count(*) FROM read_csv('{TEST_DIR}/carriage_return_buffer_start_crlf.csv', auto_detect=false, delim=';',
+    quote='', escape='', new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, {options})
+----
+reached an invalid state
+
+# a row with an empty last value ends with a line feed alone at the start of the second buffer
+query III
+SELECT count(*), count(*) FILTER (b = '7'), count(*) FILTER (b = '6')
+FROM read_csv('{TEST_DIR}/empty_last_value_line_feed_crlf.csv', auto_detect=false, delim=';', quote='',
+    escape='', new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, {options})
+----
+513	511	1
+
+# a line feed alone starts the second buffer, the next scanner does not start behind it
+query III
+SELECT count(*), count(*) FILTER (b = '7'), count(*) FILTER (b = '6')
+FROM read_csv('{TEST_DIR}/line_feed_buffer_start_crlf.csv', auto_detect=false, delim=';', quote='', escape='',
+    new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, {options}, strict_mode=false)
+----
+513	512	1
+
+# the same with one column
+query II
+SELECT count(*), count(*) FILTER (a = '5')
+FROM read_csv('{TEST_DIR}/one_column_line_feed_buffer_start_crlf.csv', auto_detect=false, delim=';', quote='',
+    escape='', new_line='\r\n', header=false, columns={'a': 'VARCHAR'}, nullstr='NULL', {options},
+    strict_mode=false)
+----
+514	1
+
+# the next scanner starts behind a line feed alone that follows the line feed of a split line break
+query III
+SELECT count(*), count(*) FILTER (b = '7'), count(*) FILTER (b = '6')
+FROM read_csv('{TEST_DIR}/split_line_feed_crlf.csv', auto_detect=false, delim=';', quote='', escape='',
+    new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, {options}, strict_mode=false)
+----
+513	512	1
+
+# the same with one column
+query II
+SELECT count(*), count(a)
+FROM read_csv('{TEST_DIR}/one_column_split_line_feed_crlf.csv', auto_detect=false, delim=';', quote='',
+    escape='', new_line='\r\n', header=false, columns={'a': 'VARCHAR'}, {options}, strict_mode=false)
+----
+515	514
+
+# the first buffer ends behind the delimiter of a row, the line break of that row and two empty lines follow
+query III
+SELECT count(*), count(*) FILTER (b = '7'), max(hex(a)) FILTER (b = '6')
+FROM read_csv('{TEST_DIR}/row_end_crlf.csv', auto_detect=false, delim=';', quote='', escape='', new_line='\r\n',
+    header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, {options})
+----
+513	511	35
+
+# the line of that row counts for the line number of a later error
+statement error
+SELECT * FROM read_csv('{TEST_DIR}/row_end_error_crlf.csv', auto_detect=false, delim=';', quote='', escape='',
+    new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, {options})
+----
+CSV Error on Line: 516
+
+endloop
+
+# without the error of the parallel reader the row behind the empty line is still read once
+query II
+SELECT count(*), count(*) FILTER (b = '6')
+FROM read_csv('{TEST_DIR}/buffer_start.csv', auto_detect=false, delim=';', quote='', escape='', new_line='\n',
+    header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size=4096, ignore_errors=true)
+----
+513	1
+
+# the options are detected
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/buffer_start_crlf.csv', buffer_size=4096)
+----
+513
