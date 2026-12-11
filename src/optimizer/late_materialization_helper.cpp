@@ -14,6 +14,9 @@ unique_ptr<LogicalGet> LateMaterializationHelper::CreateLHSGet(const LogicalGet 
 	new_get->named_parameters = rhs.named_parameters;
 	new_get->input_table_types = rhs.input_table_types;
 	new_get->input_table_names = rhs.input_table_names;
+	if (rhs.at_clause) {
+		new_get->at_clause = make_uniq<BoundAtClause>(rhs.at_clause->Unit(), rhs.at_clause->GetValue());
+	}
 	auto &column_ids = rhs.GetColumnIds();
 	for (auto &filter_entry : rhs.table_filters.ColumnFilters()) {
 		auto &expr_filter = filter_entry.Filter().Cast<ExpressionFilter>();
