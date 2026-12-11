@@ -6,6 +6,7 @@
 #include "duckdb/common/checksum.hpp"
 #include "duckdb/common/encryption_functions.hpp"
 #include "duckdb/common/encryption_key_manager.hpp"
+#include "duckdb/common/exception/transaction_exception.hpp"
 #include "duckdb/common/numeric_utils.hpp"
 #include "duckdb/common/serializer/binary_deserializer.hpp"
 #include "duckdb/common/serializer/buffered_file_reader.hpp"
@@ -25,6 +26,7 @@
 #include "duckdb/parser/constraints/unique_constraint.hpp"
 #include "duckdb/parser/parsed_data/alter_table_info.hpp"
 #include "duckdb/parser/parsed_data/create_schema_info.hpp"
+#include "duckdb/parser/parsed_data/create_type_info.hpp"
 #include "duckdb/parser/parsed_data/create_trigger_info.hpp"
 #include "duckdb/parser/parsed_data/create_view_info.hpp"
 #include "duckdb/parser/parsed_data/drop_info.hpp"
@@ -71,8 +73,10 @@ public:
 	vector<block_id_t> row_group_blocks;
 
 	struct ReplayIndexInfo {
-		ReplayIndexInfo(TableIndexList &index_list, unique_ptr<Index> index, idx_t table_oid, idx_t index_oid)
-		    : index_list(index_list), index(std::move(index)), table_oid(table_oid), index_oid(index_oid) {
+		ReplayIndexInfo(TableIndexList &index_list, unique_ptr<Index> index, idx_t table_oid, idx_t index_oid,
+		                ConstraintCheckMode check_mode)
+		    : index_list(index_list), index(std::move(index)), table_oid(table_oid), index_oid(index_oid),
+		      check_mode(check_mode) {
 		}
 
 		reference<TableIndexList> index_list;
@@ -81,6 +85,8 @@ public:
 		idx_t table_oid;
 		//! The oid of the index, used to match a DROP INDEX in the same replayed transaction.
 		idx_t index_oid;
+		//! The check mode of the constraint enforced by the index.
+		ConstraintCheckMode check_mode;
 	};
 	vector<ReplayIndexInfo> replay_index_infos;
 };
@@ -88,15 +94,22 @@ public:
 class WriteAheadLogDeserializer {
 public:
 	WriteAheadLogDeserializer(ReplayState &state_p, BufferedFileReader &stream_p, bool deserialize_only = false)
-	    : state(state_p), db(state.db), context(state.context), catalog(state.catalog), data(nullptr),
-	      stream(nullptr, 0), deserializer(stream_p), deserialize_only(deserialize_only) {
+	    : state(state_p), db(state.db), context(state.context), catalog(state.catalog), stream(nullptr, 0),
+	      deserializer(stream_p), deserialize_only(deserialize_only) {
 		deserializer.Set<Catalog &>(catalog);
 	}
-	WriteAheadLogDeserializer(ReplayState &state_p, unique_ptr<data_t[]> data_p, idx_t size,
-	                          bool deserialize_only = false)
+	WriteAheadLogDeserializer(ReplayState &state_p, AllocatedData data_p, idx_t size, bool deserialize_only = false)
 	    : state(state_p), db(state.db), context(state.context), catalog(state.catalog), data(std::move(data_p)),
 	      stream(data.get(), size), deserializer(stream), deserialize_only(deserialize_only) {
 		deserializer.Set<Catalog &>(catalog);
+	}
+
+	//! WAL entries are read into memory in full, so the buffer is tracked by the buffer manager
+	static AllocatedData AllocateEntryBuffer(ReplayState &state_p, idx_t size) {
+		if (size == 0) {
+			throw SerializationException("Corrupt WAL file: found an empty entry");
+		}
+		return BufferAllocator::Get(state_p.db).Allocate(size);
 	}
 
 	static WriteAheadLogDeserializer GetEntryDeserializer(ReplayState &state_p, BufferedFileReader &stream,
@@ -113,7 +126,7 @@ public:
 			auto offset = stream.CurrentOffset();
 			auto file_size = stream.FileSize();
 
-			if (offset + size > file_size) {
+			if (offset > file_size || size > file_size - offset) {
 				throw SerializationException(
 				    "Corrupt WAL file: entry size exceeded remaining data in file at byte position %llu "
 				    "(found entry with size %llu bytes, file size %llu bytes)",
@@ -121,7 +134,7 @@ public:
 			}
 
 			// allocate a buffer and read data into the buffer
-			auto buffer = unique_ptr<data_t[]>(new data_t[size]);
+			auto buffer = AllocateEntryBuffer(state_p, size);
 			stream.ReadData(buffer.get(), size);
 
 			// compute and verify the checksum
@@ -137,6 +150,9 @@ public:
 		}
 
 		if (state_p.wal_version == 3) {
+			if (!state_p.db.GetStorageManager().IsEncrypted()) {
+				throw IOException("Failed to read WAL: the WAL is marked as encrypted, but the database is not");
+			}
 			auto &database = state_p.db.GetDatabase();
 			//! Version 3 means that the WAL is encrypted
 			//! For encryption, the length field remains plaintext
@@ -173,7 +189,8 @@ public:
 				tag.SetSize(0);
 			}
 
-			if (offset + nonce.size() + ciphertext_size + tag.size() > file_size) {
+			const auto trailer_size = nonce.size() + sizeof(uint64_t) + tag.size();
+			if (offset > file_size || trailer_size > file_size - offset || size > file_size - offset - trailer_size) {
 				throw SerializationException(
 				    "Corrupt Encrypted WAL file: entry size exceeded remaining data in file at byte position %llu "
 				    "(found entry with size %llu bytes, file size %llu bytes)",
@@ -181,8 +198,8 @@ public:
 			}
 
 			//! Allocate a decryption buffer
-			auto buffer = unique_ptr<data_t[]>(new data_t[ciphertext_size]);
-			auto out_buffer = unique_ptr<data_t[]>(new data_t[size]);
+			auto buffer = AllocateEntryBuffer(state_p, ciphertext_size);
+			auto out_buffer = AllocateEntryBuffer(state_p, size);
 
 			stream.ReadData(buffer.get(), ciphertext_size);
 			encryption_state->Process(buffer.get(), ciphertext_size, buffer.get(), ciphertext_size);
@@ -246,7 +263,7 @@ protected:
 	void ReplayEntry(WALType wal_type);
 	bool CanSkipPayload(WALType wal_type) const {
 		// Unframed WAL v1 entries must still be deserialized; Replay* guards suppress their side effects.
-		if (!deserialize_only || !data) {
+		if (!deserialize_only || !data.get()) {
 			return false;
 		}
 		D_ASSERT(state.wal_version == 2 || state.wal_version == 3);
@@ -327,7 +344,7 @@ private:
 	AttachedDatabase &db;
 	ClientContext &context;
 	Catalog &catalog;
-	unique_ptr<data_t[]> data;
+	AllocatedData data;
 	MemoryStream stream;
 	BinaryDeserializer deserializer;
 	bool deserialize_only;
@@ -339,7 +356,7 @@ private:
 //===--------------------------------------------------------------------===//
 struct WriteAheadLogReplayer {
 public:
-	WriteAheadLogReplayer(QueryContext context, StorageManager &storage_manager, const string &wal_path);
+	WriteAheadLogReplayer(Context &context, StorageManager &storage_manager, const string &wal_path);
 
 	unique_ptr<WriteAheadLog> Replay();
 
@@ -352,20 +369,20 @@ private:
 	                          const string &recovery_path, unique_ptr<FileHandle> checkpoint_handle);
 
 private:
-	QueryContext context;
+	Context &context;
 	StorageManager &storage_manager;
 	AttachedDatabase &database;
 	const string &main_wal_path;
 	FileSystem &fs;
 };
 
-unique_ptr<WriteAheadLog> WriteAheadLog::Replay(QueryContext context, StorageManager &storage_manager,
+unique_ptr<WriteAheadLog> WriteAheadLog::Replay(Context &context, StorageManager &storage_manager,
                                                 const string &main_wal_path) {
 	WriteAheadLogReplayer wal_replay(context, storage_manager, main_wal_path);
 	return wal_replay.Replay();
 }
 
-WriteAheadLogReplayer::WriteAheadLogReplayer(QueryContext context, StorageManager &storage_manager,
+WriteAheadLogReplayer::WriteAheadLogReplayer(Context &context, StorageManager &storage_manager,
                                              const string &main_wal_path)
     : context(context), storage_manager(storage_manager), database(storage_manager.GetAttached()),
       main_wal_path(main_wal_path), fs(FileSystem::Get(storage_manager.GetAttached())) {
@@ -397,7 +414,7 @@ void WriteAheadLogReplayer::CopyOverWAL(BufferedFileReader &reader, FileHandle &
 		if (read_count == 0) {
 			break;
 		}
-		reader.ReadData(context, buffer, read_count);
+		reader.ReadData(buffer, read_count);
 
 		target.Write(buffer, read_count);
 	}
@@ -474,7 +491,7 @@ unique_ptr<WriteAheadLog> WriteAheadLogReplayer::ReplayLog(unique_ptr<FileHandle
 	}
 
 	con.BeginTransaction();
-	MetaTransaction::Get(*con.context).ModifyDatabase(database, DatabaseModificationType());
+	MetaTransaction::Get(*con.context).ModifyDatabase(*con.context, database, DatabaseModificationType());
 
 	auto &config = DBConfig::GetConfig(database.GetDatabase());
 	// first deserialize the WAL to look for a checkpoint flag
@@ -505,15 +522,14 @@ unique_ptr<WriteAheadLog> WriteAheadLogReplayer::ReplayLog(unique_ptr<FileHandle
 				}
 			}
 		}
-		auto client_context = context.GetClientContext();
-		if (client_context) {
-			auto &profiler = *client_context->client_data->profiler;
-			profiler.AddToMetricCounter(MetricStorageWALReplayEntryCount::Name, replay_entry_count);
+		auto profiler = context.TryGetQueryProfiler();
+		if (profiler) {
+			profiler->AddToMetricCounter(MetricStorageWALReplayEntryCount::Name, replay_entry_count);
 		}
 	} catch (std::exception &ex) { // LCOV_EXCL_START
 		ErrorData error(ex);
 		// ignore serialization exceptions - they signal a torn WAL
-		if (config.options.abort_on_wal_failure || error.Type() != ExceptionType::SERIALIZATION) {
+		if (Settings::Get<DebugAbortOnWalFailureSetting>(config) || error.Type() != ExceptionType::SERIALIZATION) {
 			con.Rollback();
 			error.Throw("Failure while replaying WAL file \"" + wal_path + "\": ");
 		}
@@ -565,6 +581,8 @@ unique_ptr<WriteAheadLog> WriteAheadLogReplayer::ReplayLog(unique_ptr<FileHandle
 				// the main WAL is no longer needed, we only need to replay the checkpoint WAL
 				// if this is a read-only connection then replay the checkpoint WAL directly
 				if (storage_manager.GetAttached().IsReadOnly()) {
+					// End the scan transaction: replayed commits must not see it as a concurrent transaction
+					con.Rollback();
 					return ReplayLog(std::move(checkpoint_handle), WALReplayState::CHECKPOINT_WAL);
 				}
 				// if this is not a read-only connection we need to finish the checkpoint
@@ -579,6 +597,7 @@ unique_ptr<WriteAheadLog> WriteAheadLogReplayer::ReplayLog(unique_ptr<FileHandle
 				// now open the handle again and replay the checkpoint WAL
 				checkpoint_handle =
 				    fs.OpenFile(wal_path, FileFlags::FILE_FLAGS_READ | FileFlags::FILE_FLAGS_NULL_IF_NOT_EXISTS);
+				con.Rollback();
 				return ReplayLog(std::move(checkpoint_handle), WALReplayState::CHECKPOINT_WAL);
 			}
 			// the checkpoint was unsuccessful
@@ -592,6 +611,7 @@ unique_ptr<WriteAheadLog> WriteAheadLogReplayer::ReplayLog(unique_ptr<FileHandle
 
 				// replay the (combined) recovery WAL
 				auto main_handle = fs.OpenFile(wal_path, FileFlags::FILE_FLAGS_READ);
+				con.Rollback();
 				return ReplayLog(std::move(main_handle), WALReplayState::CHECKPOINT_WAL);
 			}
 		}
@@ -629,7 +649,8 @@ unique_ptr<WriteAheadLog> WriteAheadLogReplayer::ReplayLog(unique_ptr<FileHandle
 	// If there are no committed transactions in the WAL, rollback and truncate.
 	if (last_wal_flush_end == 0) {
 		con.Rollback();
-		return make_uniq<WriteAheadLog>(storage_manager, wal_path, 0, WALInitState::UNINITIALIZED_REQUIRES_TRUNCATE);
+		return make_uniq<WriteAheadLog>(storage_manager, wal_path, idx_t(0),
+		                                WALInitState::UNINITIALIZED_REQUIRES_TRUNCATE);
 	}
 
 	// we need to recover from the WAL: actually set up the replay state
@@ -653,7 +674,7 @@ unique_ptr<WriteAheadLog> WriteAheadLogReplayer::ReplayLog(unique_ptr<FileHandle
 
 				// Commit any outstanding indexes.
 				for (auto &info : state.replay_index_infos) {
-					info.index_list.get().AddIndex(std::move(info.index), info.index_oid);
+					info.index_list.get().AddIndex(std::move(info.index), info.index_oid, info.check_mode);
 				}
 				state.replay_index_infos.clear();
 
@@ -665,7 +686,7 @@ unique_ptr<WriteAheadLog> WriteAheadLogReplayer::ReplayLog(unique_ptr<FileHandle
 					break;
 				}
 				con.BeginTransaction();
-				MetaTransaction::Get(*con.context).ModifyDatabase(database, DatabaseModificationType());
+				MetaTransaction::Get(*con.context).ModifyDatabase(*con.context, database, DatabaseModificationType());
 			}
 		}
 	} catch (std::exception &ex) { // LCOV_EXCL_START
@@ -675,7 +696,7 @@ unique_ptr<WriteAheadLog> WriteAheadLogReplayer::ReplayLog(unique_ptr<FileHandle
 		// serialization failure means a truncated WAL
 		// these failures are ignored unless abort_on_wal_failure is true
 		// other failures always result in an error
-		if (config.options.abort_on_wal_failure || error.Type() != ExceptionType::SERIALIZATION) {
+		if (Settings::Get<DebugAbortOnWalFailureSetting>(config) || error.Type() != ExceptionType::SERIALIZATION) {
 			error.Throw("Failure while replaying WAL file \"" + wal_path + "\": ");
 		}
 	} catch (...) {
@@ -780,7 +801,7 @@ void WriteAheadLogDeserializer::ReplayEntry(WALType entry_type) {
 		ReplayDropTrigger();
 		break;
 	default:
-		throw InternalException("Invalid WAL entry type!");
+		throw DataCorruptionException("Invalid WAL entry type %d - corrupt WAL?", static_cast<int>(entry_type));
 	}
 }
 
@@ -849,12 +870,27 @@ static QualifiedName ReplayQualifiedName(Catalog &catalog, const QualifiedName &
 	return entry_name.WithCatalog(catalog.GetName()).WithName(name);
 }
 
+//! The catalog information of a (checksum-valid) WAL entry can still be missing or of the wrong type
+template <class T>
+static T &CheckedCreateInfo(const unique_ptr<CreateInfo> &info, CatalogType expected_type) {
+	if (!info) {
+		throw DataCorruptionException("Corrupt WAL file: entry is missing its catalog information");
+	}
+	if (info->type != expected_type) {
+		throw DataCorruptionException("Corrupt WAL file: entry carries catalog information of an unexpected type");
+	}
+	return info->Cast<T>();
+}
+
 //===--------------------------------------------------------------------===//
 // Replay Table
 //===--------------------------------------------------------------------===//
 void WriteAheadLogDeserializer::ReplayCreateTable() {
 	auto entry = WALCreateTable::Deserialize(deserializer);
 	auto info = std::move(entry.table);
+	if (!info) {
+		throw DataCorruptionException("Corrupt WAL file: entry is missing its catalog information");
+	}
 	if (DeserializeOnly()) {
 		return;
 	}
@@ -913,6 +949,10 @@ void WriteAheadLogDeserializer::ReplayIndexData(IndexStorageInfo &info) {
 
 		// Read the data into buffer handles and convert them to blocks on disk.
 		for (idx_t j = 0; j < data_info.allocation_sizes.size(); j++) {
+			if (data_info.allocation_sizes[j] > block_manager->GetBlockSize()) {
+				throw DataCorruptionException("Corrupt WAL: index allocation size (%llu) exceeds the block size (%llu)",
+				                              data_info.allocation_sizes[j], block_manager->GetBlockSize());
+			}
 			// Read the data into a buffer handle.
 			auto buffer_handle = buffer_manager.Allocate(MemoryTag::ART_INDEX, block_manager.get(), false);
 			auto block_handle = buffer_handle.GetBlockHandle();
@@ -943,7 +983,32 @@ void WriteAheadLogDeserializer::ReplayIndexData(IndexStorageInfo &info) {
 
 void WriteAheadLogDeserializer::ReplayAlter() {
 	auto info = deserializer.ReadProperty<unique_ptr<ParseInfo>>(101, "info");
+	if (!info || info->info_type != ParseInfoType::ALTER_INFO) {
+		throw DataCorruptionException("Corrupt WAL file: alter entry does not carry alter information");
+	}
 	auto &alter_info = info->Cast<AlterInfo>();
+	// IsAddUniqueConstraint() below dereferences the constraint of an ADD_CONSTRAINT entry, so it must be present
+	if (alter_info.type == AlterType::ALTER_TABLE) {
+		auto &table_info = alter_info.Cast<AlterTableInfo>();
+		if (table_info.alter_table_type == AlterTableType::ADD_CONSTRAINT) {
+			if (!table_info.Cast<AddConstraintInfo>().constraint) {
+				throw DataCorruptionException("Corrupt WAL file: add constraint entry is missing its constraint");
+			}
+		}
+		// the table is altered without binding the entry, so the type of a new column or field is not checked later
+		if (table_info.alter_table_type == AlterTableType::ADD_COLUMN &&
+		    !table_info.Cast<AddColumnInfo>().new_column.Type().HasPhysicalType()) {
+			throw DataCorruptionException("Corrupt WAL file: add column entry with a type that no column can have");
+		}
+		if (table_info.alter_table_type == AlterTableType::ADD_FIELD &&
+		    !table_info.Cast<AddFieldInfo>().new_field.Type().HasPhysicalType()) {
+			throw DataCorruptionException("Corrupt WAL file: add field entry with a type that no column can have");
+		}
+		if (table_info.alter_table_type == AlterTableType::ALTER_COLUMN_TYPE &&
+		    !table_info.Cast<ChangeColumnTypeInfo>().target_type.HasPhysicalType()) {
+			throw DataCorruptionException("Corrupt WAL file: alter type entry with a type that no column can have");
+		}
+	}
 	alter_info.bind_mode = AlterBindMode::SKIP_BINDING;
 	if (!alter_info.IsAddUniqueConstraint()) {
 		return ReplayWithoutIndex(context, catalog, alter_info, DeserializeOnly());
@@ -962,51 +1027,17 @@ void WriteAheadLogDeserializer::ReplayAlter() {
 	auto table_name = ReplayQualifiedName(catalog, table_info.GetQualifiedName(), table_info.GetQualifiedName().Name());
 	auto &table = catalog.GetEntry<TableCatalogEntry>(context, table_name).Cast<DuckTableEntry>();
 	auto &column_list = table.GetColumns();
-
-	// Add the table to the bind context to bind the parsed expressions.
-	auto binder = Binder::CreateBinder(context);
-	vector<LogicalType> column_types;
-	vector<string> column_names;
-	for (auto &col : column_list.Logical()) {
-		column_types.push_back(col.Type());
-		column_names.emplace_back(col.Name());
-	}
-
-	// Create a binder to bind the parsed expressions.
-	vector<ColumnIndex> column_indexes;
-	binder->bind_context.AddBaseTable(TableIndex(0), Identifier(), StringsToIdentifiers(column_names), column_types,
-	                                  column_indexes, table);
-	IndexBinder idx_binder(*binder, context);
-
-	// Bind the parsed expressions to create unbound expressions.
-	vector<unique_ptr<Expression>> unbound_expressions;
-	auto logical_indexes = unique_info.GetLogicalIndexes(column_list);
-	for (const auto &logical_index : logical_indexes) {
-		auto &col = column_list.GetColumn(logical_index);
-		unique_ptr<ParsedExpression> parsed =
-		    make_uniq<ColumnRefExpression>(col.GetName(), table_info.GetQualifiedName().Name());
-		unbound_expressions.push_back(idx_binder.Bind(parsed));
-	}
-
-	vector<column_t> column_ids;
-	column_ids.reserve(logical_indexes.size());
-	for (const auto &logical_index : logical_indexes) {
-		column_ids.push_back(column_list.LogicalToPhysical(logical_index).index);
-	}
-
 	auto &storage = table.GetStorage();
-	CreateIndexInput input(context, TableIOManager::Get(storage), storage.db, unique_info.GetIndexConstraintType(),
-	                       index_storage_info.name, column_ids, unbound_expressions, index_storage_info,
-	                       index_storage_info.options);
-
-	auto index_type = context.db->config.GetIndexTypes().FindByName(ART::TYPE_NAME);
-	auto index_instance = index_type->create_instance(input);
+	auto index_instance =
+	    storage.CreateConstraintIndex(column_list, unique_info.GetLogicalIndexes(column_list),
+	                                  unique_info.GetIndexConstraintType(), std::move(index_storage_info));
 
 	auto &table_index_list = storage.GetDataTableInfo()->GetIndexes();
 	auto index_oid = DatabaseManager::Get(context).NextOid();
 	unique_info.SetBackingIndexOid(index_oid);
 	catalog.Alter(context, alter_info);
-	state.replay_index_infos.emplace_back(table_index_list, std::move(index_instance), table.oid, index_oid);
+	state.replay_index_infos.emplace_back(table_index_list, std::move(index_instance), table.oid, index_oid,
+	                                      unique_info.check_mode);
 }
 
 //===--------------------------------------------------------------------===//
@@ -1014,11 +1045,11 @@ void WriteAheadLogDeserializer::ReplayAlter() {
 //===--------------------------------------------------------------------===//
 void WriteAheadLogDeserializer::ReplayCreateView() {
 	auto wal_entry = WALCreateView::Deserialize(deserializer);
-	auto &entry = wal_entry.view;
+	auto &entry = CheckedCreateInfo<CreateViewInfo>(wal_entry.view, CatalogType::VIEW_ENTRY);
 	if (DeserializeOnly()) {
 		return;
 	}
-	catalog.CreateView(context, entry->Cast<CreateViewInfo>());
+	catalog.CreateView(context, entry);
 }
 
 void WriteAheadLogDeserializer::ReplayDropView() {
@@ -1072,12 +1103,12 @@ void WriteAheadLogDeserializer::ReplayDropSchema() {
 //===--------------------------------------------------------------------===//
 void WriteAheadLogDeserializer::ReplayCreateType() {
 	auto wal_entry = WALCreateType::Deserialize(deserializer);
-	auto &info = wal_entry.type;
-	info->on_conflict = OnCreateConflict::IGNORE_ON_CONFLICT;
+	auto &info = CheckedCreateInfo<CreateTypeInfo>(wal_entry.type, CatalogType::TYPE_ENTRY);
+	info.on_conflict = OnCreateConflict::IGNORE_ON_CONFLICT;
 	if (DeserializeOnly()) {
 		return;
 	}
-	catalog.CreateType(context, info->Cast<CreateTypeInfo>());
+	catalog.CreateType(context, info);
 }
 
 void WriteAheadLogDeserializer::ReplayDropType() {
@@ -1098,12 +1129,14 @@ void WriteAheadLogDeserializer::ReplayDropType() {
 //===--------------------------------------------------------------------===//
 void WriteAheadLogDeserializer::ReplayCreateTrigger() {
 	auto wal_entry = WALCreateTrigger::Deserialize(deserializer);
-	auto &info = wal_entry.trigger;
-	info->on_conflict = OnCreateConflict::IGNORE_ON_CONFLICT;
+	auto &trigger_info = CheckedCreateInfo<CreateTriggerInfo>(wal_entry.trigger, CatalogType::TRIGGER_ENTRY);
+	trigger_info.on_conflict = OnCreateConflict::IGNORE_ON_CONFLICT;
 	if (DeserializeOnly()) {
 		return;
 	}
-	auto &trigger_info = info->Cast<CreateTriggerInfo>();
+	if (!trigger_info.base_table) {
+		throw DataCorruptionException("Corrupt WAL file: trigger entry is missing its base table");
+	}
 	// the trigger lives in the same (possibly nested) schema as its base table
 	auto &table = Catalog::GetEntry<TableCatalogEntry>(
 	    context, ReplayQualifiedName(catalog, trigger_info.GetQualifiedName(), trigger_info.base_table->Table()));
@@ -1122,8 +1155,7 @@ void WriteAheadLogDeserializer::ReplayDropTrigger() {
 		return;
 	}
 	if (table_name.empty()) {
-		throw InternalException("WAL replay: DROP TRIGGER entry has an empty table name for trigger \"%s\"",
-		                        info.GetQualifiedName().Name());
+		throw DataCorruptionException("Corrupt WAL file: drop trigger entry is missing its base table");
 	}
 	// the trigger lives in the same (possibly nested) schema as its base table
 	auto &table =
@@ -1138,12 +1170,12 @@ void WriteAheadLogDeserializer::ReplayDropTrigger() {
 //===--------------------------------------------------------------------===//
 void WriteAheadLogDeserializer::ReplayCreateSequence() {
 	auto wal_entry = WALCreateSequence::Deserialize(deserializer);
-	auto &entry = wal_entry.sequence;
+	auto &entry = CheckedCreateInfo<CreateSequenceInfo>(wal_entry.sequence, CatalogType::SEQUENCE_ENTRY);
 	if (DeserializeOnly()) {
 		return;
 	}
 
-	catalog.CreateSequence(context, entry->Cast<CreateSequenceInfo>());
+	catalog.CreateSequence(context, entry);
 }
 
 void WriteAheadLogDeserializer::ReplayDropSequence() {
@@ -1168,6 +1200,11 @@ void WriteAheadLogDeserializer::ReplaySequenceValue() {
 	// fetch the sequence from the catalog
 	auto &seq = catalog.GetEntry<SequenceCatalogEntry>(context, ReplayEntryName(catalog, entry.qualified_name));
 	seq.ReplayValue(entry.usage_count, entry.counter, entry.last_value);
+	auto &storage_manager = db.GetStorageManager();
+	if (storage_manager.HasStorageVersion() &&
+	    StorageManager::IsPriorToVersion(StorageVersion::V2_0_0, storage_manager.GetStorageVersion())) {
+		seq.DeriveLastValue();
+	}
 }
 
 //===--------------------------------------------------------------------===//
@@ -1175,12 +1212,12 @@ void WriteAheadLogDeserializer::ReplaySequenceValue() {
 //===--------------------------------------------------------------------===//
 void WriteAheadLogDeserializer::ReplayCreateMacro() {
 	auto wal_entry = WALCreateMacro::Deserialize(deserializer);
-	auto &entry = wal_entry.macro;
+	auto &entry = CheckedCreateInfo<CreateMacroInfo>(wal_entry.macro, CatalogType::MACRO_ENTRY);
 	if (DeserializeOnly()) {
 		return;
 	}
 
-	catalog.CreateFunction(context, entry->Cast<CreateMacroInfo>());
+	catalog.CreateFunction(context, entry);
 }
 
 void WriteAheadLogDeserializer::ReplayDropMacro() {
@@ -1200,11 +1237,11 @@ void WriteAheadLogDeserializer::ReplayDropMacro() {
 //===--------------------------------------------------------------------===//
 void WriteAheadLogDeserializer::ReplayCreateTableMacro() {
 	auto wal_entry = WALCreateTableMacro::Deserialize(deserializer);
-	auto &entry = wal_entry.table_macro;
+	auto &entry = CheckedCreateInfo<CreateMacroInfo>(wal_entry.table_macro, CatalogType::TABLE_MACRO_ENTRY);
 	if (DeserializeOnly()) {
 		return;
 	}
-	catalog.CreateFunction(context, entry->Cast<CreateMacroInfo>());
+	catalog.CreateFunction(context, entry);
 }
 
 void WriteAheadLogDeserializer::ReplayDropTableMacro() {
@@ -1225,12 +1262,12 @@ void WriteAheadLogDeserializer::ReplayDropTableMacro() {
 void WriteAheadLogDeserializer::ReplayCreateIndex() {
 	auto create_info = deserializer.ReadProperty<unique_ptr<CreateInfo>>(101, "index_catalog_entry");
 	auto index_info = deserializer.ReadProperty<IndexStorageInfo>(102, "index_storage_info");
+	auto &info = CheckedCreateInfo<CreateIndexInfo>(create_info, CatalogType::INDEX_ENTRY);
 
 	ReplayIndexData(index_info);
 	if (DeserializeOnly()) {
 		return;
 	}
-	auto &info = create_info->Cast<CreateIndexInfo>();
 
 	// Ensure that the index type exists.
 	if (info.index_type.empty()) {
@@ -1251,7 +1288,8 @@ void WriteAheadLogDeserializer::ReplayCreateIndex() {
 	auto unbound_index = make_uniq<UnboundIndex>(std::move(create_info), std::move(index_info), io_manager, db);
 
 	auto &table_index_list = storage.GetDataTableInfo()->GetIndexes();
-	state.replay_index_infos.emplace_back(table_index_list, std::move(unbound_index), table.oid, index_entry->oid);
+	state.replay_index_infos.emplace_back(table_index_list, std::move(unbound_index), table.oid, index_entry->oid,
+	                                      ConstraintCheckMode::DEFAULT);
 }
 
 void WriteAheadLogDeserializer::ReplayDropIndex() {
@@ -1298,6 +1336,9 @@ void WriteAheadLogDeserializer::ReplayInsert() {
 	// Append to the current table without constraint verification.
 	vector<unique_ptr<BoundConstraint>> bound_constraints;
 	auto &storage = state.current_table->GetStorage();
+	if (chunk.GetTypes() != storage.GetTypes()) {
+		throw DataCorruptionException("Corrupt WAL: insert chunk does not match the columns of the table");
+	}
 	storage.LocalWALAppend(*state.current_table, context, chunk, bound_constraints);
 }
 
@@ -1374,7 +1415,12 @@ void WriteAheadLogDeserializer::ReplayDelete() {
 		}
 	}
 	TableDeleteState delete_state;
-	storage.Delete(delete_state, context, *state.current_table, row_identifiers, chunk.size());
+	try {
+		storage.Delete(delete_state, context, *state.current_table, row_identifiers, chunk.size());
+	} catch (TransactionException &) {
+		// nothing runs next to the replay, so the conflict is with an earlier entry of the WAL
+		throw DataCorruptionException("Corrupt WAL: delete of a row that is already deleted");
+	}
 }
 
 void WriteAheadLogDeserializer::ReplayUpdate() {
@@ -1390,8 +1436,15 @@ void WriteAheadLogDeserializer::ReplayUpdate() {
 		throw DataCorruptionException("Corrupt WAL: update without table");
 	}
 
-	if (column_path[0] >= state.current_table->GetColumns().PhysicalColumnCount()) {
+	if (column_path.empty() || column_path[0] >= state.current_table->GetColumns().PhysicalColumnCount()) {
 		throw DataCorruptionException("Corrupt WAL: column index for update out of bounds");
+	}
+	if (chunk.ColumnCount() != 2 || chunk.data[1].GetType() != LogicalType::ROW_TYPE) {
+		throw DataCorruptionException("Corrupt WAL: update must contain the updated values and the row ids");
+	}
+	auto &column_type = state.current_table->GetColumns().GetColumn(PhysicalIndex(column_path[0])).Type();
+	if (column_path.size() == 1 && chunk.data[0].GetType() != column_type) {
+		throw DataCorruptionException("Corrupt WAL: update type does not match the column type");
 	}
 
 	// remove the row id vector from the chunk

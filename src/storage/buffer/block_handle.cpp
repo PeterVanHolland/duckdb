@@ -1,3 +1,4 @@
+#include "duckdb/main/database.hpp"
 #include "duckdb/storage/buffer/block_handle.hpp"
 
 #include "duckdb/common/file_buffer.hpp"
@@ -15,8 +16,7 @@ BlockMemory::BlockMemory(BufferManager &buffer_manager, block_id_t block_id_p, M
     : buffer_manager(buffer_manager), block_id(block_id_p), state(BlockState::BLOCK_UNLOADED), readers(0), tag(tag_p),
       buffer_type(FileBufferType::BLOCK), buffer(nullptr), eviction_seq_num(0), has_queue_entry(false),
       lru_timestamp_msec(), destroy_buffer_upon(DestroyBufferUpon::BLOCK), memory_usage(block_alloc_size_p),
-      memory_charge(tag, buffer_manager.GetBufferPool()), unswizzled(nullptr),
-      eviction_queue_idx(DConstants::INVALID_INDEX) {
+      memory_charge(tag, buffer_manager.GetBufferPool()), eviction_queue_idx(DConstants::INVALID_INDEX) {
 }
 
 BlockMemory::BlockMemory(BufferManager &buffer_manager, block_id_t block_id_p, MemoryTag tag_p,
@@ -25,14 +25,11 @@ BlockMemory::BlockMemory(BufferManager &buffer_manager, block_id_t block_id_p, M
     : buffer_manager(buffer_manager), block_id(block_id_p), state(BlockState::BLOCK_LOADED), readers(0), tag(tag_p),
       buffer_type(buffer_p->GetBufferType()), buffer(std::move(buffer_p)), eviction_seq_num(0), has_queue_entry(false),
       lru_timestamp_msec(), destroy_buffer_upon(destroy_buffer_upon_p), memory_usage(size_p),
-      memory_charge(tag, buffer_manager.GetBufferPool()), unswizzled(nullptr),
-      eviction_queue_idx(DConstants::INVALID_INDEX) {
+      memory_charge(tag, buffer_manager.GetBufferPool()), eviction_queue_idx(DConstants::INVALID_INDEX) {
 	memory_charge = std::move(reservation); // Moved to constructor body due to tidy check.
 }
 
 BlockMemory::~BlockMemory() { // NOLINT: allow internal exceptions
-	// The block memory is being destroyed, meaning that any unswizzled pointers are now binary junk.
-	SetSwizzling(nullptr);
 	D_ASSERT(!GetBuffer() || GetBuffer()->GetBufferType() == GetBufferType());
 	if (HasLiveQueueEntry() && GetBufferType() != FileBufferType::TINY_BUFFER) {
 		// The block still has a live entry in the eviction queue. That entry is now dead;
@@ -124,14 +121,13 @@ CanUnloadResult BlockMemory::CanUnload() const {
 	return CanUnloadResult::CAN_UNLOAD;
 }
 
-unique_ptr<FileBuffer> BlockMemory::UnloadAndTakeBlock(BlockLock &l, QueryContext context) {
+unique_ptr<FileBuffer> BlockMemory::UnloadAndTakeBlock(BlockLock &l, Context &context) {
 	VerifyMutex(l);
 
 	if (GetState() == BlockState::BLOCK_UNLOADED) {
 		// The block was already unloaded: nothing to do.
 		return nullptr;
 	}
-	D_ASSERT(IsSwizzled());
 	D_ASSERT(CanUnload() == CanUnloadResult::CAN_UNLOAD);
 
 	if (BlockId() >= MAXIMUM_BLOCK && MustWriteToTemporaryFile()) {
@@ -144,7 +140,15 @@ unique_ptr<FileBuffer> BlockMemory::UnloadAndTakeBlock(BlockLock &l, QueryContex
 	return std::move(GetBuffer());
 }
 
-void BlockMemory::Unload(BlockLock &l, QueryContext context) {
+void BlockMemory::Unload(BlockLock &l) {
+	Unload(l, buffer_manager.GetDatabase().GetContext());
+}
+
+unique_ptr<FileBuffer> BlockMemory::UnloadAndTakeBlock(BlockLock &l) {
+	return UnloadAndTakeBlock(l, buffer_manager.GetDatabase().GetContext());
+}
+
+void BlockMemory::Unload(BlockLock &l, Context &context) {
 	auto block = UnloadAndTakeBlock(l, context);
 	block.reset();
 }
@@ -211,16 +215,30 @@ BufferHandle BlockHandle::LoadFromBuffer(BlockLock &l, data_ptr_t data, unique_p
 	memcpy(block->InternalBuffer(), data, block->AllocSize());
 	memory.GetBuffer() = std::move(block);
 	memory.SetState(BlockState::BLOCK_LOADED);
-	memory.SetReaders(1);
+	memory.IncrementReaders(l);
 	memory.GetMemoryCharge() = std::move(reservation);
 	return BufferHandle(shared_from_this(), memory.GetBuffer());
 }
 
-BufferHandle BlockHandle::Load(QueryContext context, unique_ptr<FileBuffer> reusable_buffer) {
+BufferHandle BlockHandle::TryPinResident() {
+	BufferHandle result;
+	{
+		BlockLock lock(memory.lock, std::try_to_lock);
+		if (!lock.owns_lock() || memory.GetState() != BlockState::BLOCK_LOADED || !memory.GetBuffer(lock)) {
+			return BufferHandle();
+		}
+		memory.IncrementReaders(lock);
+		result = BufferHandle(shared_from_this(), memory.GetBuffer(lock));
+	}
+	return result;
+}
+
+BufferHandle BlockHandle::Load(BlockLock &l, Context &context, unique_ptr<FileBuffer> reusable_buffer) {
+	memory.VerifyMutex(l);
 	if (memory.GetState() == BlockState::BLOCK_LOADED) {
 		// The block has already been loaded.
 		D_ASSERT(memory.GetBuffer());
-		memory.IncrementReaders();
+		memory.IncrementReaders(l);
 		return BufferHandle(shared_from_this(), memory.GetBuffer());
 	}
 
@@ -240,7 +258,7 @@ BufferHandle BlockHandle::Load(QueryContext context, unique_ptr<FileBuffer> reus
 		buffer = buffer_manager.ReadTemporaryBuffer(context, memory.GetMemoryTag(), *this, std::move(reusable_buffer));
 	}
 	memory.SetState(BlockState::BLOCK_LOADED);
-	memory.SetReaders(1);
+	memory.IncrementReaders(l);
 	return BufferHandle(shared_from_this(), memory.GetBuffer());
 }
 

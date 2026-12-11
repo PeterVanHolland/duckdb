@@ -18,6 +18,7 @@
 #include "duckdb/parser/parsed_data/sample_options.hpp"
 #include "duckdb/execution/reservoir_sample.hpp"
 #include "duckdb/common/queue.hpp"
+#include "duckdb/parser/tableref/match_recognize_ref.hpp"
 #include "duckdb/parser/tableref/pivotref.hpp"
 #include "duckdb/planner/tableref/bound_pivotref.hpp"
 #include "duckdb/parser/column_definition.hpp"
@@ -26,8 +27,8 @@
 #include "duckdb/planner/expression/bound_parameter_data.hpp"
 #include "duckdb/planner/joinside.hpp"
 #include "duckdb/parser/parsed_data/vacuum_info.hpp"
-#include "duckdb/planner/table_filter.hpp"
-#include "duckdb/planner/expression.hpp"
+#include "duckdb/planner/table_filter_set.hpp"
+#include "duckdb/common/serializer/serialized_table_filters.hpp"
 #include "duckdb/common/multi_file/multi_file_options.hpp"
 #include "duckdb/common/multi_file/multi_file_reader.hpp"
 #include "duckdb/common/multi_file/multi_file_data.hpp"
@@ -249,6 +250,9 @@ ColumnDefinition ColumnDefinition::Deserialize(Deserializer &deserializer) {
 	deserializer.ReadProperty<duckdb::CompressionType>(104, "compression_type", result.compression_type);
 	deserializer.ReadPropertyWithExplicitDefault<Value>(105, "comment", result.comment, Value());
 	deserializer.ReadPropertyWithExplicitDefault<InsertionOrderPreservingMap<string>>(106, "tags", result.tags, InsertionOrderPreservingMap<string>());
+	if (result.Generated() && !result.HasGeneratedExpression()) {
+		throw SerializationException("Failed to deserialize: generated column has no expression");
+	}
 	return result;
 }
 
@@ -329,6 +333,18 @@ void CommonTableExpressionMap::Serialize(Serializer &serializer) const {
 CommonTableExpressionMap CommonTableExpressionMap::Deserialize(Deserializer &deserializer) {
 	CommonTableExpressionMap result;
 	deserializer.ReadPropertyWithDefault<InsertionOrderPreservingMap<unique_ptr<CommonTableExpressionInfo>, Identifier, identifier_map_t<idx_t>>>(100, "map", result.map);
+	return result;
+}
+
+void ComparisonExpressionTail::Serialize(Serializer &serializer) const {
+	serializer.WriteProperty<ExpressionType>(100, "comparison_type", comparison_type);
+	serializer.WritePropertyWithDefault<unique_ptr<ParsedExpression>>(101, "expression", expression);
+}
+
+ComparisonExpressionTail ComparisonExpressionTail::Deserialize(Deserializer &deserializer) {
+	ComparisonExpressionTail result;
+	deserializer.ReadProperty<ExpressionType>(100, "comparison_type", result.comparison_type);
+	deserializer.ReadPropertyWithDefault<unique_ptr<ParsedExpression>>(101, "expression", result.expression);
 	return result;
 }
 
@@ -431,6 +447,48 @@ Literal Literal::Deserialize(Deserializer &deserializer) {
 	Literal result;
 	deserializer.ReadProperty<LiteralKind>(100, "kind", result.kind);
 	deserializer.ReadPropertyWithDefault<string>(101, "text", result.text);
+	result.Verify();
+	deserializer.CheckAllowed(result.kind);
+	return result;
+}
+
+void MatchRecognizeConfig::Serialize(Serializer &serializer) const {
+	serializer.WritePropertyWithDefault<vector<unique_ptr<ParsedExpression>>>(100, "partition_expressions", partition_expressions);
+	serializer.WritePropertyWithDefault<vector<OrderByNode>>(101, "order_by_expressions", order_by_expressions);
+	serializer.WritePropertyWithDefault<vector<unique_ptr<ParsedExpression>>>(102, "measures_expression_list", measures_expression_list);
+	serializer.WritePropertyWithDefault<vector<unique_ptr<ParsedExpression>>>(103, "defines_expression_list", defines_expression_list);
+	serializer.WriteProperty<MatchRecognizeRows>(104, "rows_per_match", rows_per_match);
+	serializer.WriteProperty<MatchRecognizeAfterMatch>(105, "after_match", after_match);
+	serializer.WritePropertyWithDefault<string>(106, "after_match_variable", after_match_variable);
+	serializer.WritePropertyWithDefault<unique_ptr<ParsedExpression>>(107, "pattern", pattern);
+	serializer.WritePropertyWithDefault<vector<MatchRecognizeSubset>>(108, "subsets", subsets);
+	serializer.WritePropertyWithDefault<bool>(109, "define_auto", define_auto);
+}
+
+unique_ptr<MatchRecognizeConfig> MatchRecognizeConfig::Deserialize(Deserializer &deserializer) {
+	auto result = duckdb::unique_ptr<MatchRecognizeConfig>(new MatchRecognizeConfig());
+	deserializer.ReadPropertyWithDefault<vector<unique_ptr<ParsedExpression>>>(100, "partition_expressions", result->partition_expressions);
+	deserializer.ReadPropertyWithDefault<vector<OrderByNode>>(101, "order_by_expressions", result->order_by_expressions);
+	deserializer.ReadPropertyWithDefault<vector<unique_ptr<ParsedExpression>>>(102, "measures_expression_list", result->measures_expression_list);
+	deserializer.ReadPropertyWithDefault<vector<unique_ptr<ParsedExpression>>>(103, "defines_expression_list", result->defines_expression_list);
+	deserializer.ReadProperty<MatchRecognizeRows>(104, "rows_per_match", result->rows_per_match);
+	deserializer.ReadProperty<MatchRecognizeAfterMatch>(105, "after_match", result->after_match);
+	deserializer.ReadPropertyWithDefault<string>(106, "after_match_variable", result->after_match_variable);
+	deserializer.ReadPropertyWithDefault<unique_ptr<ParsedExpression>>(107, "pattern", result->pattern);
+	deserializer.ReadPropertyWithDefault<vector<MatchRecognizeSubset>>(108, "subsets", result->subsets);
+	deserializer.ReadPropertyWithDefault<bool>(109, "define_auto", result->define_auto);
+	return result;
+}
+
+void MatchRecognizeSubset::Serialize(Serializer &serializer) const {
+	serializer.WritePropertyWithDefault<string>(100, "name", name);
+	serializer.WritePropertyWithDefault<vector<string>>(101, "members", members);
+}
+
+MatchRecognizeSubset MatchRecognizeSubset::Deserialize(Deserializer &deserializer) {
+	MatchRecognizeSubset result;
+	deserializer.ReadPropertyWithDefault<string>(100, "name", result.name);
+	deserializer.ReadPropertyWithDefault<vector<string>>(101, "members", result.members);
 	return result;
 }
 
@@ -466,6 +524,7 @@ void MultiFileOptions::Serialize(Serializer &serializer) const {
 	serializer.WritePropertyWithDefault<vector<MultiFileColumnDefinition>>(110, "schema", schema);
 	serializer.WritePropertyWithDefault<bool>(111, "file_row_number", file_row_number);
 	serializer.WriteProperty<Value>(112, "column_statistics", column_statistics);
+	serializer.WritePropertyWithDefault<vector<MultiFileColumnDefinition>>(113, "bound_schema", bound_schema);
 }
 
 MultiFileOptions MultiFileOptions::Deserialize(Deserializer &deserializer) {
@@ -483,6 +542,7 @@ MultiFileOptions MultiFileOptions::Deserialize(Deserializer &deserializer) {
 	deserializer.ReadPropertyWithDefault<vector<MultiFileColumnDefinition>>(110, "schema", result.schema);
 	deserializer.ReadPropertyWithDefault<bool>(111, "file_row_number", result.file_row_number);
 	deserializer.ReadProperty<Value>(112, "column_statistics", result.column_statistics);
+	deserializer.ReadPropertyWithDefault<vector<MultiFileColumnDefinition>>(113, "bound_schema", result.bound_schema);
 	return result;
 }
 
@@ -615,7 +675,9 @@ void SampleOptions::Serialize(Serializer &serializer) const {
 	serializer.WritePropertyWithDefault<bool>(101, "is_percentage", is_percentage);
 	serializer.WriteProperty<SampleMethod>(102, "method", method);
 	serializer.WritePropertyWithDefault<int64_t>(103, "seed", GetSeed());
-	serializer.WritePropertyWithDefault<bool>(104, "repeatable", repeatable);
+	if (serializer.ShouldSerialize(StorageVersion::V2_0_0)) {
+		serializer.WriteProperty<bool>(104, "repeatable", repeatable);
+	}
 	serializer.WritePropertyWithDefault<double>(105, "sample_rate", sample_rate, -1.0);
 }
 
@@ -628,8 +690,9 @@ unique_ptr<SampleOptions> SampleOptions::Deserialize(Deserializer &deserializer)
 	result->sample_size = sample_size;
 	result->is_percentage = is_percentage;
 	result->method = method;
-	deserializer.ReadPropertyWithDefault<bool>(104, "repeatable", result->repeatable);
+	deserializer.ReadPropertyWithExplicitDefault<bool>(104, "repeatable", result->repeatable, result->seed.IsValid());
 	deserializer.ReadPropertyWithExplicitDefault<double>(105, "sample_rate", result->sample_rate, -1.0);
+	result->Verify();
 	return result;
 }
 
@@ -794,6 +857,38 @@ SerializedReadCSVData SerializedReadCSVData::Deserialize(Deserializer &deseriali
 	return result;
 }
 
+void SerializedTableFilters::Serialize(Serializer &serializer) const {
+	if (!serializer.ShouldSerialize(StorageVersion::V2_1_0)) {
+		serializer.WritePropertyWithDefault<map<column_t, unique_ptr<TableFilter>>>(100, "filters", legacy_column_filters);
+	}
+	if (!serializer.ShouldSerialize(StorageVersion::V2_1_0)) {
+		serializer.WritePropertyWithDefault<vector<unique_ptr<TableFilter>>>(101, "multi_column_filters", legacy_mapped_filters);
+	}
+	if (serializer.ShouldSerialize(StorageVersion::V2_1_0)) {
+		serializer.WritePropertyWithDefault<vector<unique_ptr<TableFilter>>>(102, "all_filters", filters);
+	}
+}
+
+SerializedTableFilters SerializedTableFilters::Deserialize(Deserializer &deserializer) {
+	SerializedTableFilters result;
+	deserializer.ReadPropertyWithDefault<map<column_t, unique_ptr<TableFilter>>>(100, "filters", result.legacy_column_filters);
+	deserializer.ReadPropertyWithDefault<vector<unique_ptr<TableFilter>>>(101, "multi_column_filters", result.legacy_mapped_filters);
+	deserializer.ReadPropertyWithDefault<vector<unique_ptr<TableFilter>>>(102, "all_filters", result.filters);
+	return result;
+}
+
+void SimpleCaseCheck::Serialize(Serializer &serializer) const {
+	serializer.WritePropertyWithDefault<vector<ComparisonExpressionTail>>(100, "when", when);
+	serializer.WritePropertyWithDefault<unique_ptr<ParsedExpression>>(101, "then_expr", then_expr);
+}
+
+SimpleCaseCheck SimpleCaseCheck::Deserialize(Deserializer &deserializer) {
+	SimpleCaseCheck result;
+	deserializer.ReadPropertyWithDefault<vector<ComparisonExpressionTail>>(100, "when", result.when);
+	deserializer.ReadPropertyWithDefault<unique_ptr<ParsedExpression>>(101, "then_expr", result.then_expr);
+	return result;
+}
+
 void StorageIndex::Serialize(Serializer &serializer) const {
 	serializer.WritePropertyWithDefault<bool>(100, "has_index", has_index);
 	serializer.WritePropertyWithDefault<idx_t>(101, "index", index);
@@ -837,14 +932,23 @@ TableColumn TableColumn::Deserialize(Deserializer &deserializer) {
 }
 
 void TableFilterSet::Serialize(Serializer &serializer) const {
-	serializer.WritePropertyWithDefault<map<ProjectionIndex, unique_ptr<TableFilter>>>(100, "filters", GetTableFiltersForSerialization(serializer));
-	serializer.WritePropertyWithDefault<vector<unique_ptr<TableFilter>>>(101, "multi_column_filters", multi_column_filters, vector<unique_ptr<TableFilter>>());
+	if (!serializer.ShouldSerialize(StorageVersion::V2_1_0)) {
+		serializer.WritePropertyWithDefault<map<ProjectionIndex, unique_ptr<TableFilter>>>(100, "filters", GetLegacyColumnFiltersForSerialization());
+	}
+	if (!serializer.ShouldSerialize(StorageVersion::V2_1_0)) {
+		serializer.WritePropertyWithDefault<vector<optional_ptr<const TableFilter>>>(101, "multi_column_filters", GetLegacyMappedFiltersForSerialization());
+	}
+	if (serializer.ShouldSerialize(StorageVersion::V2_1_0)) {
+		serializer.WritePropertyWithDefault<vector<unique_ptr<TableFilter>>>(102, "all_filters", filters);
+	}
 }
 
 TableFilterSet TableFilterSet::Deserialize(Deserializer &deserializer) {
 	TableFilterSet result;
-	deserializer.ReadPropertyWithDefault<map<ProjectionIndex, unique_ptr<TableFilter>>>(100, "filters", result.GetTableFiltersForDeserialization(deserializer));
-	deserializer.ReadPropertyWithExplicitDefault<vector<unique_ptr<TableFilter>>>(101, "multi_column_filters", result.multi_column_filters, vector<unique_ptr<TableFilter>>());
+	auto filters = deserializer.ReadPropertyWithDefault<map<column_t, unique_ptr<TableFilter>>>(100, "filters");
+	auto multi_column_filters = deserializer.ReadPropertyWithDefault<vector<unique_ptr<TableFilter>>>(101, "multi_column_filters");
+	auto all_filters = deserializer.ReadPropertyWithDefault<vector<unique_ptr<TableFilter>>>(102, "all_filters");
+	result = SerializedTableFilters {std::move(filters), std::move(multi_column_filters), std::move(all_filters)}.TakeFilters();
 	return result;
 }
 

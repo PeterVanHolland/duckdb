@@ -391,7 +391,11 @@ protected:
 	virtual void WriteDataPtr(const_data_ptr_t ptr, idx_t count) = 0;
 	//! Identifiers are serialized identically to a plain string (preserving the original casing)
 	void WriteValue(const Identifier &value) {
-		WriteValue(value.GetIdentifierName());
+		WriteIdentifier(value);
+	}
+	//! An unset identifier is written as the empty string
+	virtual void WriteIdentifier(const Identifier &value) {
+		WriteValue(value.IsSet() ? value.GetIdentifierName() : string());
 	}
 	void WriteValue(LogicalIndex value) {
 		WriteValue(value.index);
@@ -406,7 +410,15 @@ protected:
 		WriteValue(value.GetIndexUnsafe());
 	}
 	void WriteValue(optional_idx value) {
-		WriteValue(value.IsValid() ? value.GetIndex() : DConstants::INVALID_INDEX);
+		if (!value.IsValid()) {
+			WriteValue(DConstants::INVALID_INDEX);
+			return;
+		}
+		// INVALID_INDEX marks an unset optional_idx in the serialized format
+		if (value.GetIndex() == DConstants::INVALID_INDEX) {
+			throw InternalException("Cannot serialize an optional_idx that is set to INVALID_INDEX");
+		}
+		WriteValue(value.GetIndex());
 	}
 	void WriteValue(PerColumnMetadataBlock value) {
 		WriteValue(value.GetPacked());

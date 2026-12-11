@@ -36,11 +36,17 @@ enum class ARTConflictType : uint8_t;
 
 enum class ARTScanNodeResult : uint8_t;
 
-enum class ARTScanResult : uint8_t;
+enum class ARTScanProgress : uint8_t;
+
+enum class ARTSearchResult : uint8_t;
+
+enum class ARTSerializationFormat : uint8_t;
 
 enum class AccessMode : uint8_t;
 
 enum class AdaptiveFilterSource : uint8_t;
+
+enum class AggregateCombineSourceRetention : uint8_t;
 
 enum class AggregateCombineType : uint8_t;
 
@@ -63,6 +69,8 @@ enum class AllowParserOverride : uint8_t;
 enum class AlterDatabaseType : uint8_t;
 
 enum class AlterForeignKeyType : uint8_t;
+
+enum class AlterMacroType : uint8_t;
 
 enum class AlterScalarFunctionType : uint8_t;
 
@@ -93,6 +101,8 @@ enum class ArrowVariableSizeType : uint8_t;
 enum class AsyncResultType : uint8_t;
 
 enum class AsyncResultsExecutionMode : uint8_t;
+
+enum class AuxiliaryDataType : uint8_t;
 
 enum class BaseColumnPrunerMode : uint8_t;
 
@@ -138,6 +148,8 @@ enum class ClientInterruptState : uint8_t;
 
 enum class ColumnDataAllocatorType : uint8_t;
 
+enum class ColumnDataRepresentation : uint8_t;
+
 enum class ColumnDataScanProperties : uint8_t;
 
 enum class ColumnIndexType : uint8_t;
@@ -155,6 +167,8 @@ enum class CompressionValidity : uint8_t;
 enum class ConflictManagerMode : uint8_t;
 
 enum class ConnectionType : uint8_t;
+
+enum class ConstraintCheckMode : uint8_t;
 
 enum class ConstraintType : uint8_t;
 
@@ -190,6 +204,8 @@ enum class DebugVerificationMode : uint8_t;
 
 enum class DecimalBitWidth : uint8_t;
 
+enum class DecimalRounding : uint8_t;
+
 enum class DefaultOrderByNullType : uint8_t;
 
 enum class DeferredRuntimeFilterType : uint8_t;
@@ -207,6 +223,8 @@ enum class DialectCompatibilityMode : uint8_t;
 enum class DistinctCountSource : uint8_t;
 
 enum class DistinctType : uint8_t;
+
+enum class DistinctnessPropagation : uint8_t;
 
 enum class ErrorType : uint16_t;
 
@@ -235,6 +253,8 @@ enum class ExtensionInstallMode : uint8_t;
 enum class ExtensionLoadResult : uint8_t;
 
 enum class ExtensionRepositoryAccess : uint8_t;
+
+enum class ExtensionRepositoryHostCaller : uint8_t;
 
 enum class ExtensionRepositoryType : uint8_t;
 
@@ -272,6 +292,8 @@ enum class FunctionCollationHandling : uint8_t;
 
 enum class FunctionErrors : uint8_t;
 
+enum class FunctionKind : uint8_t;
+
 enum class FunctionNullHandling : uint8_t;
 
 enum class FunctionParameterKind : uint8_t;
@@ -279,6 +301,8 @@ enum class FunctionParameterKind : uint8_t;
 enum class FunctionStability : uint8_t;
 
 enum class GateStatus : uint8_t;
+
+enum class GeometryModel : uint8_t;
 
 enum class GeometryStorageType : uint8_t;
 
@@ -292,21 +316,33 @@ enum class HLLStorageType : uint8_t;
 
 enum class HTTPClientCachePolicy : uint8_t;
 
+enum class HTTPRequestErrorType : uint8_t;
+
+enum class HTTPRetryOutcomeOwner : uint8_t;
+
 enum class HTTPStatusCode : uint16_t;
 
 enum class HTTPTransportReusePolicy : uint8_t;
 
 enum class IdentifierCaseMode : uint8_t;
 
+enum class ImplicitLateralSubqueries : uint8_t;
+
 enum class IndexAppendMode : uint8_t;
 
 enum class IndexBindState : uint8_t;
+
+enum class IndexCheckpointMode : uint8_t;
 
 enum class IndexConstraintType : uint8_t;
 
 enum class IndexDeltaType : uint8_t;
 
+enum class InflateStatus : uint8_t;
+
 enum class InsertColumnOrder : uint8_t;
+
+enum class IntegerRounding : uint8_t;
 
 enum class InterruptMode : uint8_t;
 
@@ -315,6 +351,8 @@ enum class JoinFilterPushdownMode : uint8_t;
 enum class JoinOrderOperatorType : uint8_t;
 
 enum class JoinRefType : uint8_t;
+
+enum class JoinSimplificationPhase : uint8_t;
 
 enum class JoinType : uint8_t;
 
@@ -363,6 +401,14 @@ enum class MacroType : uint8_t;
 enum class MapInvalidReason : uint8_t;
 
 enum class MatchMode : uint8_t;
+
+enum class MatchRecognizeAfterMatch : uint8_t;
+
+enum class MatchRecognizeClauseKind : uint8_t;
+
+enum class MatchRecognizePatternType : uint8_t;
+
+enum class MatchRecognizeRows : uint8_t;
 
 enum class MemoryTag : uint8_t;
 
@@ -432,6 +478,10 @@ enum class PartitionedTupleDataType : uint8_t;
 
 enum class PatternMatchType : uint8_t;
 
+enum class PatternMemo : uint8_t;
+
+enum class PatternOp : uint8_t;
+
 enum class PhysicalOperatorType : uint8_t;
 
 enum class PhysicalTableScanExecutionStrategy : uint8_t;
@@ -444,11 +494,17 @@ enum class PipelineBroadcastExchangeOrderMode : uint8_t;
 
 enum class PipelineBroadcastExchangeScanMode : uint8_t;
 
+enum class PipelineExecutionOrder : uint8_t;
+
 enum class PipelineInputMode : uint8_t;
+
+enum class PipelineScheduleGraph : uint8_t;
 
 enum class PipelineScheduleMode : uint8_t;
 
 enum class PipelineScheduleStageType : uint8_t;
+
+enum class PlanningMode : uint8_t;
 
 enum class PragmaType : uint8_t;
 
@@ -478,15 +534,19 @@ enum class QueryResultState : uint8_t;
 
 enum class RecoveryMode : uint8_t;
 
+enum class RecursiveCTEMode : uint8_t;
+
 enum class RecursiveCTEPipelineMetricType : uint8_t;
 
 enum class RecursiveCTESourcePhase : uint8_t;
 
+enum class RecursiveCTEStageStep : uint8_t;
+
+enum class RecursiveEpochResult : uint8_t;
+
 enum class RecursiveProbeSidePreference : uint8_t;
 
 enum class RegexMatchOperatorSemantics : uint8_t;
-
-enum class RelationType : uint8_t;
 
 enum class RemoteCapability : uint8_t;
 
@@ -498,8 +558,6 @@ enum class RequestSizing : uint8_t;
 
 enum class RequestType : uint8_t;
 
-enum class ResultEagerness : uint8_t;
-
 enum class ResultLifetime : uint8_t;
 
 enum class ResultModifierType : uint8_t;
@@ -508,8 +566,6 @@ enum class ResultOrdering : uint8_t;
 
 enum class RowGroupAppendMode : uint8_t;
 
-enum class RowIdHandling : uint8_t;
-
 enum class SampleMethod : uint8_t;
 
 enum class SampleType : uint8_t;
@@ -517,6 +573,8 @@ enum class SampleType : uint8_t;
 enum class SamplingState : uint8_t;
 
 enum class ScanReadAheadAcquire : uint8_t;
+
+enum class ScanReadAheadPolicy : uint8_t;
 
 enum class ScanType : uint8_t;
 
@@ -562,6 +620,8 @@ enum class SourceBatchIndexState : uint8_t;
 
 enum class SourceResultType : uint8_t;
 
+enum class StandardByteClass : uint8_t;
+
 enum class StarExpressionType : uint8_t;
 
 enum class StateMemoryOwnership : uint8_t;
@@ -584,9 +644,13 @@ enum class StorageVersion : uint64_t;
 
 enum class StrTimeSpecifier : uint8_t;
 
+enum class SubqueryLateralType : uint8_t;
+
 enum class SubqueryType : uint8_t;
 
 enum class SuggestionState : uint8_t;
+
+enum class SystemFile : uint8_t;
 
 enum class TableColumnType : uint8_t;
 
@@ -614,11 +678,17 @@ enum class ThreadPinMode : uint8_t;
 
 enum class TimestampCastResult : uint8_t;
 
+enum class TopNBoundaryRowOrder : uint8_t;
+
+enum class TopNBoundaryTies : uint8_t;
+
 enum class TransactionInvalidationPolicy : uint8_t;
 
 enum class TransactionModifierType : uint8_t;
 
 enum class TransactionType : uint8_t;
+
+enum class TransformChildKind : uint8_t;
 
 enum class TriggerEventType : uint8_t;
 
@@ -678,13 +748,22 @@ template<>
 const char* EnumUtil::ToChars<ARTScanNodeResult>(ARTScanNodeResult value);
 
 template<>
-const char* EnumUtil::ToChars<ARTScanResult>(ARTScanResult value);
+const char* EnumUtil::ToChars<ARTScanProgress>(ARTScanProgress value);
+
+template<>
+const char* EnumUtil::ToChars<ARTSearchResult>(ARTSearchResult value);
+
+template<>
+const char* EnumUtil::ToChars<ARTSerializationFormat>(ARTSerializationFormat value);
 
 template<>
 const char* EnumUtil::ToChars<AccessMode>(AccessMode value);
 
 template<>
 const char* EnumUtil::ToChars<AdaptiveFilterSource>(AdaptiveFilterSource value);
+
+template<>
+const char* EnumUtil::ToChars<AggregateCombineSourceRetention>(AggregateCombineSourceRetention value);
 
 template<>
 const char* EnumUtil::ToChars<AggregateCombineType>(AggregateCombineType value);
@@ -718,6 +797,9 @@ const char* EnumUtil::ToChars<AlterDatabaseType>(AlterDatabaseType value);
 
 template<>
 const char* EnumUtil::ToChars<AlterForeignKeyType>(AlterForeignKeyType value);
+
+template<>
+const char* EnumUtil::ToChars<AlterMacroType>(AlterMacroType value);
 
 template<>
 const char* EnumUtil::ToChars<AlterScalarFunctionType>(AlterScalarFunctionType value);
@@ -763,6 +845,9 @@ const char* EnumUtil::ToChars<AsyncResultType>(AsyncResultType value);
 
 template<>
 const char* EnumUtil::ToChars<AsyncResultsExecutionMode>(AsyncResultsExecutionMode value);
+
+template<>
+const char* EnumUtil::ToChars<AuxiliaryDataType>(AuxiliaryDataType value);
 
 template<>
 const char* EnumUtil::ToChars<BaseColumnPrunerMode>(BaseColumnPrunerMode value);
@@ -831,6 +916,9 @@ template<>
 const char* EnumUtil::ToChars<ColumnDataAllocatorType>(ColumnDataAllocatorType value);
 
 template<>
+const char* EnumUtil::ToChars<ColumnDataRepresentation>(ColumnDataRepresentation value);
+
+template<>
 const char* EnumUtil::ToChars<ColumnDataScanProperties>(ColumnDataScanProperties value);
 
 template<>
@@ -856,6 +944,9 @@ const char* EnumUtil::ToChars<ConflictManagerMode>(ConflictManagerMode value);
 
 template<>
 const char* EnumUtil::ToChars<ConnectionType>(ConnectionType value);
+
+template<>
+const char* EnumUtil::ToChars<ConstraintCheckMode>(ConstraintCheckMode value);
 
 template<>
 const char* EnumUtil::ToChars<ConstraintType>(ConstraintType value);
@@ -909,6 +1000,9 @@ template<>
 const char* EnumUtil::ToChars<DecimalBitWidth>(DecimalBitWidth value);
 
 template<>
+const char* EnumUtil::ToChars<DecimalRounding>(DecimalRounding value);
+
+template<>
 const char* EnumUtil::ToChars<DefaultOrderByNullType>(DefaultOrderByNullType value);
 
 template<>
@@ -934,6 +1028,9 @@ const char* EnumUtil::ToChars<DistinctCountSource>(DistinctCountSource value);
 
 template<>
 const char* EnumUtil::ToChars<DistinctType>(DistinctType value);
+
+template<>
+const char* EnumUtil::ToChars<DistinctnessPropagation>(DistinctnessPropagation value);
 
 template<>
 const char* EnumUtil::ToChars<ErrorType>(ErrorType value);
@@ -976,6 +1073,9 @@ const char* EnumUtil::ToChars<ExtensionLoadResult>(ExtensionLoadResult value);
 
 template<>
 const char* EnumUtil::ToChars<ExtensionRepositoryAccess>(ExtensionRepositoryAccess value);
+
+template<>
+const char* EnumUtil::ToChars<ExtensionRepositoryHostCaller>(ExtensionRepositoryHostCaller value);
 
 template<>
 const char* EnumUtil::ToChars<ExtensionRepositoryType>(ExtensionRepositoryType value);
@@ -1032,6 +1132,9 @@ template<>
 const char* EnumUtil::ToChars<FunctionErrors>(FunctionErrors value);
 
 template<>
+const char* EnumUtil::ToChars<FunctionKind>(FunctionKind value);
+
+template<>
 const char* EnumUtil::ToChars<FunctionNullHandling>(FunctionNullHandling value);
 
 template<>
@@ -1042,6 +1145,9 @@ const char* EnumUtil::ToChars<FunctionStability>(FunctionStability value);
 
 template<>
 const char* EnumUtil::ToChars<GateStatus>(GateStatus value);
+
+template<>
+const char* EnumUtil::ToChars<GeometryModel>(GeometryModel value);
 
 template<>
 const char* EnumUtil::ToChars<GeometryStorageType>(GeometryStorageType value);
@@ -1062,6 +1168,12 @@ template<>
 const char* EnumUtil::ToChars<HTTPClientCachePolicy>(HTTPClientCachePolicy value);
 
 template<>
+const char* EnumUtil::ToChars<HTTPRequestErrorType>(HTTPRequestErrorType value);
+
+template<>
+const char* EnumUtil::ToChars<HTTPRetryOutcomeOwner>(HTTPRetryOutcomeOwner value);
+
+template<>
 const char* EnumUtil::ToChars<HTTPStatusCode>(HTTPStatusCode value);
 
 template<>
@@ -1071,10 +1183,16 @@ template<>
 const char* EnumUtil::ToChars<IdentifierCaseMode>(IdentifierCaseMode value);
 
 template<>
+const char* EnumUtil::ToChars<ImplicitLateralSubqueries>(ImplicitLateralSubqueries value);
+
+template<>
 const char* EnumUtil::ToChars<IndexAppendMode>(IndexAppendMode value);
 
 template<>
 const char* EnumUtil::ToChars<IndexBindState>(IndexBindState value);
+
+template<>
+const char* EnumUtil::ToChars<IndexCheckpointMode>(IndexCheckpointMode value);
 
 template<>
 const char* EnumUtil::ToChars<IndexConstraintType>(IndexConstraintType value);
@@ -1083,7 +1201,13 @@ template<>
 const char* EnumUtil::ToChars<IndexDeltaType>(IndexDeltaType value);
 
 template<>
+const char* EnumUtil::ToChars<InflateStatus>(InflateStatus value);
+
+template<>
 const char* EnumUtil::ToChars<InsertColumnOrder>(InsertColumnOrder value);
+
+template<>
+const char* EnumUtil::ToChars<IntegerRounding>(IntegerRounding value);
 
 template<>
 const char* EnumUtil::ToChars<InterruptMode>(InterruptMode value);
@@ -1096,6 +1220,9 @@ const char* EnumUtil::ToChars<JoinOrderOperatorType>(JoinOrderOperatorType value
 
 template<>
 const char* EnumUtil::ToChars<JoinRefType>(JoinRefType value);
+
+template<>
+const char* EnumUtil::ToChars<JoinSimplificationPhase>(JoinSimplificationPhase value);
 
 template<>
 const char* EnumUtil::ToChars<JoinType>(JoinType value);
@@ -1168,6 +1295,18 @@ const char* EnumUtil::ToChars<MapInvalidReason>(MapInvalidReason value);
 
 template<>
 const char* EnumUtil::ToChars<MatchMode>(MatchMode value);
+
+template<>
+const char* EnumUtil::ToChars<MatchRecognizeAfterMatch>(MatchRecognizeAfterMatch value);
+
+template<>
+const char* EnumUtil::ToChars<MatchRecognizeClauseKind>(MatchRecognizeClauseKind value);
+
+template<>
+const char* EnumUtil::ToChars<MatchRecognizePatternType>(MatchRecognizePatternType value);
+
+template<>
+const char* EnumUtil::ToChars<MatchRecognizeRows>(MatchRecognizeRows value);
 
 template<>
 const char* EnumUtil::ToChars<MemoryTag>(MemoryTag value);
@@ -1272,6 +1411,12 @@ template<>
 const char* EnumUtil::ToChars<PatternMatchType>(PatternMatchType value);
 
 template<>
+const char* EnumUtil::ToChars<PatternMemo>(PatternMemo value);
+
+template<>
+const char* EnumUtil::ToChars<PatternOp>(PatternOp value);
+
+template<>
 const char* EnumUtil::ToChars<PhysicalOperatorType>(PhysicalOperatorType value);
 
 template<>
@@ -1290,13 +1435,22 @@ template<>
 const char* EnumUtil::ToChars<PipelineBroadcastExchangeScanMode>(PipelineBroadcastExchangeScanMode value);
 
 template<>
+const char* EnumUtil::ToChars<PipelineExecutionOrder>(PipelineExecutionOrder value);
+
+template<>
 const char* EnumUtil::ToChars<PipelineInputMode>(PipelineInputMode value);
+
+template<>
+const char* EnumUtil::ToChars<PipelineScheduleGraph>(PipelineScheduleGraph value);
 
 template<>
 const char* EnumUtil::ToChars<PipelineScheduleMode>(PipelineScheduleMode value);
 
 template<>
 const char* EnumUtil::ToChars<PipelineScheduleStageType>(PipelineScheduleStageType value);
+
+template<>
+const char* EnumUtil::ToChars<PlanningMode>(PlanningMode value);
 
 template<>
 const char* EnumUtil::ToChars<PragmaType>(PragmaType value);
@@ -1341,19 +1495,25 @@ template<>
 const char* EnumUtil::ToChars<RecoveryMode>(RecoveryMode value);
 
 template<>
+const char* EnumUtil::ToChars<RecursiveCTEMode>(RecursiveCTEMode value);
+
+template<>
 const char* EnumUtil::ToChars<RecursiveCTEPipelineMetricType>(RecursiveCTEPipelineMetricType value);
 
 template<>
 const char* EnumUtil::ToChars<RecursiveCTESourcePhase>(RecursiveCTESourcePhase value);
 
 template<>
+const char* EnumUtil::ToChars<RecursiveCTEStageStep>(RecursiveCTEStageStep value);
+
+template<>
+const char* EnumUtil::ToChars<RecursiveEpochResult>(RecursiveEpochResult value);
+
+template<>
 const char* EnumUtil::ToChars<RecursiveProbeSidePreference>(RecursiveProbeSidePreference value);
 
 template<>
 const char* EnumUtil::ToChars<RegexMatchOperatorSemantics>(RegexMatchOperatorSemantics value);
-
-template<>
-const char* EnumUtil::ToChars<RelationType>(RelationType value);
 
 template<>
 const char* EnumUtil::ToChars<RemoteCapability>(RemoteCapability value);
@@ -1371,9 +1531,6 @@ template<>
 const char* EnumUtil::ToChars<RequestType>(RequestType value);
 
 template<>
-const char* EnumUtil::ToChars<ResultEagerness>(ResultEagerness value);
-
-template<>
 const char* EnumUtil::ToChars<ResultLifetime>(ResultLifetime value);
 
 template<>
@@ -1386,9 +1543,6 @@ template<>
 const char* EnumUtil::ToChars<RowGroupAppendMode>(RowGroupAppendMode value);
 
 template<>
-const char* EnumUtil::ToChars<RowIdHandling>(RowIdHandling value);
-
-template<>
 const char* EnumUtil::ToChars<SampleMethod>(SampleMethod value);
 
 template<>
@@ -1399,6 +1553,9 @@ const char* EnumUtil::ToChars<SamplingState>(SamplingState value);
 
 template<>
 const char* EnumUtil::ToChars<ScanReadAheadAcquire>(ScanReadAheadAcquire value);
+
+template<>
+const char* EnumUtil::ToChars<ScanReadAheadPolicy>(ScanReadAheadPolicy value);
 
 template<>
 const char* EnumUtil::ToChars<ScanType>(ScanType value);
@@ -1467,6 +1624,9 @@ template<>
 const char* EnumUtil::ToChars<SourceResultType>(SourceResultType value);
 
 template<>
+const char* EnumUtil::ToChars<StandardByteClass>(StandardByteClass value);
+
+template<>
 const char* EnumUtil::ToChars<StarExpressionType>(StarExpressionType value);
 
 template<>
@@ -1500,10 +1660,16 @@ template<>
 const char* EnumUtil::ToChars<StrTimeSpecifier>(StrTimeSpecifier value);
 
 template<>
+const char* EnumUtil::ToChars<SubqueryLateralType>(SubqueryLateralType value);
+
+template<>
 const char* EnumUtil::ToChars<SubqueryType>(SubqueryType value);
 
 template<>
 const char* EnumUtil::ToChars<SuggestionState>(SuggestionState value);
+
+template<>
+const char* EnumUtil::ToChars<SystemFile>(SystemFile value);
 
 template<>
 const char* EnumUtil::ToChars<TableColumnType>(TableColumnType value);
@@ -1545,6 +1711,12 @@ template<>
 const char* EnumUtil::ToChars<TimestampCastResult>(TimestampCastResult value);
 
 template<>
+const char* EnumUtil::ToChars<TopNBoundaryRowOrder>(TopNBoundaryRowOrder value);
+
+template<>
+const char* EnumUtil::ToChars<TopNBoundaryTies>(TopNBoundaryTies value);
+
+template<>
 const char* EnumUtil::ToChars<TransactionInvalidationPolicy>(TransactionInvalidationPolicy value);
 
 template<>
@@ -1552,6 +1724,9 @@ const char* EnumUtil::ToChars<TransactionModifierType>(TransactionModifierType v
 
 template<>
 const char* EnumUtil::ToChars<TransactionType>(TransactionType value);
+
+template<>
+const char* EnumUtil::ToChars<TransformChildKind>(TransformChildKind value);
 
 template<>
 const char* EnumUtil::ToChars<TriggerEventType>(TriggerEventType value);
@@ -1636,13 +1811,22 @@ template<>
 ARTScanNodeResult EnumUtil::FromString<ARTScanNodeResult>(const char *value);
 
 template<>
-ARTScanResult EnumUtil::FromString<ARTScanResult>(const char *value);
+ARTScanProgress EnumUtil::FromString<ARTScanProgress>(const char *value);
+
+template<>
+ARTSearchResult EnumUtil::FromString<ARTSearchResult>(const char *value);
+
+template<>
+ARTSerializationFormat EnumUtil::FromString<ARTSerializationFormat>(const char *value);
 
 template<>
 AccessMode EnumUtil::FromString<AccessMode>(const char *value);
 
 template<>
 AdaptiveFilterSource EnumUtil::FromString<AdaptiveFilterSource>(const char *value);
+
+template<>
+AggregateCombineSourceRetention EnumUtil::FromString<AggregateCombineSourceRetention>(const char *value);
 
 template<>
 AggregateCombineType EnumUtil::FromString<AggregateCombineType>(const char *value);
@@ -1676,6 +1860,9 @@ AlterDatabaseType EnumUtil::FromString<AlterDatabaseType>(const char *value);
 
 template<>
 AlterForeignKeyType EnumUtil::FromString<AlterForeignKeyType>(const char *value);
+
+template<>
+AlterMacroType EnumUtil::FromString<AlterMacroType>(const char *value);
 
 template<>
 AlterScalarFunctionType EnumUtil::FromString<AlterScalarFunctionType>(const char *value);
@@ -1721,6 +1908,9 @@ AsyncResultType EnumUtil::FromString<AsyncResultType>(const char *value);
 
 template<>
 AsyncResultsExecutionMode EnumUtil::FromString<AsyncResultsExecutionMode>(const char *value);
+
+template<>
+AuxiliaryDataType EnumUtil::FromString<AuxiliaryDataType>(const char *value);
 
 template<>
 BaseColumnPrunerMode EnumUtil::FromString<BaseColumnPrunerMode>(const char *value);
@@ -1789,6 +1979,9 @@ template<>
 ColumnDataAllocatorType EnumUtil::FromString<ColumnDataAllocatorType>(const char *value);
 
 template<>
+ColumnDataRepresentation EnumUtil::FromString<ColumnDataRepresentation>(const char *value);
+
+template<>
 ColumnDataScanProperties EnumUtil::FromString<ColumnDataScanProperties>(const char *value);
 
 template<>
@@ -1814,6 +2007,9 @@ ConflictManagerMode EnumUtil::FromString<ConflictManagerMode>(const char *value)
 
 template<>
 ConnectionType EnumUtil::FromString<ConnectionType>(const char *value);
+
+template<>
+ConstraintCheckMode EnumUtil::FromString<ConstraintCheckMode>(const char *value);
 
 template<>
 ConstraintType EnumUtil::FromString<ConstraintType>(const char *value);
@@ -1867,6 +2063,9 @@ template<>
 DecimalBitWidth EnumUtil::FromString<DecimalBitWidth>(const char *value);
 
 template<>
+DecimalRounding EnumUtil::FromString<DecimalRounding>(const char *value);
+
+template<>
 DefaultOrderByNullType EnumUtil::FromString<DefaultOrderByNullType>(const char *value);
 
 template<>
@@ -1892,6 +2091,9 @@ DistinctCountSource EnumUtil::FromString<DistinctCountSource>(const char *value)
 
 template<>
 DistinctType EnumUtil::FromString<DistinctType>(const char *value);
+
+template<>
+DistinctnessPropagation EnumUtil::FromString<DistinctnessPropagation>(const char *value);
 
 template<>
 ErrorType EnumUtil::FromString<ErrorType>(const char *value);
@@ -1934,6 +2136,9 @@ ExtensionLoadResult EnumUtil::FromString<ExtensionLoadResult>(const char *value)
 
 template<>
 ExtensionRepositoryAccess EnumUtil::FromString<ExtensionRepositoryAccess>(const char *value);
+
+template<>
+ExtensionRepositoryHostCaller EnumUtil::FromString<ExtensionRepositoryHostCaller>(const char *value);
 
 template<>
 ExtensionRepositoryType EnumUtil::FromString<ExtensionRepositoryType>(const char *value);
@@ -1990,6 +2195,9 @@ template<>
 FunctionErrors EnumUtil::FromString<FunctionErrors>(const char *value);
 
 template<>
+FunctionKind EnumUtil::FromString<FunctionKind>(const char *value);
+
+template<>
 FunctionNullHandling EnumUtil::FromString<FunctionNullHandling>(const char *value);
 
 template<>
@@ -2000,6 +2208,9 @@ FunctionStability EnumUtil::FromString<FunctionStability>(const char *value);
 
 template<>
 GateStatus EnumUtil::FromString<GateStatus>(const char *value);
+
+template<>
+GeometryModel EnumUtil::FromString<GeometryModel>(const char *value);
 
 template<>
 GeometryStorageType EnumUtil::FromString<GeometryStorageType>(const char *value);
@@ -2020,6 +2231,12 @@ template<>
 HTTPClientCachePolicy EnumUtil::FromString<HTTPClientCachePolicy>(const char *value);
 
 template<>
+HTTPRequestErrorType EnumUtil::FromString<HTTPRequestErrorType>(const char *value);
+
+template<>
+HTTPRetryOutcomeOwner EnumUtil::FromString<HTTPRetryOutcomeOwner>(const char *value);
+
+template<>
 HTTPStatusCode EnumUtil::FromString<HTTPStatusCode>(const char *value);
 
 template<>
@@ -2029,10 +2246,16 @@ template<>
 IdentifierCaseMode EnumUtil::FromString<IdentifierCaseMode>(const char *value);
 
 template<>
+ImplicitLateralSubqueries EnumUtil::FromString<ImplicitLateralSubqueries>(const char *value);
+
+template<>
 IndexAppendMode EnumUtil::FromString<IndexAppendMode>(const char *value);
 
 template<>
 IndexBindState EnumUtil::FromString<IndexBindState>(const char *value);
+
+template<>
+IndexCheckpointMode EnumUtil::FromString<IndexCheckpointMode>(const char *value);
 
 template<>
 IndexConstraintType EnumUtil::FromString<IndexConstraintType>(const char *value);
@@ -2041,7 +2264,13 @@ template<>
 IndexDeltaType EnumUtil::FromString<IndexDeltaType>(const char *value);
 
 template<>
+InflateStatus EnumUtil::FromString<InflateStatus>(const char *value);
+
+template<>
 InsertColumnOrder EnumUtil::FromString<InsertColumnOrder>(const char *value);
+
+template<>
+IntegerRounding EnumUtil::FromString<IntegerRounding>(const char *value);
 
 template<>
 InterruptMode EnumUtil::FromString<InterruptMode>(const char *value);
@@ -2054,6 +2283,9 @@ JoinOrderOperatorType EnumUtil::FromString<JoinOrderOperatorType>(const char *va
 
 template<>
 JoinRefType EnumUtil::FromString<JoinRefType>(const char *value);
+
+template<>
+JoinSimplificationPhase EnumUtil::FromString<JoinSimplificationPhase>(const char *value);
 
 template<>
 JoinType EnumUtil::FromString<JoinType>(const char *value);
@@ -2126,6 +2358,18 @@ MapInvalidReason EnumUtil::FromString<MapInvalidReason>(const char *value);
 
 template<>
 MatchMode EnumUtil::FromString<MatchMode>(const char *value);
+
+template<>
+MatchRecognizeAfterMatch EnumUtil::FromString<MatchRecognizeAfterMatch>(const char *value);
+
+template<>
+MatchRecognizeClauseKind EnumUtil::FromString<MatchRecognizeClauseKind>(const char *value);
+
+template<>
+MatchRecognizePatternType EnumUtil::FromString<MatchRecognizePatternType>(const char *value);
+
+template<>
+MatchRecognizeRows EnumUtil::FromString<MatchRecognizeRows>(const char *value);
 
 template<>
 MemoryTag EnumUtil::FromString<MemoryTag>(const char *value);
@@ -2230,6 +2474,12 @@ template<>
 PatternMatchType EnumUtil::FromString<PatternMatchType>(const char *value);
 
 template<>
+PatternMemo EnumUtil::FromString<PatternMemo>(const char *value);
+
+template<>
+PatternOp EnumUtil::FromString<PatternOp>(const char *value);
+
+template<>
 PhysicalOperatorType EnumUtil::FromString<PhysicalOperatorType>(const char *value);
 
 template<>
@@ -2248,13 +2498,22 @@ template<>
 PipelineBroadcastExchangeScanMode EnumUtil::FromString<PipelineBroadcastExchangeScanMode>(const char *value);
 
 template<>
+PipelineExecutionOrder EnumUtil::FromString<PipelineExecutionOrder>(const char *value);
+
+template<>
 PipelineInputMode EnumUtil::FromString<PipelineInputMode>(const char *value);
+
+template<>
+PipelineScheduleGraph EnumUtil::FromString<PipelineScheduleGraph>(const char *value);
 
 template<>
 PipelineScheduleMode EnumUtil::FromString<PipelineScheduleMode>(const char *value);
 
 template<>
 PipelineScheduleStageType EnumUtil::FromString<PipelineScheduleStageType>(const char *value);
+
+template<>
+PlanningMode EnumUtil::FromString<PlanningMode>(const char *value);
 
 template<>
 PragmaType EnumUtil::FromString<PragmaType>(const char *value);
@@ -2299,19 +2558,25 @@ template<>
 RecoveryMode EnumUtil::FromString<RecoveryMode>(const char *value);
 
 template<>
+RecursiveCTEMode EnumUtil::FromString<RecursiveCTEMode>(const char *value);
+
+template<>
 RecursiveCTEPipelineMetricType EnumUtil::FromString<RecursiveCTEPipelineMetricType>(const char *value);
 
 template<>
 RecursiveCTESourcePhase EnumUtil::FromString<RecursiveCTESourcePhase>(const char *value);
 
 template<>
+RecursiveCTEStageStep EnumUtil::FromString<RecursiveCTEStageStep>(const char *value);
+
+template<>
+RecursiveEpochResult EnumUtil::FromString<RecursiveEpochResult>(const char *value);
+
+template<>
 RecursiveProbeSidePreference EnumUtil::FromString<RecursiveProbeSidePreference>(const char *value);
 
 template<>
 RegexMatchOperatorSemantics EnumUtil::FromString<RegexMatchOperatorSemantics>(const char *value);
-
-template<>
-RelationType EnumUtil::FromString<RelationType>(const char *value);
 
 template<>
 RemoteCapability EnumUtil::FromString<RemoteCapability>(const char *value);
@@ -2329,9 +2594,6 @@ template<>
 RequestType EnumUtil::FromString<RequestType>(const char *value);
 
 template<>
-ResultEagerness EnumUtil::FromString<ResultEagerness>(const char *value);
-
-template<>
 ResultLifetime EnumUtil::FromString<ResultLifetime>(const char *value);
 
 template<>
@@ -2344,9 +2606,6 @@ template<>
 RowGroupAppendMode EnumUtil::FromString<RowGroupAppendMode>(const char *value);
 
 template<>
-RowIdHandling EnumUtil::FromString<RowIdHandling>(const char *value);
-
-template<>
 SampleMethod EnumUtil::FromString<SampleMethod>(const char *value);
 
 template<>
@@ -2357,6 +2616,9 @@ SamplingState EnumUtil::FromString<SamplingState>(const char *value);
 
 template<>
 ScanReadAheadAcquire EnumUtil::FromString<ScanReadAheadAcquire>(const char *value);
+
+template<>
+ScanReadAheadPolicy EnumUtil::FromString<ScanReadAheadPolicy>(const char *value);
 
 template<>
 ScanType EnumUtil::FromString<ScanType>(const char *value);
@@ -2425,6 +2687,9 @@ template<>
 SourceResultType EnumUtil::FromString<SourceResultType>(const char *value);
 
 template<>
+StandardByteClass EnumUtil::FromString<StandardByteClass>(const char *value);
+
+template<>
 StarExpressionType EnumUtil::FromString<StarExpressionType>(const char *value);
 
 template<>
@@ -2458,10 +2723,16 @@ template<>
 StrTimeSpecifier EnumUtil::FromString<StrTimeSpecifier>(const char *value);
 
 template<>
+SubqueryLateralType EnumUtil::FromString<SubqueryLateralType>(const char *value);
+
+template<>
 SubqueryType EnumUtil::FromString<SubqueryType>(const char *value);
 
 template<>
 SuggestionState EnumUtil::FromString<SuggestionState>(const char *value);
+
+template<>
+SystemFile EnumUtil::FromString<SystemFile>(const char *value);
 
 template<>
 TableColumnType EnumUtil::FromString<TableColumnType>(const char *value);
@@ -2503,6 +2774,12 @@ template<>
 TimestampCastResult EnumUtil::FromString<TimestampCastResult>(const char *value);
 
 template<>
+TopNBoundaryRowOrder EnumUtil::FromString<TopNBoundaryRowOrder>(const char *value);
+
+template<>
+TopNBoundaryTies EnumUtil::FromString<TopNBoundaryTies>(const char *value);
+
+template<>
 TransactionInvalidationPolicy EnumUtil::FromString<TransactionInvalidationPolicy>(const char *value);
 
 template<>
@@ -2510,6 +2787,9 @@ TransactionModifierType EnumUtil::FromString<TransactionModifierType>(const char
 
 template<>
 TransactionType EnumUtil::FromString<TransactionType>(const char *value);
+
+template<>
+TransformChildKind EnumUtil::FromString<TransformChildKind>(const char *value);
 
 template<>
 TriggerEventType EnumUtil::FromString<TriggerEventType>(const char *value);
