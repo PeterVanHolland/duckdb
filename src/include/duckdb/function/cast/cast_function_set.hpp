@@ -8,10 +8,14 @@
 
 #pragma once
 
+#include "duckdb/common/atomic.hpp"
+#include "duckdb/common/mutex.hpp"
+#include "duckdb/common/shared_ptr.hpp"
 #include "duckdb/function/cast/default_casts.hpp"
 #include "duckdb/function/combine_types_rule.hpp"
 
 namespace duckdb {
+struct CastFunctionRegistry;
 struct MapCastInfo;
 struct MapCastNode;
 struct DBConfig;
@@ -42,6 +46,7 @@ class CastFunctionSet {
 public:
 	CastFunctionSet();
 	explicit CastFunctionSet(DBConfig &config);
+	~CastFunctionSet();
 
 public:
 	DUCKDB_API static CastFunctionSet &Get(ClientContext &context);
@@ -84,11 +89,18 @@ private:
 	optional_ptr<DBConfig> config;
 	//! Built-in fallback used after all registered cast providers have declined the cast
 	BindCastFunction default_bind_function;
-	//! Registered cast providers, searched newest-first before the built-in fallback
-	vector<BindCastFunction> registered_bind_functions;
+	//! The built-in combine rules, which the first registration copies
 	vector<CombineTypesRule> combine_rules;
-	//! If any custom cast functions have been defined using RegisterCastFunction, this holds the map
-	optional_ptr<MapCastInfo> map_info;
+	//! Held while the registry is replaced by a changed copy and while a thread copies the pointer to it
+	mutable mutex registry_lock;
+	//! The registered casts. The set owns them and not a registry, which a thread can hold for longer than the set
+	//! lives
+	vector<unique_ptr<MapCastNode>> registered_casts;
+	//! The registered cast providers and combine rules, null as long as nothing is registered. A published registry
+	//! never changes, so lookups need no lock
+	shared_ptr<const CastFunctionRegistry> registry;
+	//! The published registry, which a lookup compares with the registry that its thread holds
+	atomic<const CastFunctionRegistry *> published_registry;
 	//! A default-only binding probe observes registrations without invoking them.
 	optional_ptr<const CastFunctionSet> registration_probe;
 	bool registered_cast_found = false;
@@ -96,6 +108,17 @@ private:
 private:
 	void RegisterCastFunction(const LogicalType &source, const LogicalType &target, MapCastNode node);
 	bool HasRegisteredCast(const LogicalType &source, const LogicalType &target) const;
+	//! A copy of a registry for a registration to change, or a first registry
+	shared_ptr<CastFunctionRegistry> CopyRegistry(const shared_ptr<const CastFunctionRegistry> &current) const;
+	//! Replaces the registry unless another registration replaced `current` meanwhile. On success the set takes
+	//! the new cast, if any, and `new_registry` holds the registry before, which the caller gives up after the lock
+	bool TryPublishRegistry(const shared_ptr<const CastFunctionRegistry> &current,
+	                        shared_ptr<const CastFunctionRegistry> &new_registry, unique_ptr<MapCastNode> &new_cast);
+	//! The registry for a lookup, null as long as nothing is registered. It is the registry that the thread holds,
+	//! which stays the same until the thread asks again. A lookup that runs other code keeps it in `owner` as well,
+	//! and `owner` holds it for a thread that has no registry of its own
+	optional_ptr<const CastFunctionRegistry> GetRegistry(shared_ptr<const CastFunctionRegistry> &owner,
+	                                                     bool keep) const;
 };
 
 } // namespace duckdb
