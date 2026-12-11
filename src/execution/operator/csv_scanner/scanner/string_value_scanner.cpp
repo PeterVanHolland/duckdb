@@ -1858,8 +1858,7 @@ bool StringValueScanner::FirstValueEndsOnQuote(CSVIterator iterator) const {
 }
 
 bool StringValueScanner::SkipUntilState(CSVState initial_state, CSVState until_state, CSVIterator &current_iterator,
-                                        bool &quoted) const {
-	CSVStates current_state;
+                                        bool &quoted, CSVStates &current_state) const {
 	current_state.Initialize(initial_state);
 	bool first_column = true;
 	const idx_t to_pos = current_iterator.GetEndPos();
@@ -1957,7 +1956,8 @@ ValidRowInfo StringValueScanner::TryRow(CSVState state, idx_t start_pos, idx_t e
 	current_iterator.SetStart(start_pos);
 	current_iterator.SetEnd(end_pos);
 	bool quoted = false;
-	if (SkipUntilState(state, CSVState::RECORD_SEPARATOR, current_iterator, quoted)) {
+	CSVStates end_states;
+	if (SkipUntilState(state, CSVState::RECORD_SEPARATOR, current_iterator, quoted, end_states)) {
 		auto iterator_start = current_iterator;
 		idx_t current_pos = current_iterator.pos.buffer_pos;
 		current_iterator.SetEnd(iterator.GetEndPos());
@@ -1967,6 +1967,12 @@ ValidRowInfo StringValueScanner::TryRow(CSVState state, idx_t start_pos, idx_t e
 			}
 			return {true, current_pos, current_iterator.pos.buffer_idx, current_iterator.pos.buffer_pos, quoted};
 		}
+	}
+	const bool ends_in_quotes = end_states.IsQuotedCurrent() || end_states.IsState(CSVState::ESCAPE);
+	if (ends_in_quotes && state_machine_strict->state_machine_options.strict_mode.GetValue() &&
+	    !state_machine->options.ignore_errors.GetValue()) {
+		// An unfinished quoted try does not establish a row boundary
+		return {false, start_pos, current_iterator.pos.buffer_idx, current_iterator.pos.buffer_pos, quoted};
 	}
 	return {false, current_iterator.pos.buffer_pos, current_iterator.pos.buffer_idx, current_iterator.pos.buffer_pos,
 	        quoted};
@@ -2031,7 +2037,8 @@ void StringValueScanner::SetStart() {
 			iterator.done = true;
 		} else {
 			bool mock;
-			if (!SkipUntilState(CSVState::STANDARD_NEWLINE, CSVState::RECORD_SEPARATOR, iterator, mock)) {
+			CSVStates end_states;
+			if (!SkipUntilState(CSVState::STANDARD_NEWLINE, CSVState::RECORD_SEPARATOR, iterator, mock, end_states)) {
 				iterator.CheckIfDone();
 			}
 		}
