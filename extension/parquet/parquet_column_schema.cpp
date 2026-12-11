@@ -222,7 +222,7 @@ unique_ptr<BaseStatistics> ParquetColumnSchema::Stats(const FileMetaData &file_m
 		stats.Set(StatsInfo::CANNOT_HAVE_NULL_VALUES);
 		return stats.ToUnique();
 	}
-	return ParquetStatisticsUtils::TransformColumnStatistics(*this, columns, parquet_options);
+	return ParquetStatisticsUtils::TransformColumnStatistics(*this, columns, parquet_options, file_meta_data);
 }
 
 } // namespace duckdb
