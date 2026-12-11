@@ -156,6 +156,22 @@ vector<shared_ptr<Pipeline>> MetaPipeline::AddDependenciesFrom(Pipeline &dependa
 	return created_pipelines;
 }
 
+idx_t MetaPipeline::PipelineCount() const {
+	return pipelines.size();
+}
+
+vector<shared_ptr<Pipeline>> MetaPipeline::AddDependencies(Pipeline &dependant, Pipeline &dependency, idx_t first,
+                                                           idx_t last) {
+	vector<shared_ptr<Pipeline>> result;
+	result.push_back(dependency.shared_from_this());
+	result.insert(result.end(), pipelines.begin() + NumericCast<int64_t>(first),
+	              pipelines.begin() + NumericCast<int64_t>(last));
+	for (auto &pipeline : result) {
+		AddPipelineDependency(dependant, *pipeline);
+	}
+	return result;
+}
+
 static bool PipelineExceedsThreadCount(Pipeline &pipeline, const idx_t thread_count) {
 #ifdef DEBUG
 	// we always add the dependency in debug mode so that this is well-tested
@@ -176,21 +192,37 @@ void MetaPipeline::AddRecursiveDependencies(const vector<shared_ptr<Pipeline>> &
 	this->GetMetaPipelines(child_meta_pipelines, true, false);
 
 	// find the meta pipeline that has the same sink as 'pipeline'
-	auto it = child_meta_pipelines.begin();
-	for (; !RefersToSameObject(last_child, **it); it++) {
+	idx_t last_child_index = 0;
+	for (; !RefersToSameObject(last_child, *child_meta_pipelines[last_child_index]); last_child_index++) {
 	}
-	D_ASSERT(it != child_meta_pipelines.end());
+	D_ASSERT(last_child_index < child_meta_pipelines.size());
 
 	// skip over it
-	it++;
+	AddDependenciesTo(child_meta_pipelines, last_child_index + 1, new_dependencies, dependency_mode, dataflow_mode);
+}
 
+void MetaPipeline::AddRecursiveDependencies(const vector<shared_ptr<Pipeline>> &new_dependencies, idx_t first_child) {
+	if (recursive_cte) {
+		return;
+	}
+	vector<shared_ptr<MetaPipeline>> child_meta_pipelines;
+	for (idx_t i = first_child; i < children.size(); i++) {
+		children[i]->GetMetaPipelines(child_meta_pipelines, true, false);
+	}
+	AddDependenciesTo(child_meta_pipelines, 0, new_dependencies, RecursiveDependencyMode::FORCE,
+	                  DataflowDependencyMode::INCLUDE);
+}
+
+void MetaPipeline::AddDependenciesTo(const vector<shared_ptr<MetaPipeline>> &meta_pipelines, idx_t first,
+                                     const vector<shared_ptr<Pipeline>> &new_dependencies,
+                                     RecursiveDependencyMode dependency_mode, DataflowDependencyMode dataflow_mode) {
 	// we try to limit the performance impact of these dependencies on smaller workloads,
 	// by only adding the dependencies if the source operator can likely keep all threads busy.
 	// when dependencies are forced (e.g. for DML CTEs), we always add them regardless,
 	// because the ordering is required for correctness, not just performance.
 	const auto thread_count = TaskScheduler::GetScheduler(executor.context).NumberOfThreads();
-	for (; it != child_meta_pipelines.end(); it++) {
-		for (auto &pipeline : it->get()->pipelines) {
+	for (idx_t i = first; i < meta_pipelines.size(); i++) {
+		for (auto &pipeline : meta_pipelines[i]->pipelines) {
 			if (dependency_mode == RecursiveDependencyMode::RESPECT_PARALLELISM &&
 			    !PipelineExceedsThreadCount(*pipeline, thread_count)) {
 				continue;
