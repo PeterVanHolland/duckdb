@@ -11,6 +11,17 @@ SELECT count(*) FROM read_parquet('data/parquet-testing/corrupt/row_group_rows_b
 ----
 column chunk is missing its metadata
 
+# the same column chunks with an encrypted_column_metadata field, empty and with bytes, the file is not encrypted
+statement error
+SELECT 1 FROM read_parquet('data/parquet-testing/corrupt/chunk_encrypted_metadata_empty.parquet') LIMIT 1;
+----
+column chunk is missing its metadata
+
+statement error
+SELECT 1 FROM read_parquet('data/parquet-testing/corrupt/chunk_encrypted_metadata_bytes.parquet') LIMIT 1;
+----
+column chunk is missing its metadata
+
 # the third row group has 274877906944 rows and no column chunks
 statement error
 SELECT * FROM read_parquet('data/parquet-testing/corrupt/row_group_without_column_chunks.parquet');
