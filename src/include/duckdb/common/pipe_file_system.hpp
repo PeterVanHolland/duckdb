@@ -22,6 +22,9 @@ public:
 	int64_t GetFileSize(FileHandle &handle) override;
 	timestamp_t GetLastModifiedTime(FileHandle &handle) override;
 	optional<timestamp_t> TryGetLastModifiedTime(FileHandle &handle) override;
+	FileType GetFileType(FileHandle &handle) override {
+		return FileType::FILE_TYPE_FIFO;
+	}
 
 	void Reset(FileHandle &handle) override;
 	bool OnDiskFile(FileHandle &handle) override {
@@ -34,6 +37,7 @@ public:
 		return true;
 	}
 	void FileSync(FileHandle &handle) override;
+	void AbortFileWrite(FileHandle &handle) override;
 
 	std::string GetName() const override {
 		return "PipeFileSystem";
