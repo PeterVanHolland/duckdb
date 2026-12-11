@@ -37,6 +37,8 @@ timestamp_ns_t ParquetTimestampNsToTimestampNs(const int64_t &raw_ns);
 date_t ParquetIntToDate(const int32_t &raw_date);
 //! Whether a raw TIME value is within a day, given the number of units in a day
 bool ParquetTimeIsValid(const int64_t &raw, const int64_t day);
+//! Whether two raw values of a TIME adjusted to UTC keep their order when they are wrapped into one day
+bool ParquetTimeTZKeepsOrder(const int64_t &raw_min, const int64_t &raw_max, const int64_t day);
 dtime_t ParquetMsIntToTime(const int32_t &raw_millis);
 dtime_t ParquetIntToTime(const int64_t &raw_micros);
 
