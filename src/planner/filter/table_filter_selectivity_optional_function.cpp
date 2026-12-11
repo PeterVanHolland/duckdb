@@ -56,7 +56,7 @@ double SelectivityOptionalFilterState::SelectivityStats::GetSelectivity() const 
 	return static_cast<double>(tuples_accepted) / static_cast<double>(tuples_processed);
 }
 
-SelectivityOptionalFilterFunctionData::SelectivityOptionalFilterFunctionData(unique_ptr<Expression> child_filter_expr_p,
+SelectivityOptionalFilterFunctionData::SelectivityOptionalFilterFunctionData(cow_ptr<Expression> child_filter_expr_p,
                                                                              float selectivity_threshold_p,
                                                                              idx_t n_vectors_to_check_p)
     : child_filter_expr(std::move(child_filter_expr_p)), selectivity_threshold(selectivity_threshold_p),
@@ -64,8 +64,8 @@ SelectivityOptionalFilterFunctionData::SelectivityOptionalFilterFunctionData(uni
 }
 
 unique_ptr<FunctionData> SelectivityOptionalFilterFunctionData::Copy() const {
-	return make_uniq<SelectivityOptionalFilterFunctionData>(child_filter_expr ? child_filter_expr->Copy() : nullptr,
-	                                                        selectivity_threshold, n_vectors_to_check);
+	return make_uniq<SelectivityOptionalFilterFunctionData>(child_filter_expr, selectivity_threshold,
+	                                                        n_vectors_to_check);
 }
 
 bool SelectivityOptionalFilterFunctionData::Equals(const FunctionData &other_p) const {
@@ -73,13 +73,8 @@ bool SelectivityOptionalFilterFunctionData::Equals(const FunctionData &other_p) 
 	if (selectivity_threshold != other.selectivity_threshold || n_vectors_to_check != other.n_vectors_to_check) {
 		return false;
 	}
-	if (!child_filter_expr && !other.child_filter_expr) {
-		return true;
-	}
-	if (!child_filter_expr || !other.child_filter_expr) {
-		return false;
-	}
-	return child_filter_expr->Equals(*other.child_filter_expr);
+	return child_filter_expr.shares_with(other.child_filter_expr) ||
+	       (child_filter_expr && other.child_filter_expr && child_filter_expr->Equals(*other.child_filter_expr));
 }
 
 static void SelectivityOptionalFilterSerialize(Serializer &serializer, const optional_ptr<const FunctionData> bind_data,
@@ -88,7 +83,8 @@ static void SelectivityOptionalFilterSerialize(Serializer &serializer, const opt
 		return;
 	}
 	auto &data = bind_data->Cast<SelectivityOptionalFilterFunctionData>();
-	serializer.WritePropertyWithDefault<unique_ptr<Expression>>(200, "child_filter_expr", data.child_filter_expr);
+	serializer.WritePropertyWithDefault<optional_ptr<const Expression>>(200, "child_filter_expr",
+	                                                                    data.child_filter_expr);
 	serializer.WritePropertyWithDefault<float>(201, "selectivity_threshold", data.selectivity_threshold);
 	serializer.WritePropertyWithDefault<idx_t>(202, "n_vectors_to_check", data.n_vectors_to_check);
 }

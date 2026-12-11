@@ -143,7 +143,8 @@ TEST_CASE("Mapped optional serialization validates private argument domains",
 	auto &wrapper = nested ? outer.BindInfoMutable()
 	                             .write()
 	                             .Cast<OptionalFilterFunctionData>()
-	                             .child_filter_expr->Cast<BoundFunctionExpression>()
+	                             .child_filter_expr.write()
+	                             .Cast<BoundFunctionExpression>()
 	                       : outer;
 	auto &private_predicate =
 	    adaptive ? wrapper.BindInfoMutable().write().Cast<SelectivityOptionalFilterFunctionData>().child_filter_expr

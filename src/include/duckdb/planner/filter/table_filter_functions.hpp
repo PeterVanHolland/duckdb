@@ -9,6 +9,7 @@
 #pragma once
 
 #include "duckdb/common/common.hpp"
+#include "duckdb/common/cow_ptr.hpp"
 #include "duckdb/common/limits.hpp"
 #include "duckdb/common/mutex.hpp"
 #include "duckdb/common/optional_ptr.hpp"
@@ -327,9 +328,9 @@ struct DynamicFilterFunctionData : public FunctionData {
 //! FunctionData for optional filter internal function (always returns TRUE, used for statistics only)
 struct OptionalFilterFunctionData : public FunctionData {
 	//! The child filter expression, used for CheckStatistics via FilterPruneCallback
-	unique_ptr<Expression> child_filter_expr;
+	cow_ptr<Expression> child_filter_expr;
 
-	explicit OptionalFilterFunctionData(unique_ptr<Expression> child_filter_expr_p);
+	explicit OptionalFilterFunctionData(cow_ptr<Expression> child_filter_expr_p);
 
 	unique_ptr<FunctionData> Copy() const override;
 	bool Equals(const FunctionData &other) const override;
@@ -338,11 +339,11 @@ struct OptionalFilterFunctionData : public FunctionData {
 //! FunctionData for selectivity-optional filter internal function
 struct SelectivityOptionalFilterFunctionData : public FunctionData {
 	//! The child filter expression, executed only while it remains selective enough
-	unique_ptr<Expression> child_filter_expr;
+	cow_ptr<Expression> child_filter_expr;
 	float selectivity_threshold;
 	idx_t n_vectors_to_check;
 
-	SelectivityOptionalFilterFunctionData(unique_ptr<Expression> child_filter_expr_p, float selectivity_threshold_p,
+	SelectivityOptionalFilterFunctionData(cow_ptr<Expression> child_filter_expr_p, float selectivity_threshold_p,
 	                                      idx_t n_vectors_to_check_p);
 
 	unique_ptr<FunctionData> Copy() const override;
