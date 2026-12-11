@@ -368,6 +368,12 @@ bool CatalogSet::AlterEntry(CatalogTransaction transaction, const Identifier &na
 			return false;
 		}
 	}
+	bool keep_replaced_function = !transaction.transaction && (alter_info.type == AlterType::ALTER_SCALAR_FUNCTION ||
+	                                                           alter_info.type == AlterType::ALTER_TABLE_FUNCTION);
+	if (keep_replaced_function && replaced_functions.size() == replaced_functions.capacity()) {
+		// the replaced entry is kept below, which cannot fail once the new entry is installed
+		replaced_functions.reserve(MaxValue<idx_t>(16, replaced_functions.size() * 2));
+	}
 	auto new_entry = value.get();
 	map.UpdateEntry(std::move(value));
 
@@ -388,7 +394,7 @@ bool CatalogSet::AlterEntry(CatalogTransaction transaction, const Identifier &na
 		// if we don't have a transaction this alter is non-transactional
 		// in that case we are able to just directly destroy the child (if there is any)
 		entry_to_destroy = new_entry->TakeChild();
-		if (alter_info.type == AlterType::ALTER_SCALAR_FUNCTION || alter_info.type == AlterType::ALTER_TABLE_FUNCTION) {
+		if (keep_replaced_function) {
 			// a binder can hold the entry of a function while an extension is loaded that adds overloads to it
 			replaced_functions.push_back(std::move(entry_to_destroy));
 		}

@@ -7,6 +7,9 @@
 #include "duckdb/catalog/catalog_search_path.hpp"
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/main/client_data.hpp"
+#include "duckdb/catalog/catalog_entry/scalar_function_catalog_entry.hpp"
+#include "duckdb/parser/parsed_data/create_scalar_function_info.hpp"
+#include "duckdb/parser/parsed_data/create_table_function_info.hpp"
 #include "duckdb/catalog/catalog_entry/table_function_catalog_entry.hpp"
 #include "duckdb/catalog/catalog_entry/schema_catalog_entry.hpp"
 #include "duckdb/common/enums/database_modification_type.hpp"
@@ -18,6 +21,9 @@
 #include "duckdb/planner/planner.hpp"
 #include "duckdb/optimizer/optimizer.hpp"
 #include "duckdb/transaction/meta_transaction.hpp"
+
+#include <atomic>
+#include <thread>
 
 using namespace duckdb;
 
@@ -313,3 +319,273 @@ TEST_CASE("Test that Catalog::CreateSchema rejects unsupported options", "[api]"
 	REQUIRE_NO_FAIL(*result);
 	REQUIRE(result->RowCount() == 1);
 }
+
+static void ReturnArgument(DataChunk &args, ExpressionState &, Vector &result) {
+	result.Reference(args.data[0]);
+}
+
+static void ReturnSeven(DataChunk &args, ExpressionState &, Vector &result) {
+	result.Reference(Value::INTEGER(7), count_t(args.size()));
+}
+
+TEST_CASE("Adding a function overload replaces the entry of the function and keeps its overloads", "[api]") {
+	DuckDB db(nullptr);
+	Connection connection(db);
+	ExtensionLoader loader(*db.instance, "overload_extension");
+	const Identifier name("overloaded");
+	CreateScalarFunctionInfo info(ScalarFunction(name, {LogicalType::INTEGER}, LogicalType::INTEGER, ReturnArgument));
+	info.alias_of = Identifier("aliased_function");
+	loader.RegisterFunction(std::move(info));
+	auto &before = loader.GetFunction(name);
+	auto initial = before.functions.GetFunctionByOffset(0);
+	before.comment = Value("a comment");
+	before.tags["a_tag"] = "a value";
+	before.dependencies.AddDependency(before);
+	REQUIRE(!before.extension_name.empty());
+
+	loader.AddFunctionOverload(ScalarFunction(name, {LogicalType::VARCHAR}, LogicalType::VARCHAR, ReturnArgument));
+	// a statement that is binding the function keeps the overloads of the entry it found
+	REQUIRE(before.functions.Size() == 1);
+	auto &after = loader.GetFunction(name);
+	REQUIRE(&after != &before);
+	REQUIRE(after.functions.Size() == 2);
+	REQUIRE(after.functions.GetFunctionByOffset(0) == initial);
+	REQUIRE(after.extension_name == before.extension_name);
+	REQUIRE(after.alias_of == Identifier("aliased_function"));
+	REQUIRE(after.dependencies == before.dependencies);
+	REQUIRE(after.comment == Value("a comment"));
+	REQUIRE(after.tags.size() == 1);
+	REQUIRE(after.tags["a_tag"] == "a value");
+	auto result = connection.Query("SELECT overloaded(42), overloaded('a')");
+	REQUIRE(CHECK_COLUMN(result, 0, {Value::INTEGER(42)}));
+	REQUIRE(CHECK_COLUMN(result, 1, {Value("a")}));
+
+	// a set without overloads changes nothing
+	loader.AddFunctionOverload(ScalarFunctionSet(name));
+	REQUIRE(&loader.GetFunction(name) == &after);
+
+	// an overload with the arguments of an existing one takes its place, as it does at a registration, and the
+	// function is not known to be the alias any more
+	loader.AddFunctionOverload(ScalarFunction(name, {LogicalType::INTEGER}, LogicalType::INTEGER, ReturnSeven));
+	auto &replaced = loader.GetFunction(name);
+	REQUIRE(after.functions.GetFunctionByOffset(0) == initial);
+	REQUIRE(replaced.functions.Size() == 2);
+	REQUIRE(replaced.functions.GetFunctionByOffset(0) != initial);
+	REQUIRE(replaced.alias_of.empty());
+	REQUIRE(replaced.tags.size() == 1);
+	result = connection.Query("SELECT overloaded(42), overloaded('a')");
+	REQUIRE(CHECK_COLUMN(result, 0, {Value::INTEGER(7)}));
+	REQUIRE(CHECK_COLUMN(result, 1, {Value("a")}));
+
+	// overloads that a registration adds without the alias leave a function that is no alias, as before
+	const Identifier registered("registered_alias");
+	CreateScalarFunctionInfo registered_info(
+	    ScalarFunction(registered, {LogicalType::INTEGER}, LogicalType::INTEGER, ReturnArgument));
+	registered_info.alias_of = Identifier("aliased_function");
+	loader.RegisterFunction(std::move(registered_info));
+	REQUIRE(loader.GetFunction(registered).alias_of == Identifier("aliased_function"));
+	loader.RegisterFunction(ScalarFunction(registered, {LogicalType::VARCHAR}, LogicalType::VARCHAR, ReturnArgument));
+	REQUIRE(loader.GetFunction(registered).functions.Size() == 2);
+	REQUIRE(loader.GetFunction(registered).alias_of.empty());
+
+	// an overload with another name gets the name of its set, also before the set is registered
+	ScalarFunctionSet renamed_set(name);
+	renamed_set.AddFunction(
+	    ScalarFunction(Identifier("another_name"), {LogicalType::DOUBLE}, LogicalType::DOUBLE, ReturnArgument));
+	CreateScalarFunctionInfo renamed_info(std::move(renamed_set));
+	REQUIRE(renamed_info.functions.GetFunctionByOffset(0)->name == name);
+
+	const Identifier missing("no_such_function");
+	REQUIRE_THROWS_AS(loader.AddFunctionOverload(
+	                      ScalarFunction(missing, {LogicalType::INTEGER}, LogicalType::INTEGER, ReturnArgument)),
+	                  InvalidInputException);
+	REQUIRE_THROWS_AS(loader.AddFunctionOverload(ScalarFunctionSet(missing)), InvalidInputException);
+
+	connection.BeginTransaction();
+	auto &range =
+	    Catalog::GetEntry<TableFunctionCatalogEntry>(*connection.context, QualifiedName("system", "main", "range"));
+	auto one = *range.functions.GetFunctionByArguments(*connection.context, {LogicalType::BIGINT});
+	auto two = *range.functions.GetFunctionByArguments(*connection.context, {LogicalType::BIGINT, LogicalType::BIGINT});
+	auto three = *range.functions.GetFunctionByArguments(
+	    *connection.context, {LogicalType::BIGINT, LogicalType::BIGINT, LogicalType::BIGINT});
+	auto unknown = two;
+	for (auto &function : vector<reference<TableFunction>> {one, two, three}) {
+		function.get().SetQualifiedName(QualifiedName("overloaded_range"));
+	}
+	unknown.SetQualifiedName(QualifiedName("no_such_table_function"));
+	connection.Rollback();
+	CreateTableFunctionInfo table_info(one);
+	table_info.alias_of = Identifier("range");
+	loader.RegisterFunction(std::move(table_info));
+	const Identifier table_name("overloaded_range");
+	auto &table_before = loader.GetTableFunction(table_name);
+	auto table_initial = table_before.functions.GetFunctionByOffset(0);
+	table_before.comment = Value("a comment");
+	table_before.tags["a_tag"] = "a value";
+	table_before.dependencies.AddDependency(table_before);
+
+	loader.AddFunctionOverload(TableFunctionSet(two));
+	REQUIRE(table_before.functions.Size() == 1);
+	auto &table_after = loader.GetTableFunction(table_name);
+	REQUIRE(&table_after != &table_before);
+	REQUIRE(table_after.functions.Size() == 2);
+	REQUIRE(table_after.functions.GetFunctionByOffset(0) == table_initial);
+	REQUIRE(table_after.extension_name == table_before.extension_name);
+	REQUIRE(table_after.alias_of == Identifier("range"));
+	REQUIRE(table_after.dependencies == table_before.dependencies);
+	REQUIRE(table_after.comment == Value("a comment"));
+	REQUIRE(table_after.tags["a_tag"] == "a value");
+	result = connection.Query(
+	    "SELECT (SELECT count(*) FROM overloaded_range(3)), (SELECT count(*) FROM overloaded_range(3, 5))");
+	REQUIRE(CHECK_COLUMN(result, 0, {Value::BIGINT(3)}));
+	REQUIRE(CHECK_COLUMN(result, 1, {Value::BIGINT(2)}));
+	result =
+	    connection.Query("SELECT DISTINCT alias_of FROM duckdb_functions() WHERE function_name = 'overloaded_range'");
+	REQUIRE(CHECK_COLUMN(result, 0, {Value("range")}));
+
+	loader.AddFunctionOverload(TableFunctionSet(table_name));
+	REQUIRE(&loader.GetTableFunction(table_name) == &table_after);
+	// a table function overload that exists is refused, as it is at a registration
+	REQUIRE_THROWS_AS(loader.AddFunctionOverload(TableFunctionSet(two)), BinderException);
+	REQUIRE(loader.GetTableFunction(table_name).functions.Size() == 2);
+	REQUIRE_THROWS_AS(loader.AddFunctionOverload(TableFunctionSet(unknown)), InvalidInputException);
+	// an overload that a registration adds without the alias leaves a table function that is no alias, as before
+	loader.RegisterFunction(three);
+	REQUIRE(loader.GetTableFunction(table_name).functions.Size() == 3);
+	REQUIRE(loader.GetTableFunction(table_name).alias_of.empty());
+
+	// a function that a transaction of a connection registered cannot be altered without a transaction: it gets
+	// no overloads here, as it gets none at a registration
+	const Identifier transactional("registered_in_transaction");
+	connection.BeginTransaction();
+	CreateScalarFunctionInfo transactional_info(
+	    ScalarFunction(transactional, {LogicalType::INTEGER}, LogicalType::INTEGER, ReturnArgument));
+	Catalog::GetSystemCatalog(*connection.context).CreateFunction(*connection.context, transactional_info);
+	connection.Commit();
+	REQUIRE_THROWS_AS(loader.RegisterFunction(
+	                      ScalarFunction(transactional, {LogicalType::VARCHAR}, LogicalType::VARCHAR, ReturnArgument)),
+	                  TransactionException);
+	string message;
+	try {
+		loader.AddFunctionOverload(
+		    ScalarFunction(transactional, {LogicalType::VARCHAR}, LogicalType::VARCHAR, ReturnArgument));
+	} catch (InvalidInputException &ex) {
+		message = ex.what();
+	}
+	REQUIRE(StringUtil::Contains(message, "Cannot add overloads to function"));
+	REQUIRE(StringUtil::Contains(message, "registered_in_transaction"));
+	REQUIRE(loader.GetFunction(transactional).functions.Size() == 1);
+}
+
+#ifndef DUCKDB_NO_THREADS
+//! An overload of a scalar function that takes and returns a struct with one field of the given name
+static ScalarFunction StructOverload(const Identifier &name, const string &field) {
+	child_list_t<LogicalType> children;
+	children.emplace_back(Identifier(field), LogicalType::INTEGER);
+	auto type = LogicalType::STRUCT(std::move(children));
+	return ScalarFunction(name, {type}, type, ReturnArgument);
+}
+
+//! Threads of a test that stop and are joined when the test leaves its scope, also through an exception
+struct TestThreads {
+	std::atomic<bool> stop {false};
+	std::vector<std::thread> threads;
+
+	~TestThreads() {
+		Join();
+	}
+	void Join() {
+		stop = true;
+		for (auto &thread : threads) {
+			if (thread.joinable()) {
+				thread.join();
+			}
+		}
+	}
+};
+
+TEST_CASE("Adding overloads to a function from several threads", "[api]") {
+	DuckDB db(nullptr);
+	const Identifier name("overloaded");
+	const idx_t writer_count = 4;
+	const idx_t overload_count = 50;
+	// every writer is an extension of its own
+	vector<unique_ptr<ExtensionLoader>> loaders;
+	for (idx_t writer = 0; writer < writer_count; writer++) {
+		loaders.push_back(make_uniq<ExtensionLoader>(*db.instance, "overload_extension_" + to_string(writer)));
+	}
+	loaders[0]->RegisterFunction(ScalarFunction(name, {LogicalType::INTEGER}, LogicalType::INTEGER, ReturnArgument));
+
+	std::atomic<bool> start {false};
+	std::atomic<idx_t> errors {0};
+	TestThreads writers;
+	for (idx_t writer = 0; writer < writer_count; writer++) {
+		writers.threads.emplace_back([&, writer]() {
+			try {
+				while (!start && !writers.stop) {
+					std::this_thread::yield();
+				}
+				if (!start) {
+					return;
+				}
+				// half of the writers add the overloads and half of them register them
+				for (idx_t i = 0; i < overload_count; i++) {
+					auto overload = StructOverload(name, "c" + to_string(writer) + "_" + to_string(i));
+					if (writer % 2 == 0) {
+						loaders[writer]->AddFunctionOverload(std::move(overload));
+					} else {
+						loaders[writer]->RegisterFunction(std::move(overload));
+					}
+				}
+			} catch (...) {
+				errors++;
+			}
+		});
+	}
+	start = true;
+	writers.Join();
+	REQUIRE(errors == 0);
+	// no writer merged into an entry that another writer had replaced meanwhile
+	REQUIRE(loaders[0]->GetFunction(name).functions.Size() == writer_count * overload_count + 1);
+}
+
+TEST_CASE("Adding overloads to a function while other connections bind it", "[api]") {
+	DuckDB db(nullptr);
+	const Identifier name("overloaded");
+	ExtensionLoader loader(*db.instance, "overload_extension");
+	loader.RegisterFunction(ScalarFunction(name, {LogicalType::INTEGER}, LogicalType::INTEGER, ReturnArgument));
+
+	const idx_t overload_count = 200;
+	const idx_t reader_count = 4;
+	std::atomic<idx_t> statements {0};
+	std::atomic<idx_t> wrong_results {0};
+	TestThreads readers;
+	for (idx_t reader = 0; reader < reader_count; reader++) {
+		readers.threads.emplace_back([&]() {
+			try {
+				Connection con(db);
+				while (!readers.stop) {
+					auto result = con.Query("SELECT overloaded(42)");
+					if (result->HasError() || result->Collection().GetValue(0, 0) != Value::INTEGER(42)) {
+						wrong_results++;
+					}
+					statements++;
+				}
+			} catch (...) {
+				wrong_results++;
+			}
+		});
+	}
+	for (idx_t i = 0; i < overload_count; i++) {
+		// every overload is added after another statement of the readers
+		auto seen = statements.load();
+		while (statements == seen && wrong_results == 0) {
+			std::this_thread::yield();
+		}
+		loader.AddFunctionOverload(StructOverload(name, "c" + to_string(i)));
+	}
+	readers.Join();
+	REQUIRE(wrong_results == 0);
+	REQUIRE(loader.GetFunction(name).functions.Size() == overload_count + 1);
+}
+#endif
