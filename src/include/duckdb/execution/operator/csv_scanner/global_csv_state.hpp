@@ -40,6 +40,7 @@ struct CSVLocalState : public LocalTableFunctionState {
 	idx_t scanner_idx = 0;
 	CSVIterator iterator;
 	shared_ptr<CSVBufferUsage> buffer_tracker;
+	shared_ptr<CSVBufferUsage> previous_buffer_tracker;
 	shared_ptr<CSVFileScan> file_scan;
 	unique_ptr<StringValueScanner> csv_reader;
 };

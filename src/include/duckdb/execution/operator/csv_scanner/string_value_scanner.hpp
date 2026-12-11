@@ -367,6 +367,8 @@ public:
 
 	//! Variable that manages buffer tracking
 	shared_ptr<CSVBufferUsage> buffer_tracker;
+	//! Retains the previous buffer until the scan has found its start
+	shared_ptr<CSVBufferUsage> previous_buffer_tracker;
 
 private:
 	//! Result of trying to move to the next buffer
@@ -406,6 +408,7 @@ private:
 	bool IsRowValid(CSVIterator &current_iterator) const;
 	ValidRowInfo TryRow(CSVState state, idx_t start_pos, idx_t end_pos) const;
 	bool FirstValueEndsOnQuote(CSVIterator iterator) const;
+	bool StartsAtEscapedCharacter() const;
 
 	StringValueResult result;
 	vector<LogicalType> types;
