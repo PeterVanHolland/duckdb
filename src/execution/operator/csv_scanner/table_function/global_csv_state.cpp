@@ -109,7 +109,8 @@ bool CSVGlobalState::Next(shared_ptr<CSVFileScan> &current_file_ptr, CSVLocalSta
 	if (!initialized) {
 		// initialize the boundary for this file
 		current_boundary = current_file.start_iterator;
-		current_boundary.SetCurrentBoundaryToPosition(single_threaded, current_file.options);
+		current_boundary.SetCurrentBoundaryToPosition(single_threaded, current_file.options,
+		                                              *current_file.buffer_manager);
 		current_buffer_in_use =
 		    make_shared_ptr<CSVBufferUsage>(*current_file.buffer_manager, current_boundary.GetBufferIdx());
 		initialized = true;
