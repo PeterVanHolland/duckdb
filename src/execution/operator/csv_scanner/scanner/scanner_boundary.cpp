@@ -58,6 +58,15 @@ static bool GetBufferSize(CSVBufferManager &buffer_manager, const idx_t buffer_i
 		actual_size = buffer_manager.KnownBufferSize(buffer_idx);
 		return true;
 	}
+	if (buffer_manager.HasPredictableBufferRanges()) {
+		// The extent is known without loading the buffer
+		const auto extent = buffer_manager.GetBufferExtent(buffer_idx);
+		if (!extent.exists) {
+			return false;
+		}
+		actual_size = extent.size;
+		return true;
+	}
 	const auto buffer = buffer_manager.GetBuffer(buffer_idx);
 	if (!buffer) {
 		return false;
