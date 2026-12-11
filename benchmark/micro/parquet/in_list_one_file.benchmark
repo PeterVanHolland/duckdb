@@ -1,0 +1,23 @@
+# name: benchmark/micro/parquet/in_list_one_file.benchmark
+# description: An IN list of 20000 constants on one Parquet file with 3000 row groups of 2048 rows
+# group: [parquet]
+
+name In List One File
+group micro
+subgroup parquet
+
+require parquet
+
+load
+COPY (SELECT range AS id FROM range(6144000)) TO '${BENCHMARK_DIR}/in_list_one_file.parquet' (FORMAT parquet, ROW_GROUP_SIZE 2048);
+SET VARIABLE in_list_sql = (
+	SELECT 'SELECT count(*), sum(id) FROM read_parquet(''${BENCHMARK_DIR}/in_list_one_file.parquet'') WHERE id IN ('
+		|| string_agg((range * 3072 + 7)::VARCHAR, ', ' ORDER BY range) || ')'
+	FROM range(20000)
+);
+
+run
+FROM query(getvariable('in_list_sql'))
+
+result II
+2000	6140942000

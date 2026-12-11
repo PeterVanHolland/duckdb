@@ -126,7 +126,8 @@ TEST_CASE("Optional predicates validate their private argument domain",
 	auto &wrapper = nested ? outer.BindInfoMutable()
 	                             .write()
 	                             .Cast<OptionalFilterFunctionData>()
-	                             .child_filter_expr->Cast<BoundFunctionExpression>()
+	                             .child_filter_expr.write()
+	                             .Cast<BoundFunctionExpression>()
 	                       : outer;
 	auto &private_predicate =
 	    adaptive ? wrapper.BindInfoMutable().write().Cast<SelectivityOptionalFilterFunctionData>().child_filter_expr
@@ -446,6 +447,49 @@ TEST_CASE("Scan filter retention and replacement preserve untouched ownership", 
 	REQUIRE(filters.GetMultiColumnFilters()[0]->Cast<ExpressionFilter>().Equals(*replacement_hint));
 	filters.RetainFilters([](const ExpressionFilter &, array_ptr<const ProjectionIndex>) { return false; });
 	REQUIRE_FALSE(filters.HasFilters());
+}
+
+TEST_CASE("Copies of an optional predicate share its private predicate until one is written",
+          "[optimizer][filter_pushdown]") {
+	auto adaptive = GENERATE(false, true);
+	auto create_filter = [&](bool has_predicate) {
+		unique_ptr<Expression> predicate;
+		if (has_predicate) {
+			predicate =
+			    ExpressionFilter::CreateInExpression(make_uniq<BoundReferenceExpression>(LogicalType::INTEGER, 0ULL),
+			                                         {Value::INTEGER(1), Value::INTEGER(2), Value::INTEGER(3)});
+		}
+		auto expression =
+		    adaptive ? CreateSelectivityOptionalFilterExpression(std::move(predicate), LogicalType::INTEGER, 0.5f, 6)
+		             : CreateOptionalFilterExpression(std::move(predicate), LogicalType::INTEGER);
+		return make_uniq<ExpressionFilter>(std::move(expression));
+	};
+	auto filter = create_filter(true);
+	auto original_predicate = ExpressionFilter::GetOptionalFilterChild(*filter->expr);
+	REQUIRE(original_predicate);
+	auto copy = filter->Copy();
+	REQUIRE(ExpressionFilter::GetOptionalFilterChild(*copy->expr).get() == original_predicate.get());
+	REQUIRE(filter->Equals(*copy));
+	// a filter that was built on its own is equal without sharing
+	auto twin = create_filter(true);
+	REQUIRE(ExpressionFilter::GetOptionalFilterChild(*twin->expr).get() != original_predicate.get());
+	REQUIRE(filter->Equals(*twin));
+	auto empty_filter = create_filter(false);
+	REQUIRE(empty_filter->Equals(*create_filter(false)));
+	REQUIRE_FALSE(empty_filter->Equals(*filter));
+	REQUIRE_FALSE(filter->Equals(*empty_filter));
+	// a write gives the copy a predicate of its own
+	auto written_predicate = ExpressionFilter::GetOptionalFilterChildMutable(*copy->expr);
+	REQUIRE(written_predicate.get() != original_predicate.get());
+	REQUIRE(written_predicate->Equals(*original_predicate));
+	written_predicate->Cast<BoundOperatorExpression>().GetChildrenMutable().pop_back();
+	REQUIRE(ExpressionFilter::GetOptionalFilterChild(*filter->expr).get() == original_predicate.get());
+	REQUIRE(original_predicate->Cast<BoundOperatorExpression>().GetChildren().size() == 4);
+	REQUIRE_FALSE(filter->Equals(*copy));
+	REQUIRE(ExpressionFilter::GetOptionalFilterChildMutable(*copy->expr).get() == written_predicate.get());
+	auto second_copy = filter->Copy();
+	REQUIRE(ExpressionFilter::GetOptionalFilterChild(*second_copy->expr).get() == original_predicate.get());
+	REQUIRE(filter->Equals(*second_copy));
 }
 
 TEST_CASE("Scan filters retain their input bindings through ownership transfers", "[optimizer][filter_pushdown]") {
