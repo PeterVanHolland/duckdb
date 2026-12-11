@@ -1,0 +1,59 @@
+# name: test/sql/copy/csv/parallel/csv_parallel_comment_crlf_buffer_end.test
+# description: A comment that ends at a buffer end of a file with \r\n line ends reads in parallel as with one thread
+# group: [parallel]
+
+statement ok
+SET threads=4
+
+statement ok
+SET VARIABLE crlf = chr(13) || chr(10)
+
+# 511 lines of 8 bytes and 8 bytes that end in a comment fill the first buffer, their line break starts the second
+statement ok
+COPY (SELECT (repeat('1234;7' || getvariable('crlf'), 511) || '#1234567' || getvariable('crlf') || '5;6' ||
+    getvariable('crlf') || '8;9' || getvariable('crlf'))::BLOB) TO '{TEST_DIR}/comment_line.csv' (FORMAT BLOB)
+
+statement ok
+COPY (SELECT (repeat('1234;7' || getvariable('crlf'), 511) || '4;5#4567' || getvariable('crlf') || '5;6' ||
+    getvariable('crlf') || '8;9' || getvariable('crlf'))::BLOB) TO '{TEST_DIR}/comment_behind_values.csv' (FORMAT BLOB)
+
+statement ok
+COPY (SELECT (repeat('123456' || getvariable('crlf'), 511) || '#1234567' || getvariable('crlf') || '5' ||
+    getvariable('crlf') || '8' || getvariable('crlf'))::BLOB) TO '{TEST_DIR}/comment_line_one_column.csv' (FORMAT BLOB)
+
+statement ok
+COPY (SELECT (repeat('123456' || getvariable('crlf'), 511) || '45#34567' || getvariable('crlf') || '5' ||
+    getvariable('crlf') || '8' || getvariable('crlf'))::BLOB) TO '{TEST_DIR}/comment_behind_value_one_column.csv'
+    (FORMAT BLOB)
+
+foreach parallel true false
+
+query II
+SELECT count(*), string_agg(a || ';' || b, ',' ORDER BY a) FILTER (a <> '1234')
+FROM read_csv('{TEST_DIR}/comment_line.csv', auto_detect=false, delim=';', comment='#', quote='', escape='',
+    new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size=4096, parallel={parallel})
+----
+513	5;6,8;9
+
+query II
+SELECT count(*), string_agg(a || ';' || b, ',' ORDER BY a) FILTER (a <> '1234')
+FROM read_csv('{TEST_DIR}/comment_behind_values.csv', auto_detect=false, delim=';', comment='#', quote='', escape='',
+    new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size=4096, parallel={parallel})
+----
+514	4;5,5;6,8;9
+
+query II
+SELECT count(*), string_agg(a, ',' ORDER BY a) FILTER (a <> '123456')
+FROM read_csv('{TEST_DIR}/comment_line_one_column.csv', auto_detect=false, delim=';', comment='#', quote='',
+    escape='', new_line='\r\n', header=false, columns={'a': 'VARCHAR'}, buffer_size=4096, parallel={parallel})
+----
+513	5,8
+
+query II
+SELECT count(*), string_agg(a, ',' ORDER BY a) FILTER (a <> '123456')
+FROM read_csv('{TEST_DIR}/comment_behind_value_one_column.csv', auto_detect=false, delim=';', comment='#', quote='',
+    escape='', new_line='\r\n', header=false, columns={'a': 'VARCHAR'}, buffer_size=4096, parallel={parallel})
+----
+514	45,5,8
+
+endloop

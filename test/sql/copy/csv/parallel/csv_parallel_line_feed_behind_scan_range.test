@@ -1,0 +1,170 @@
+# name: test/sql/copy/csv/parallel/csv_parallel_line_feed_behind_scan_range.test
+# description: The scanner of a range reads the line behind a line feed alone that follows the range in a \r\n file
+# group: [parallel]
+
+statement ok
+SET threads=4
+
+statement ok
+SET VARIABLE lf = chr(10)
+
+statement ok
+SET VARIABLE crlf = chr(13) || chr(10)
+
+# 511 lines of 8 bytes and 8 more bytes fill 4096 bytes, the next byte is a line feed alone
+statement ok
+COPY (SELECT (repeat('1234;7' || getvariable('crlf'), 511) || '123456;7' || getvariable('lf') || '5;6' ||
+    getvariable('crlf') || '8;9' || getvariable('crlf'))::BLOB) TO '{TEST_DIR}/row_then_lf.csv' (FORMAT BLOB)
+
+statement ok
+COPY (SELECT (repeat('1234;7' || getvariable('crlf'), 511) || '1234567;' || getvariable('lf') || '5;6' ||
+    getvariable('crlf') || '8;9' || getvariable('crlf'))::BLOB) TO '{TEST_DIR}/empty_value_then_lf.csv' (FORMAT BLOB)
+
+statement ok
+COPY (SELECT (repeat('1234;7' || getvariable('crlf'), 511) || '#1234567' || getvariable('lf') || '5;6' ||
+    getvariable('crlf') || '8;9' || getvariable('crlf'))::BLOB) TO '{TEST_DIR}/comment_then_lf.csv' (FORMAT BLOB)
+
+# 512 complete lines fill 4096 bytes, an empty line that is a line feed alone follows
+statement ok
+COPY (SELECT (repeat('1234;7' || getvariable('crlf'), 512) || getvariable('lf') || '5;6' || getvariable('crlf') ||
+    '8;9' || getvariable('crlf'))::BLOB) TO '{TEST_DIR}/empty_line.csv' (FORMAT BLOB)
+
+# the second range of 4096 bytes holds one line start, its row ends at the line feed alone behind the range
+statement ok
+COPY (SELECT (repeat('1234;7' || getvariable('crlf'), 512) || '5;6' || getvariable('crlf') || repeat('x', 4089) ||
+    ';7' || getvariable('lf') || '8;9' || getvariable('crlf'))::BLOB) TO '{TEST_DIR}/long_row_then_lf.csv' (FORMAT BLOB)
+
+statement ok
+COPY (SELECT (repeat('123456' || getvariable('crlf'), 512) || getvariable('lf') || '5' || getvariable('crlf') || '6' ||
+    getvariable('crlf'))::BLOB) TO '{TEST_DIR}/empty_line_one_column.csv' (FORMAT BLOB)
+
+statement ok
+COPY (SELECT (repeat('123456' || getvariable('crlf'), 512) || getvariable('lf') || getvariable('lf') || '5' ||
+    getvariable('crlf') || '6' || getvariable('crlf'))::BLOB) TO '{TEST_DIR}/empty_lines_one_column.csv' (FORMAT BLOB)
+
+statement ok
+COPY (SELECT (repeat('123456' || getvariable('crlf'), 512) || getvariable('lf'))::BLOB)
+    TO '{TEST_DIR}/empty_line_at_end_one_column.csv' (FORMAT BLOB)
+
+# 2047 rows and one more fill 16384 bytes and a chunk, the row behind the line feed goes to the next chunk
+statement ok
+COPY (SELECT (repeat('1234;7' || getvariable('crlf'), 2047) || '123456;7' || getvariable('lf') || '5;6' ||
+    getvariable('crlf') || '8;9' || getvariable('crlf'))::BLOB) TO '{TEST_DIR}/row_then_lf_full_chunk.csv' (FORMAT BLOB)
+
+# the line behind the line feed is an empty line, the scanner reads no further
+statement ok
+COPY (SELECT (repeat('1234;7' || getvariable('crlf'), 2047) || '123456;7' || getvariable('lf') || getvariable('lf') ||
+    '5;6' || getvariable('crlf') || '8;9' || getvariable('crlf'))::BLOB)
+    TO '{TEST_DIR}/row_then_lfs_full_chunk.csv' (FORMAT BLOB)
+
+# 2047 rows fill 16384 bytes, the row of the empty line fills the chunk
+statement ok
+COPY (SELECT (repeat('123456' || getvariable('crlf'), 2046) || '12345678901234' || getvariable('crlf') ||
+    getvariable('lf') || '5' || getvariable('crlf') || '6' || getvariable('crlf'))::BLOB)
+    TO '{TEST_DIR}/empty_line_one_column_full_chunk.csv' (FORMAT BLOB)
+
+foreach parallel true false
+
+# byte 4096 starts a buffer, or a scan range inside a buffer
+foreach sizes buffer_size=4096 buffer_size=16384,max_line_size=4096
+
+query III
+SELECT count(*), count(b), string_agg(a || ';' || coalesce(b, 'NULL'), ',' ORDER BY a) FILTER (a <> '1234')
+FROM read_csv('{TEST_DIR}/row_then_lf.csv', auto_detect=false, delim=';', comment='#', quote='', escape='',
+    new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, strict_mode=false, {sizes},
+    parallel={parallel})
+----
+514	514	123456;7,5;6,8;9
+
+# an empty last value and a comment collect no text that would carry the line across the buffers
+foreach strict true false
+
+query III
+SELECT count(*), count(b), string_agg(a || ';' || coalesce(b, 'NULL'), ',' ORDER BY a) FILTER (a <> '1234')
+FROM read_csv('{TEST_DIR}/empty_value_then_lf.csv', auto_detect=false, delim=';', comment='#', quote='', escape='',
+    new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, strict_mode={strict}, {sizes},
+    parallel={parallel})
+----
+514	513	1234567;NULL,5;6,8;9
+
+query III
+SELECT count(*), count(b), string_agg(a || ';' || coalesce(b, 'NULL'), ',' ORDER BY a) FILTER (a <> '1234')
+FROM read_csv('{TEST_DIR}/comment_then_lf.csv', auto_detect=false, delim=';', comment='#', quote='', escape='',
+    new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, strict_mode={strict}, {sizes},
+    parallel={parallel})
+----
+513	513	5;6,8;9
+
+endloop
+
+query III
+SELECT count(*), count(b), string_agg(a || ';' || coalesce(b, 'NULL'), ',' ORDER BY a) FILTER (a <> '1234')
+FROM read_csv('{TEST_DIR}/empty_line.csv', auto_detect=false, delim=';', comment='#', quote='', escape='',
+    new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, strict_mode=false, {sizes},
+    parallel={parallel})
+----
+514	514	5;6,8;9
+
+# the scanner that looks for the line start of the second range holds one row
+query III
+SELECT count(*), count(*) FILTER (length(a) = 4089 AND b = '7'), string_agg(a || ';' || b, ',' ORDER BY a)
+    FILTER (length(a) = 1)
+FROM read_csv('{TEST_DIR}/long_row_then_lf.csv', auto_detect=false, delim=';', comment='#', quote='', escape='',
+    new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, strict_mode=false, {sizes},
+    parallel={parallel})
+----
+515	1	5;6,8;9
+
+# the empty line of a single column is a row
+query III
+SELECT count(*), count(a), string_agg(a, ',' ORDER BY a) FILTER (a <> '123456')
+FROM read_csv('{TEST_DIR}/empty_line_one_column.csv', auto_detect=false, delim=';', quote='', escape='',
+    new_line='\r\n', header=false, columns={'a': 'VARCHAR'}, strict_mode=false, {sizes}, parallel={parallel})
+----
+515	514	5,6
+
+query III
+SELECT count(*), count(a), string_agg(a, ',' ORDER BY a) FILTER (a <> '123456')
+FROM read_csv('{TEST_DIR}/empty_lines_one_column.csv', auto_detect=false, delim=';', quote='', escape='',
+    new_line='\r\n', header=false, columns={'a': 'VARCHAR'}, strict_mode=false, {sizes}, parallel={parallel})
+----
+516	514	5,6
+
+query II
+SELECT count(*), count(a)
+FROM read_csv('{TEST_DIR}/empty_line_at_end_one_column.csv', auto_detect=false, delim=';', quote='', escape='',
+    new_line='\r\n', header=false, columns={'a': 'VARCHAR'}, strict_mode=false, {sizes}, parallel={parallel})
+----
+513	512
+
+endloop
+
+# byte 16384 starts a buffer, or a scan range inside a buffer
+foreach sizes buffer_size=16384 buffer_size=65536,max_line_size=16384
+
+query III
+SELECT count(*), count(b), string_agg(a || ';' || coalesce(b, 'NULL'), ',' ORDER BY a) FILTER (a <> '1234')
+FROM read_csv('{TEST_DIR}/row_then_lf_full_chunk.csv', auto_detect=false, delim=';', comment='#', quote='',
+    escape='', new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, strict_mode=false, {sizes},
+    parallel={parallel})
+----
+2050	2050	123456;7,5;6,8;9
+
+query III
+SELECT count(*), count(b), string_agg(a || ';' || coalesce(b, 'NULL'), ',' ORDER BY a) FILTER (a <> '1234')
+FROM read_csv('{TEST_DIR}/row_then_lfs_full_chunk.csv', auto_detect=false, delim=';', comment='#', quote='',
+    escape='', new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, strict_mode=false, {sizes},
+    parallel={parallel})
+----
+2050	2050	123456;7,5;6,8;9
+
+query III
+SELECT count(*), count(a), string_agg(a, ',' ORDER BY a) FILTER (a <> '123456')
+FROM read_csv('{TEST_DIR}/empty_line_one_column_full_chunk.csv', auto_detect=false, delim=';', quote='', escape='',
+    new_line='\r\n', header=false, columns={'a': 'VARCHAR'}, strict_mode=false, {sizes}, parallel={parallel})
+----
+2050	2049	12345678901234,5,6
+
+endloop
+
+endloop
