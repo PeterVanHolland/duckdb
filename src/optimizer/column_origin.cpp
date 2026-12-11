@@ -48,7 +48,8 @@ optional<TableColumnOrigin> ColumnOriginHelper::GetTableColumnOrigin(LogicalOper
 	if (op.type == LogicalOperatorType::LOGICAL_GET) {
 		auto &get = op.Cast<LogicalGet>();
 		auto table = get.GetTable();
-		if (!table || !get.children.empty() || !get.scan_partition_indices.empty() ||
+		// a time travel scan reads other rows than the table it names
+		if (!table || get.at_clause || !get.children.empty() || !get.scan_partition_indices.empty() ||
 		    (!allow_filtered && (get.extra_info.sample_options || get.table_filters.HasFilters() ||
 		                         (get.dynamic_filters && get.dynamic_filters->HasFilters())))) {
 			return nullopt;
