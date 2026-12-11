@@ -102,6 +102,10 @@ BoundStatement Binder::Bind(ExpressionListRef &expr) {
 				if (bound_expr->GetReturnType() != binder.target_type) {
 					bound_expr = BoundCastExpression::AddCastToType(context, std::move(bound_expr), binder.target_type);
 				}
+			} else if (value_expr->GetExpressionType() == ExpressionType::VALUE_DEFAULT &&
+			           val_idx < expr.bound_defaults.size() && expr.bound_defaults[val_idx]) {
+				bound_expr = BoundCastExpression::AddCastToType(context, expr.bound_defaults[val_idx]->Copy(),
+				                                                binder.target_type);
 			} else {
 				bound_expr = binder.Bind(value_expr);
 			}
