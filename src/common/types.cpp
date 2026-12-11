@@ -771,8 +771,9 @@ LogicalTypeId TransformStringToLogicalTypeId(const string &str) {
 }
 
 LogicalType TransformStringToLogicalType(const string &str, ClientContext &context,
-                                         optional_ptr<const DecimalWidthLimit> decimal_width_limit) {
-	return TypeManager::Get(context).ParseLogicalType(str, context, decimal_width_limit);
+                                         optional_ptr<const DecimalWidthLimit> decimal_width_limit,
+                                         optional_ptr<Binder> binder) {
+	return TypeManager::Get(context).ParseLogicalType(str, context, decimal_width_limit, binder);
 }
 
 bool LogicalType::IsIntegral() const {

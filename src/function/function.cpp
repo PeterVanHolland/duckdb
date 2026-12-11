@@ -818,4 +818,9 @@ DecimalWidthLimit BindFunctionInput::GetDecimalWidthLimit() const {
 	return DecimalWidthLimit::FromSetting(context);
 }
 
+LogicalType BindFunctionInput::ParseLogicalType(const string &type_str) const {
+	const auto limit = GetDecimalWidthLimit();
+	return TransformStringToLogicalType(type_str, context, &limit, binder);
+}
+
 } // namespace duckdb
