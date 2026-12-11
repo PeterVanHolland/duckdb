@@ -99,6 +99,7 @@ void CSVLocalState::Materialize() {
 	    make_uniq<StringValueScanner>(scanner_idx, file_scan->buffer_manager, file_scan->state_machine,
 	                                  file_scan->error_handler, file_scan, false, iterator, STANDARD_VECTOR_SIZE, true);
 	csv_reader->buffer_tracker = std::move(buffer_tracker);
+	csv_reader->previous_buffer_tracker = std::move(previous_buffer_tracker);
 	file_scan.reset();
 	claim_state = ClaimState::MATERIALIZED;
 }
@@ -119,7 +120,12 @@ bool CSVGlobalState::Next(shared_ptr<CSVFileScan> &current_file_ptr, CSVLocalSta
 			return false;
 		}
 	}
+	lstate.previous_buffer_tracker.reset();
 	if (!current_buffer_in_use || current_buffer_in_use->buffer_idx != current_boundary.GetBufferIdx()) {
+		if (current_file.state_machine->state_machine_options.UnquotedEscape()) {
+			// The scan that starts a buffer can read the end of the previous one
+			lstate.previous_buffer_tracker = std::move(current_buffer_in_use);
+		}
 		current_buffer_in_use =
 		    make_shared_ptr<CSVBufferUsage>(*current_file.buffer_manager, current_boundary.GetBufferIdx());
 	}
