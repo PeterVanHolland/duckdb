@@ -1501,10 +1501,8 @@ void StringValueScanner::ProcessOverBufferValue() {
 	for (; iterator.pos.buffer_pos < cur_buffer_handle->actual_size; iterator.pos.buffer_pos++) {
 		state_machine->Transition(states, buffer_handle_ptr[iterator.pos.buffer_pos]);
 		if (states.EmptyLine()) {
-			if (state_machine->dialect_options.num_cols == 1) {
-				break;
-			}
-			continue;
+			// the regular scan reads the lines behind an empty line
+			break;
 		}
 		if (states.NewRow() || states.NewValue()) {
 			break;
@@ -1524,6 +1522,14 @@ void StringValueScanner::ProcessOverBufferValue() {
 			result.InvalidState(result);
 		}
 		j++;
+	}
+	if (states.EmptyLine() && state_machine->dialect_options.num_cols != 1 && result.cur_col_id == 0 &&
+	    !result.comment) {
+		// an empty line of a file with several columns holds no value and ends no row
+		result.EmptyLine(result, iterator.pos.buffer_pos);
+		iterator.pos.buffer_pos++;
+		lines_read++;
+		return;
 	}
 	if (cur_buffer_handle->is_last_buffer && iterator.pos.buffer_pos >= cur_buffer_handle->actual_size &&
 	    states.IsQuotedCurrent() && state_machine->dialect_options.state_machine_options.strict_mode.GetValue()) {
@@ -1644,6 +1650,8 @@ void StringValueScanner::ProcessOverBufferValue() {
 		} else {
 			result.AddRowInternal();
 		}
+		lines_read++;
+	} else if (states.EmptyLine()) {
 		lines_read++;
 	}
 

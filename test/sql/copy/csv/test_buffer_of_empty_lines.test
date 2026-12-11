@@ -1,0 +1,183 @@
+# name: test/sql/copy/csv/test_buffer_of_empty_lines.test
+# description: Empty lines at the start of a buffer add no value and no row to a file with several columns
+# group: [csv]
+
+# two rows with twelve empty lines between them
+statement ok
+COPY (SELECT ('a,b' || repeat(chr(10), 13) || 'c,d' || chr(10))::BLOB) TO '{TEST_DIR}/buffer_of_empty_lines.csv'
+(FORMAT BLOB);
+
+query II
+SELECT * FROM read_csv('{TEST_DIR}/buffer_of_empty_lines.csv', auto_detect=false, header=false, delim=',', quote='',
+escape='', new_line='\n', columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, parallel=false)
+----
+a	b
+c	d
+
+# the second buffer of 8 bytes holds line feeds only
+query II
+SELECT * FROM read_csv('{TEST_DIR}/buffer_of_empty_lines.csv', auto_detect=false, header=false, delim=',', quote='',
+escape='', new_line='\n', columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, max_line_size=8, buffer_size=8, parallel=false)
+----
+a	b
+c	d
+
+foreach option strict_mode=false ignore_errors=true null_padding=true
+
+query II
+SELECT * FROM read_csv('{TEST_DIR}/buffer_of_empty_lines.csv', auto_detect=false, header=false, delim=',', quote='',
+escape='', new_line='\n', columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, max_line_size=8, buffer_size=8, parallel=false,
+{option})
+----
+a	b
+c	d
+
+endloop
+
+# a column that is not read is not counted for the empty lines either
+query I
+SELECT b FROM read_csv('{TEST_DIR}/buffer_of_empty_lines.csv', auto_detect=false, header=false, delim=',', quote='',
+escape='', new_line='\n', columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, max_line_size=8, buffer_size=8, parallel=false)
+----
+b
+d
+
+query I
+SELECT b FROM read_csv('{TEST_DIR}/buffer_of_empty_lines.csv', auto_detect=false, header=false, delim=',', quote='',
+escape='', new_line='\n', columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, max_line_size=8, buffer_size=8, parallel=false,
+strict_mode=false)
+----
+b
+d
+
+# other sizes whose second buffer holds line feeds only
+foreach buf 4 6
+
+query II
+SELECT * FROM read_csv('{TEST_DIR}/buffer_of_empty_lines.csv', auto_detect=false, header=false, delim=',', quote='',
+escape='', new_line='\n', columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, max_line_size={buf}, buffer_size={buf},
+parallel=false)
+----
+a	b
+c	d
+
+endloop
+
+# the second buffer starts with empty lines and ends inside the first value of the next row
+statement ok
+COPY (SELECT ('a,b' || repeat(chr(10), 12) || 'c,d' || chr(10))::BLOB) TO '{TEST_DIR}/value_behind_empty_lines.csv'
+(FORMAT BLOB);
+
+query II
+SELECT * FROM read_csv('{TEST_DIR}/value_behind_empty_lines.csv', auto_detect=false, header=false, delim=',',
+quote='', escape='', new_line='\n', columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, max_line_size=8, buffer_size=8,
+parallel=false)
+----
+a	b
+c	d
+
+query II
+SELECT * FROM read_csv('{TEST_DIR}/value_behind_empty_lines.csv', auto_detect=false, header=false, delim=',',
+quote='', escape='', new_line='\n', columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, max_line_size=8, buffer_size=8,
+parallel=false, strict_mode=false)
+----
+a	b
+c	d
+
+query I
+SELECT b FROM read_csv('{TEST_DIR}/value_behind_empty_lines.csv', auto_detect=false, header=false, delim=',',
+quote='', escape='', new_line='\n', columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, max_line_size=8, buffer_size=8,
+parallel=false)
+----
+b
+d
+
+# an empty line that starts a buffer counts for the line number of a later error
+statement ok
+COPY (SELECT ('1,2' || repeat(chr(10), 13) || '3,x' || chr(10))::BLOB) TO '{TEST_DIR}/error_behind_empty_lines.csv'
+(FORMAT BLOB);
+
+statement error
+SELECT * FROM read_csv('{TEST_DIR}/error_behind_empty_lines.csv', auto_detect=false, header=false, delim=',',
+quote='', escape='', new_line='\n', columns={'a': 'BIGINT', 'b': 'BIGINT'}, max_line_size=8, buffer_size=8,
+parallel=false)
+----
+CSV Error on Line: 14
+
+statement ok
+COPY (SELECT ('1' || repeat(chr(10), 13) || 'x' || chr(10))::BLOB) TO '{TEST_DIR}/error_behind_empty_lines_one.csv'
+(FORMAT BLOB);
+
+statement error
+SELECT * FROM read_csv('{TEST_DIR}/error_behind_empty_lines_one.csv', auto_detect=false, header=false, delim=',',
+quote='', escape='', new_line='\n', columns={'a': 'BIGINT'}, max_line_size=8, buffer_size=8, parallel=false)
+----
+CSV Error on Line: 14
+
+# the file ends with empty lines, the last two buffers hold line feeds only
+statement ok
+COPY (SELECT ('a,b' || repeat(chr(10), 14))::BLOB) TO '{TEST_DIR}/trailing_empty_lines.csv' (FORMAT BLOB);
+
+query II
+SELECT * FROM read_csv('{TEST_DIR}/trailing_empty_lines.csv', auto_detect=false, header=false, delim=',', quote='',
+escape='', new_line='\n', columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, max_line_size=8, buffer_size=8, parallel=false)
+----
+a	b
+
+# every buffer is the boundary of a scan of its own
+statement ok
+SET threads=4
+
+query II
+SELECT * FROM read_csv('{TEST_DIR}/trailing_empty_lines.csv', auto_detect=false, header=false, delim=',', quote='',
+escape='', new_line='\n', columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, max_line_size=8, buffer_size=8)
+----
+a	b
+
+# the same two rows with \r\n, a buffer starts with the line feed of a split \r\n and an empty line
+statement ok
+COPY (SELECT ('a,b' || repeat(chr(13) || chr(10), 13) || 'c,d' || chr(13) || chr(10))::BLOB)
+TO '{TEST_DIR}/buffer_of_empty_lines_crlf.csv' (FORMAT BLOB);
+
+foreach buf 8 10
+
+query II
+SELECT * FROM read_csv('{TEST_DIR}/buffer_of_empty_lines_crlf.csv', auto_detect=false, header=false, delim=',',
+quote='', escape='', new_line='\r\n', columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, max_line_size={buf},
+buffer_size={buf}, parallel=false)
+----
+a	b
+c	d
+
+endloop
+
+# three rows, the empty line behind the second row starts the second buffer
+statement ok
+COPY (SELECT ('a,b' || chr(10) || 'c,d' || repeat(chr(10), 2) || 'e,f' || chr(10))::BLOB)
+TO '{TEST_DIR}/row_behind_empty_line.csv' (FORMAT BLOB);
+
+# these options skip the check of the scan ranges, each row must come back once
+foreach option ignore_errors store_rejects
+
+statement ok
+CREATE TABLE {option}_rows AS SELECT * FROM read_csv('{TEST_DIR}/row_behind_empty_line.csv', auto_detect=false,
+header=false, delim=',', quote='', escape='', new_line='\n', columns={'a': 'VARCHAR', 'b': 'VARCHAR'},
+max_line_size=8, buffer_size=8, {option}=true);
+
+query II
+SELECT * FROM {option}_rows ORDER BY ALL
+----
+a	b
+c	d
+e	f
+
+endloop
+
+# both counts match the count of parallel=false, no reject is recorded
+query IIII
+SELECT (SELECT count(*) FROM ignore_errors_rows), (SELECT count(*) FROM store_rejects_rows),
+(SELECT count(*) FROM read_csv('{TEST_DIR}/row_behind_empty_line.csv', auto_detect=false, header=false, delim=',',
+quote='', escape='', new_line='\n', columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, max_line_size=8, buffer_size=8,
+parallel=false)), (SELECT count(*) FROM reject_errors)
+----
+3	3	3	0
