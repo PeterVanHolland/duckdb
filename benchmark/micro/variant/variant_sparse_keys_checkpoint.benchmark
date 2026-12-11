@@ -1,0 +1,18 @@
+# name: benchmark/micro/variant/variant_sparse_keys_checkpoint.benchmark
+# description: Checkpoint a table of VARIANT objects that hold one key in common and one key out of 500
+# group: [variant]
+
+name variant_sparse_keys_checkpoint
+group variant
+storage persistent v2.0.0
+
+require json
+
+load
+CREATE TEMPORARY TABLE src AS
+SELECT ('{"common": ' || i || ', "k' || (i % 500) || '": ' || (i % 7) || '}')::JSON::VARIANT AS v
+FROM range(200000) t(i);
+
+run
+CREATE OR REPLACE TABLE tbl AS FROM src;
+CHECKPOINT;
