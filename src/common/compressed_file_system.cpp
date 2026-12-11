@@ -5,6 +5,9 @@
 
 namespace duckdb {
 
+//! Compressed data of remote files is read in chunks of this size, so they take few requests
+static constexpr idx_t REMOTE_READ_IN_BUF_SIZE = 16777216;
+
 StreamWrapper::~StreamWrapper() {
 }
 
@@ -59,18 +62,23 @@ CompressedFile::~CompressedFile() {
 	}
 }
 
-void CompressedFile::Initialize(QueryContext context, bool write) {
+void CompressedFile::Initialize(Context &context, bool write) {
 	Clear();
 	initialized = false;
 
-	this->context = context;
+	this->context = &context;
 	this->write = write;
 	stream_data.in_buf_size = compressed_fs.InBufferSize();
+	if (!write && FileSystem::IsRemoteFile(child_handle->path)) {
+		stream_data.in_buf_size = MaxValue<idx_t>(
+		    stream_data.in_buf_size, MinValue<idx_t>(REMOTE_READ_IN_BUF_SIZE, child_handle->GetFileSize()));
+	}
 	stream_data.out_buf_size = compressed_fs.OutBufferSize();
-	stream_data.in_buff = make_unsafe_uniq_array<data_t>(stream_data.in_buf_size);
+	auto &allocator = BufferAllocator::Get(context);
+	stream_data.in_buff = allocator.Allocate(stream_data.in_buf_size);
 	stream_data.in_buff_start = stream_data.in_buff.get();
 	stream_data.in_buff_end = stream_data.in_buff.get();
-	stream_data.out_buff = make_unsafe_uniq_array<data_t>(stream_data.out_buf_size);
+	stream_data.out_buff = allocator.Allocate(stream_data.out_buf_size);
 	stream_data.out_buff_start = stream_data.out_buff.get();
 	stream_data.out_buff_end = stream_data.out_buff.get();
 
@@ -80,6 +88,11 @@ void CompressedFile::Initialize(QueryContext context, bool write) {
 	stream_wrapper = compressed_fs.CreateStream();
 	stream_wrapper->Initialize(context, *this, write);
 	initialized = true;
+}
+
+void CompressedFile::AddConsumedBytes(idx_t bytes) {
+	compressed_bytes_read += bytes;
+	compressed_bytes_consumed.fetch_add(bytes, std::memory_order_relaxed);
 }
 
 idx_t CompressedFile::GetProgress() {
@@ -120,7 +133,7 @@ int64_t CompressedFile::ReadData(void *buffer, int64_t remaining) {
 			// empty input buffer: refill from the start
 			stream_data.in_buff_start = stream_data.in_buff.get();
 			stream_data.in_buff_end = stream_data.in_buff_start;
-			auto sz = child_handle->Read(context, stream_data.in_buff.get(), stream_data.in_buf_size);
+			auto sz = child_handle->Read(*context, stream_data.in_buff.get(), stream_data.in_buf_size);
 			if (sz <= 0) {
 				stream_wrapper->FinalizeRead(stream_data);
 				stream_wrapper.reset();
@@ -150,7 +163,7 @@ int64_t CompressedFile::WriteData(data_ptr_t buffer, int64_t nr_bytes) {
 }
 
 // Clear does most of the heavy lifting of a close, but leaves the child_handle intact. Specifically it is separated out
-// to support upstream Reset() calls from the FileSystem, which should tear down / reset ephemeral state but leave
+// to support upstream Reset() calls from the BaseFileSystem, which should tear down / reset ephemeral state but leave
 // persistent state (child_handle) intact.
 void CompressedFile::Clear() {
 	if (stream_wrapper) {
@@ -161,8 +174,8 @@ void CompressedFile::Clear() {
 }
 
 void CompressedFile::ResetStreamData() {
-	stream_data.in_buff.reset();
-	stream_data.out_buff.reset();
+	stream_data.in_buff.Reset();
+	stream_data.out_buff.Reset();
 	stream_data.out_buff_start = nullptr;
 	stream_data.out_buff_end = nullptr;
 	stream_data.in_buff_start = nullptr;
@@ -230,8 +243,8 @@ int64_t CompressedFileSystem::Write(FileHandle &handle, void *buffer, int64_t nr
 void CompressedFileSystem::Reset(FileHandle &handle) {
 	auto &compressed_file = handle.Cast<CompressedFile>();
 	compressed_file.child_handle->Reset();
-	// Preserve the query context across a reset so re-reads (e.g. the scan after the CSV sniffer) stay attributed.
-	compressed_file.Initialize(compressed_file.context, compressed_file.write);
+	// Preserve the context across a reset so re-reads (e.g. the scan after the CSV sniffer) stay attributed.
+	compressed_file.Initialize(*compressed_file.context, compressed_file.write);
 }
 
 int64_t CompressedFileSystem::GetFileSize(FileHandle &handle) {

@@ -17,7 +17,19 @@ unique_ptr<LogicalOperator> LogicalExplain::CreateSQLResult(ClientContext &conte
 	D_ASSERT(explain_type == ExplainType::EXPLAIN_SQL);
 	D_ASSERT(children.size() == 1);
 	LogicalPlanSQLExportOptions options;
-	options.output_names = sql_output_names;
+	switch (children[0]->type) {
+	case LogicalOperatorType::LOGICAL_INSERT:
+	case LogicalOperatorType::LOGICAL_UPDATE:
+	case LogicalOperatorType::LOGICAL_DELETE:
+	case LogicalOperatorType::LOGICAL_MERGE_INTO:
+	case LogicalOperatorType::LOGICAL_CREATE_TABLE:
+	case LogicalOperatorType::LOGICAL_COPY_TO_FILE:
+		// a data-modifying statement reports a change count; that is not a projection of the generated SQL
+		break;
+	default:
+		options.output_names = sql_output_names;
+		break;
+	}
 	auto exported = LogicalPlanSQLExporter::Export(context, *children[0], options);
 	if (exported.HasError()) {
 		auto &issue = exported.GetIssues()[0];
@@ -27,7 +39,8 @@ unique_ptr<LogicalOperator> LogicalExplain::CreateSQLResult(ClientContext &conte
 			if (construct.function) {
 				auto &function = *construct.function;
 				if (function.name != "logical_source") {
-					message = StringUtil::Format("EXPLAIN (SQL) cannot render table function \"%s\".", function.name);
+					message = StringUtil::Format("EXPLAIN (SQL) cannot render table function \"%s\".",
+					                             function.name.GetIdentifierName());
 				}
 			}
 		}

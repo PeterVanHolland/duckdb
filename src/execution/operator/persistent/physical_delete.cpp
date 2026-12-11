@@ -8,6 +8,7 @@
 #include "duckdb/common/vector_size.hpp"
 #include "duckdb/execution/expression_executor.hpp"
 #include "duckdb/execution/index/bound_index.hpp"
+#include "duckdb/execution/row_id_deduplicator.hpp"
 #include "duckdb/storage/data_table.hpp"
 #include "duckdb/storage/table/delete_state.hpp"
 #include "duckdb/storage/table/scan_state.hpp"
@@ -30,7 +31,7 @@ PhysicalDelete::PhysicalDelete(PhysicalPlan &physical_plan, vector<LogicalType> 
 class DeleteGlobalState : public GlobalSinkState {
 public:
 	explicit DeleteGlobalState(ClientContext &context, const vector<LogicalType> &return_types, DuckTableEntry &table,
-	                           const vector<unique_ptr<BoundConstraint>> &bound_constraints)
+	                           const vector<unique_ptr<BoundConstraint>> &bound_constraints, bool return_chunk)
 	    : deleted_count(0), return_collection(context, return_types), has_unique_indexes(false) {
 		// We need to append deletes to the local delete-ART.
 		auto &storage = table.GetStorage();
@@ -38,17 +39,20 @@ public:
 			storage.InitializeLocalStorage(delete_index_append_state, table, context, bound_constraints);
 			has_unique_indexes = true;
 		}
+		if (return_chunk) {
+			deleted_rows = make_uniq<RowIdDeduplicator>(context, vector<LogicalType> {LogicalType::ROW_TYPE});
+		}
 	}
 
-	//! Protects deleted_row_ids and return_collection Combine()
+	//! Protects deleted_rows and return_collection Combine()
 	annotated_mutex return_lock;
 	//! Conservatively protect delete-index maintenance (unique indexes)
 	annotated_mutex index_lock;
 
 	atomic<idx_t> deleted_count;
 	ColumnDataCollection return_collection;
-	//! Global set of deleted row_ids (for cross-thread dedup in Sink; only accessed under return_lock)
-	unordered_set<row_t> deleted_row_ids DUCKDB_GUARDED_BY(return_lock);
+	//! Global deleted row_ids (for cross-thread dedup in Sink; only accessed under return_lock)
+	unique_ptr<RowIdDeduplicator> deleted_rows DUCKDB_GUARDED_BY(return_lock);
 	LocalAppendState delete_index_append_state;
 	bool has_unique_indexes;
 };
@@ -58,21 +62,16 @@ public:
 	DeleteLocalState(ClientContext &context, TableCatalogEntry &table,
 	                 const vector<unique_ptr<BoundConstraint>> &bound_constraints,
 	                 const vector<LogicalType> &return_types, bool return_chunk) {
-		// For RETURNING: use operator's return types (may include virtual columns)
-		// For non-RETURNING with indexes: use table types for index updates
-		auto types = return_chunk ? return_types : table.GetTypes();
-		auto initialize = vector<bool>(types.size(), false);
-		delete_chunk.Initialize(Allocator::Get(context), types, initialize);
-
 		auto &storage = table.GetStorage();
 		delete_state = storage.InitializeDelete(table, context, bound_constraints);
 
 		if (return_chunk) {
 			// Collect RETURNING rows per-thread, merge into global in Combine()
 			return_collection = make_uniq<ColumnDataCollection>(context, return_types);
-			// Per-thread set of deleted row_ids (filters intra-thread duplicates lock-free)
-			deleted_row_ids = make_uniq<unordered_set<row_t>>();
-			// Reusable buffer for global-pass selection to avoid per-chunk allocation
+			// Per-thread deleted row_ids (filters intra-thread duplicates lock-free)
+			deleted_rows = make_uniq<RowIdDeduplicator>(context, vector<LogicalType> {LogicalType::ROW_TYPE});
+			// Reusable buffers for the global pass to avoid per-chunk allocation
+			global_sel.Initialize(STANDARD_VECTOR_SIZE);
 			final_sel.Initialize(STANDARD_VECTOR_SIZE);
 		}
 	}
@@ -81,8 +80,9 @@ public:
 	DataChunk delete_chunk;
 	unique_ptr<TableDeleteState> delete_state;
 	unique_ptr<ColumnDataCollection> return_collection;
-	unique_ptr<unordered_set<row_t>> deleted_row_ids;
-	//! Reusable selection for global row_id pass (avoids allocation in Sink hot path)
+	unique_ptr<RowIdDeduplicator> deleted_rows;
+	//! Reusable selections for the global row_id pass (avoids allocation in Sink hot path)
+	SelectionVector global_sel;
 	SelectionVector final_sel;
 };
 
@@ -101,51 +101,44 @@ SinkResultType PhysicalDelete::Sink(ExecutionContext &context, DataChunk &chunk,
 	}
 
 	auto types = table.GetTypes();
-	l_state.delete_chunk.Reset();
+	if (l_state.delete_chunk.ColumnCount() == 0) {
+		// For RETURNING: use operator's return types (may include virtual columns)
+		// For non-RETURNING with indexes: use table types for index updates
+		l_state.delete_chunk.InitializeEmpty(return_chunk ? GetTypes() : types);
+	}
 
 	SelectionVector delete_sel(chunk.size());
 	idx_t delete_count = chunk.size();
 	Vector delete_row_ids(Vector::Ref(row_ids));
 
-	// If RETURNING is enabled, deduplicate row_ids: per-thread set (lock-free) then global set (batched lock).
+	// If RETURNING is enabled, deduplicate row_ids: per-thread pass (lock-free) then global pass (batched lock).
+	// Both passes use buffer-managed hash tables so the set of deleted row ids counts against the memory limit.
 	if (return_chunk) {
-		D_ASSERT(l_state.deleted_row_ids);
-		auto flat_ids = FlatVector::GetData<row_t>(row_ids);
-		idx_t count = 0;
-		for (idx_t i = 0; i < chunk.size(); i++) {
-			auto row_id = flat_ids[i];
-			if (l_state.deleted_row_ids->insert(row_id).second) {
-				delete_sel.set_index(count++, i);
-			}
-		}
+		D_ASSERT(l_state.deleted_rows);
+		idx_t count = l_state.deleted_rows->Register(row_ids, chunk.size(), delete_sel);
 		if (count == 0) {
 			return SinkResultType::NEED_MORE_INPUT;
 		}
+		// the global pass only sees the rows that are new to this thread
+		Vector local_new_row_ids(Vector::Ref(row_ids));
+		local_new_row_ids.Slice(row_ids, delete_sel, count);
 		{
 			annotated_lock_guard<annotated_mutex> guard(g_state.return_lock);
-			idx_t final_count = 0;
-			unique_ptr<SelectionVector> large_sel;
-			SelectionVector *write_sel = (count <= STANDARD_VECTOR_SIZE) ? &l_state.final_sel : nullptr;
-			if (!write_sel) {
-				large_sel = make_uniq<SelectionVector>(chunk.size());
-				write_sel = large_sel.get();
+			D_ASSERT(g_state.deleted_rows);
+			if (l_state.global_sel.Capacity() < count) {
+				l_state.global_sel.Initialize(count);
+				l_state.final_sel.Initialize(count);
 			}
-			for (idx_t i = 0; i < count; i++) {
-				auto orig_idx = delete_sel[i];
-				auto row_id = flat_ids[orig_idx];
-				if (g_state.deleted_row_ids.insert(row_id).second) {
-					write_sel->set_index(final_count++, orig_idx);
-				}
-			}
+			auto final_count = g_state.deleted_rows->Register(local_new_row_ids, count, l_state.global_sel);
 			if (final_count == 0) {
 				return SinkResultType::NEED_MORE_INPUT;
 			}
-			delete_count = final_count;
-			if (write_sel == &l_state.final_sel) {
-				delete_sel.Initialize(l_state.final_sel.data(), l_state.final_sel.Capacity());
-			} else {
-				delete_sel = std::move(*large_sel);
+			// map the selection over the locally new rows back to the input chunk
+			for (idx_t i = 0; i < final_count; i++) {
+				l_state.final_sel.set_index(i, delete_sel.get_index(l_state.global_sel.get_index(i)));
 			}
+			delete_count = final_count;
+			delete_sel.Initialize(l_state.final_sel.data(), l_state.final_sel.Capacity());
 		}
 		if (delete_count != chunk.size()) {
 			delete_row_ids.Slice(row_ids, delete_sel, delete_count);
@@ -180,7 +173,7 @@ SinkResultType PhysicalDelete::Sink(ExecutionContext &context, DataChunk &chunk,
 
 		delete_row_ids.Flatten();
 		fetch_chunk.Initialize(Allocator::Get(context.client), column_types, delete_count);
-		ColumnFetchState fetch_state;
+		ColumnFetchState fetch_state(context.client);
 		table.Fetch(DuckTransaction::Get(context.client, table.db), fetch_chunk, column_ids, delete_row_ids,
 		            delete_count, fetch_state);
 		delete_count = fetch_chunk.size();
@@ -221,6 +214,7 @@ SinkResultType PhysicalDelete::Sink(ExecutionContext &context, DataChunk &chunk,
 	if (return_chunk && !fetch_by_row_id && delete_count != chunk.size()) {
 		l_state.delete_chunk.Slice(delete_sel, delete_count);
 	}
+	l_state.delete_chunk.CheckCardinality(delete_count);
 
 	// Append the deleted row IDs to the delete indexes.
 	if (g_state.has_unique_indexes && l_state.delete_chunk.size() != 0) {
@@ -252,14 +246,14 @@ SinkCombineResultType PhysicalDelete::Combine(ExecutionContext &, OperatorSinkCo
 	if (!l_state.return_collection || l_state.return_collection->Count() == 0) {
 		return SinkCombineResultType::FINISHED;
 	}
-	// Merge per-thread return_collection into global (deleted_row_ids is only needed during Sink)
+	// Merge per-thread return_collection into global (deleted_rows is only needed during Sink)
 	annotated_lock_guard<annotated_mutex> guard(g_state.return_lock);
 	g_state.return_collection.Combine(*l_state.return_collection);
 	return SinkCombineResultType::FINISHED;
 }
 
 unique_ptr<GlobalSinkState> PhysicalDelete::GetGlobalSinkState(ClientContext &context) const {
-	return make_uniq<DeleteGlobalState>(context, GetTypes(), tableref, bound_constraints);
+	return make_uniq<DeleteGlobalState>(context, GetTypes(), tableref, bound_constraints, return_chunk);
 }
 
 unique_ptr<LocalSinkState> PhysicalDelete::GetLocalSinkState(ExecutionContext &context) const {

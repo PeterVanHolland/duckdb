@@ -14,6 +14,7 @@
 #include "duckdb/parser/expression/conjunction_expression.hpp"
 #include "duckdb/parser/expression/function_expression.hpp"
 #include "duckdb/common/type_visitor.hpp"
+#include "duckdb/planner/expression.hpp"
 #include "duckdb/planner/logical_plan_verification_result.hpp"
 
 namespace duckdb {
@@ -67,6 +68,12 @@ struct SQLExportHelpers {
 		return issue;
 	}
 
+	//! Constant ORDER BY keys have no effect, and a literal key would be bound as a position or rejected
+	static bool IsConstantOrderKey(const Expression &bound, const ParsedExpression &exported) {
+		return bound.GetExpressionClass() == ExpressionClass::BOUND_CONSTANT ||
+		       exported.GetExpressionClass() == ExpressionClass::CONSTANT;
+	}
+
 	static unique_ptr<ParsedExpression> OrderExpression(const LogicalType &type,
 	                                                    unique_ptr<ParsedExpression> expression) {
 		if (type.id() == LogicalTypeId::VARCHAR) {
@@ -78,9 +85,13 @@ struct SQLExportHelpers {
 		return expression;
 	}
 
+	//! Empty names are valid: they are written quoted
 	static bool IsValidIdentifier(const Identifier &identifier) {
+		if (!identifier.IsSet()) {
+			return false;
+		}
 		auto &name = identifier.GetIdentifierName();
-		return !name.empty() && name.find('\0') == string::npos && Value::StringIsValid(name);
+		return name.find('\0') == string::npos && Value::StringIsValid(name);
 	}
 
 	static bool IsSQLExportType(LogicalTypeId id) {
