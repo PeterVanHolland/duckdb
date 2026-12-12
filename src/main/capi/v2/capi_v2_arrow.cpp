@@ -562,7 +562,14 @@ DUCKDB_V2_ERROR duckdb_v2_arrow_exporter_append(duckdb_v2_arrow_exporter_handle 
 				self.EnsureAppender(self.batch_size == 0 ? rows : self.batch_size);
 				auto room = self.batch_size == 0 ? rows - consumed : self.batch_size - self.gathered;
 				auto take = duckdb::MinValue<duckdb::idx_t>(room, rows - consumed);
-				self.appender->Append(input, consumed, consumed + take, rows);
+				try {
+					self.appender->Append(input, consumed, consumed + take, rows);
+				} catch (...) {
+					// the appender holds a part of the chunk now, the rows it gathered go with it
+					self.appender.reset();
+					self.gathered = 0;
+					throw;
+				}
 				self.gathered += take;
 				consumed += take;
 				if (self.batch_size == 0 || self.gathered >= self.batch_size) {

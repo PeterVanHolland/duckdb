@@ -140,6 +140,37 @@ TEST_CASE("Test streaming arrow results in C API", "[capi][arrow]") {
 	REQUIRE(nb_row == 1000000);
 }
 
+TEST_CASE("Test duckdb_result_arrow_array with an interval that Arrow cannot hold", "[capi][arrow]") {
+	CAPITester tester;
+	CAPIPrepared prepared;
+	CAPIPending pending;
+	duckdb::unique_ptr<CAPIResult> result;
+
+	REQUIRE(tester.OpenDatabase(nullptr));
+	REQUIRE(prepared.Prepare(tester, "SELECT to_hours(2562048) AS i"));
+	REQUIRE(pending.PendingStreaming(prepared));
+	while (true) {
+		auto state = pending.ExecuteTask();
+		REQUIRE(state != DUCKDB_PENDING_ERROR);
+		if (state == DUCKDB_PENDING_RESULT_READY) {
+			break;
+		}
+	}
+	result = pending.Execute();
+	REQUIRE(result);
+	REQUIRE(!result->HasError());
+	auto chunk = result->StreamChunk();
+	REQUIRE(chunk);
+
+	// the function has no way to report the conversion error, it hands out a released array
+	ArrowArray arrow_array {};
+	arrow_array.release = [](ArrowArray *) {
+	};
+	auto out_array = &arrow_array;
+	duckdb_result_arrow_array(result->InternalResult(), chunk->GetChunk(), (duckdb_arrow_array *)&out_array);
+	REQUIRE(arrow_array.release == nullptr);
+}
+
 TEST_CASE("Test query progress and interrupt in C API", "[capi]") {
 	CAPITester tester;
 	CAPIPrepared prepared;
