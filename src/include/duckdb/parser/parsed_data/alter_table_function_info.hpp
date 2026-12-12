@@ -34,12 +34,14 @@ public:
 //===--------------------------------------------------------------------===//
 struct AddTableFunctionOverloadInfo : public AlterTableFunctionInfo {
 	AddTableFunctionOverloadInfo(const AlterEntryData &data, TableFunctionSet new_overloads,
-	                             vector<FunctionDescription> new_descriptions = {});
+	                             vector<FunctionDescription> new_descriptions = {}, Identifier alias_of = Identifier());
 	~AddTableFunctionOverloadInfo() override;
 
 	TableFunctionSet new_overloads;
 	//! The descriptions of the new overloads
 	vector<FunctionDescription> new_descriptions;
+	//! The function that the new overloads are registered as an alias of
+	Identifier alias_of;
 
 public:
 	unique_ptr<AlterInfo> Copy() const override;

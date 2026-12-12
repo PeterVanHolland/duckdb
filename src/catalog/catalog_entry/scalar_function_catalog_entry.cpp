@@ -13,8 +13,12 @@ constexpr const char *ScalarFunctionCatalogEntry::Name;
 ScalarFunctionCatalogEntry::ScalarFunctionCatalogEntry(Catalog &catalog, SchemaCatalogEntry &schema,
                                                        CreateScalarFunctionInfo &info)
     : FunctionEntry(CatalogType::SCALAR_FUNCTION_ENTRY, catalog, schema, info), functions(info.functions) {
+	auto qualified_name = schema.GetQualifiedName(name);
 	for (auto &function : functions.functions) {
-		function = FinalizeFunction(*function);
+		// an overload that an entry of the function finalized stays the object that functions are bound from
+		if (function->GetQualifiedName() != qualified_name) {
+			function = FinalizeFunction(*function);
+		}
 	}
 }
 
@@ -40,12 +44,32 @@ unique_ptr<CatalogEntry> ScalarFunctionCatalogEntry::AlterEntry(CatalogTransacti
 		throw BinderException("Failed to add new function overloads to function %s: function overload already exists",
 		                      name);
 	}
-	CreateScalarFunctionInfo new_info(std::move(new_set));
-	new_info.internal = internal;
-	new_info.descriptions = descriptions;
-	new_info.descriptions.insert(new_info.descriptions.end(), add_overloads.new_overloads->descriptions.begin(),
-	                             add_overloads.new_overloads->descriptions.end());
-	return make_uniq<ScalarFunctionCatalogEntry>(catalog, schema, new_info);
+	// the function stays an alias when the overloads are registered as that alias and take the place of no overload
+	bool replaced_overload = new_set.Size() != functions.Size() + add_overloads.new_overloads->functions.Size();
+	bool stays_alias = !replaced_overload && add_overloads.new_overloads->alias_of == alias_of;
+	auto new_descriptions = descriptions;
+	new_descriptions.insert(new_descriptions.end(), add_overloads.new_overloads->descriptions.begin(),
+	                        add_overloads.new_overloads->descriptions.end());
+	return CopyWith(std::move(new_set), stays_alias ? alias_of : Identifier(), std::move(new_descriptions));
+}
+
+unique_ptr<ScalarFunctionCatalogEntry> ScalarFunctionCatalogEntry::CopyEntry() const {
+	return CopyWith(functions, alias_of, descriptions);
+}
+
+unique_ptr<ScalarFunctionCatalogEntry>
+ScalarFunctionCatalogEntry::CopyWith(ScalarFunctionSet new_functions, Identifier new_alias_of,
+                                     vector<FunctionDescription> new_descriptions) const {
+	CreateScalarFunctionInfo info(std::move(new_functions));
+	info.internal = internal;
+	info.alias_of = std::move(new_alias_of);
+	info.dependencies = dependencies;
+	info.extension_name = extension_name;
+	info.descriptions = std::move(new_descriptions);
+	auto result = make_uniq<ScalarFunctionCatalogEntry>(catalog, schema, info);
+	result->comment = comment;
+	result->tags = tags;
+	return result;
 }
 
 } // namespace duckdb
