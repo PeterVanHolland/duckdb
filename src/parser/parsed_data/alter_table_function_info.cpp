@@ -20,9 +20,11 @@ CatalogType AlterTableFunctionInfo::GetCatalogType() const {
 // AddTableFunctionOverloadInfo
 //===--------------------------------------------------------------------===//
 AddTableFunctionOverloadInfo::AddTableFunctionOverloadInfo(const AlterEntryData &data, TableFunctionSet new_overloads_p,
-                                                           vector<FunctionDescription> new_descriptions_p)
+                                                           vector<FunctionDescription> new_descriptions_p,
+                                                           Identifier alias_of_p)
     : AlterTableFunctionInfo(AlterTableFunctionType::ADD_FUNCTION_OVERLOADS, data),
-      new_overloads(std::move(new_overloads_p)), new_descriptions(std::move(new_descriptions_p)) {
+      new_overloads(std::move(new_overloads_p)), new_descriptions(std::move(new_descriptions_p)),
+      alias_of(std::move(alias_of_p)) {
 	this->allow_internal = true;
 }
 
@@ -30,8 +32,8 @@ AddTableFunctionOverloadInfo::~AddTableFunctionOverloadInfo() {
 }
 
 unique_ptr<AlterInfo> AddTableFunctionOverloadInfo::Copy() const {
-	return make_uniq_base<AlterInfo, AddTableFunctionOverloadInfo>(GetAlterEntryData(), new_overloads,
-	                                                               new_descriptions);
+	return make_uniq_base<AlterInfo, AddTableFunctionOverloadInfo>(GetAlterEntryData(), new_overloads, new_descriptions,
+	                                                               alias_of);
 }
 
 string AddTableFunctionOverloadInfo::ToString() const {
