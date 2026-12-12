@@ -233,6 +233,19 @@ TEST_CASE("An Arrow batch larger than a row group gives one array per row group"
 	REQUIRE(arrays.size() == GROUPS);
 }
 
+TEST_CASE("A formatted Arrow stream reports an interval that Arrow cannot hold", "[api][query_result_arrow]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	// the time part of an Arrow interval is in nanoseconds
+	auto handle = con.Submit("SELECT to_hours(2562048) AS i", make_shared_ptr<ArrowFormat>(4096));
+	QueryResultStream<ArrowFormat> stream(std::move(handle));
+	while (stream.Fetch()) {
+	}
+	REQUIRE(stream.HasError());
+	REQUIRE(stream.GetErrorType() == ExceptionType::CONVERSION);
+	REQUIRE_THAT(stream.GetError(), Catch::Matchers::Contains("does not fit in the nanoseconds of an Arrow interval"));
+}
+
 TEST_CASE("Arrow extension types round-trip through the format", "[api][query_result_arrow]") {
 	constexpr idx_t ROWS = 3000;
 	DBConfig config;
