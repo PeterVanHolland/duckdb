@@ -1,0 +1,78 @@
+# name: test/sql/copy/csv/test_empty_lines_crlf_one_column.test
+# description: Empty lines of a one column file with \r\n line ends are rows, also when a buffer end splits their \r\n
+# group: [csv]
+
+# x, four empty lines and x
+statement ok
+COPY (SELECT ('x' || repeat(chr(13) || chr(10), 5) || 'x' || chr(13) || chr(10))::BLOB)
+TO '{TEST_DIR}/empty_lines_crlf_one_column.csv' (FORMAT BLOB);
+
+query II
+SELECT count(*), count(a) FROM read_csv('{TEST_DIR}/empty_lines_crlf_one_column.csv', auto_detect=false, header=false,
+new_line='\r\n', columns={'a': 'VARCHAR'}, parallel=false)
+----
+6	2
+
+# the first buffer of 8 bytes ends with the \r of the third empty line
+foreach buf 8 9 10 11
+
+query II
+SELECT count(*), count(a) FROM read_csv('{TEST_DIR}/empty_lines_crlf_one_column.csv', auto_detect=false, header=false,
+new_line='\r\n', columns={'a': 'VARCHAR'}, max_line_size={buf}, buffer_size={buf}, parallel=false)
+----
+6	2
+
+endloop
+
+query I
+SELECT a FROM read_csv('{TEST_DIR}/empty_lines_crlf_one_column.csv', auto_detect=false, header=false,
+new_line='\r\n', columns={'a': 'VARCHAR'}, max_line_size=8, buffer_size=8, parallel=false)
+----
+x
+NULL
+NULL
+NULL
+NULL
+x
+
+foreach option strict_mode=false ignore_errors=true null_padding=true
+
+query II
+SELECT count(*), count(a) FROM read_csv('{TEST_DIR}/empty_lines_crlf_one_column.csv', auto_detect=false, header=false,
+new_line='\r\n', columns={'a': 'VARCHAR'}, max_line_size=8, buffer_size=8, parallel=false, {option})
+----
+6	2
+
+endloop
+
+# the empty lines count for the line number of a later error
+statement ok
+COPY (SELECT ('1' || repeat(chr(13) || chr(10), 5) || 'x' || chr(13) || chr(10))::BLOB)
+TO '{TEST_DIR}/error_behind_empty_lines_crlf.csv' (FORMAT BLOB);
+
+statement error
+SELECT * FROM read_csv('{TEST_DIR}/error_behind_empty_lines_crlf.csv', auto_detect=false, header=false,
+new_line='\r\n', columns={'a': 'BIGINT'}, max_line_size=8, buffer_size=8, parallel=false)
+----
+CSV Error on Line: 6
+
+# two empty lines behind every value, the buffer ends fall on every byte of a line and its \r\n
+statement ok
+COPY (SELECT CASE WHEN i % 3 = 0 THEN 'v' || (i % 100) END AS a FROM range(300) t(i))
+TO '{TEST_DIR}/runs_of_empty_lines_crlf.csv' (HEADER false, NEW_LINE '\r\n');
+
+query III
+SELECT count(*), count(a), sum(length(a)) FROM read_csv('{TEST_DIR}/runs_of_empty_lines_crlf.csv', auto_detect=false,
+header=false, new_line='\r\n', columns={'a': 'VARCHAR'}, parallel=false)
+----
+300	100	290
+
+loop buf 8 32
+
+query III
+SELECT count(*), count(a), sum(length(a)) FROM read_csv('{TEST_DIR}/runs_of_empty_lines_crlf.csv', auto_detect=false,
+header=false, new_line='\r\n', columns={'a': 'VARCHAR'}, max_line_size={buf}, buffer_size={buf}, parallel=false)
+----
+300	100	290
+
+endloop
