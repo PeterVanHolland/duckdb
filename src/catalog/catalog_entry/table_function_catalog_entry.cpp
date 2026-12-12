@@ -44,21 +44,31 @@ unique_ptr<CatalogEntry> TableFunctionCatalogEntry::AlterEntry(CatalogTransactio
 	if (!new_set.MergeFunctionSet(add_overloads.new_overloads)) {
 		throw BinderException("Failed to add new function overloads to function %s: function already exists", name);
 	}
-	CreateTableFunctionInfo new_info(std::move(new_set));
-	new_info.internal = internal;
-	if (add_overloads.alias_of == alias_of) {
-		// the function stays an alias when the overloads are registered as that alias
-		new_info.alias_of = alias_of;
-	}
-	new_info.dependencies = dependencies;
-	new_info.extension_name = extension_name;
-	new_info.descriptions = descriptions;
-	new_info.descriptions.insert(new_info.descriptions.end(), add_overloads.new_descriptions.begin(),
-	                             add_overloads.new_descriptions.end());
-	auto result = make_uniq<TableFunctionCatalogEntry>(catalog, schema, new_info);
+	// the function stays an alias when the overloads are registered as that alias
+	bool stays_alias = add_overloads.alias_of == alias_of;
+	auto new_descriptions = descriptions;
+	new_descriptions.insert(new_descriptions.end(), add_overloads.new_descriptions.begin(),
+	                        add_overloads.new_descriptions.end());
+	return CopyWith(std::move(new_set), stays_alias ? alias_of : Identifier(), std::move(new_descriptions));
+}
+
+unique_ptr<TableFunctionCatalogEntry> TableFunctionCatalogEntry::CopyEntry() const {
+	return CopyWith(functions, alias_of, descriptions);
+}
+
+unique_ptr<TableFunctionCatalogEntry>
+TableFunctionCatalogEntry::CopyWith(TableFunctionSet new_functions, Identifier new_alias_of,
+                                    vector<FunctionDescription> new_descriptions) const {
+	CreateTableFunctionInfo info(std::move(new_functions));
+	info.internal = internal;
+	info.alias_of = std::move(new_alias_of);
+	info.dependencies = dependencies;
+	info.extension_name = extension_name;
+	info.descriptions = std::move(new_descriptions);
+	auto result = make_uniq<TableFunctionCatalogEntry>(catalog, schema, info);
 	result->comment = comment;
 	result->tags = tags;
-	return std::move(result);
+	return result;
 }
 
 } // namespace duckdb

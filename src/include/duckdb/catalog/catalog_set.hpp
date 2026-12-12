@@ -170,14 +170,17 @@ private:
 	bool StartChain(CatalogTransaction transaction, const Identifier &name, unique_lock<mutex> &read_lock);
 	bool RenameEntryInternal(CatalogTransaction transaction, CatalogEntry &old, const Identifier &new_name,
 	                         AlterInfo &alter_info, unique_lock<mutex> &read_lock);
+	//! Alters a copy of the entry of a function and replaces the entry with it, if no other alter came first
+	bool AlterFunctionWithoutTransaction(CatalogTransaction transaction, const Identifier &name, AlterInfo &alter_info);
 
 private:
 	DuckCatalog &catalog;
 	//! The catalog lock is used to make changes to the data
 	mutex catalog_lock;
 	CatalogEntryMap map;
-	//! Function entries that an alter without a transaction replaced, a binder can still hold them
-	vector<unique_ptr<CatalogEntry>> replaced_functions;
+	//! Function entries that an alter without a transaction replaced or could not install: a binder can still hold a
+	//! replaced entry, and destroying the overloads of an entry runs code of an extension
+	vector<unique_ptr<CatalogEntry>> kept_functions;
 	//! The generator used to generate default internal entries
 	unique_ptr<DefaultGenerator> defaults;
 };

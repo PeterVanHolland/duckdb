@@ -46,20 +46,30 @@ unique_ptr<CatalogEntry> ScalarFunctionCatalogEntry::AlterEntry(CatalogTransacti
 	}
 	// the function stays an alias when the overloads are registered as that alias and take the place of no overload
 	bool replaced_overload = new_set.Size() != functions.Size() + add_overloads.new_overloads->functions.Size();
-	CreateScalarFunctionInfo new_info(std::move(new_set));
-	new_info.internal = internal;
-	if (!replaced_overload && add_overloads.new_overloads->alias_of == alias_of) {
-		new_info.alias_of = alias_of;
-	}
-	new_info.dependencies = dependencies;
-	new_info.extension_name = extension_name;
-	new_info.descriptions = descriptions;
-	new_info.descriptions.insert(new_info.descriptions.end(), add_overloads.new_overloads->descriptions.begin(),
-	                             add_overloads.new_overloads->descriptions.end());
-	auto result = make_uniq<ScalarFunctionCatalogEntry>(catalog, schema, new_info);
+	bool stays_alias = !replaced_overload && add_overloads.new_overloads->alias_of == alias_of;
+	auto new_descriptions = descriptions;
+	new_descriptions.insert(new_descriptions.end(), add_overloads.new_overloads->descriptions.begin(),
+	                        add_overloads.new_overloads->descriptions.end());
+	return CopyWith(std::move(new_set), stays_alias ? alias_of : Identifier(), std::move(new_descriptions));
+}
+
+unique_ptr<ScalarFunctionCatalogEntry> ScalarFunctionCatalogEntry::CopyEntry() const {
+	return CopyWith(functions, alias_of, descriptions);
+}
+
+unique_ptr<ScalarFunctionCatalogEntry>
+ScalarFunctionCatalogEntry::CopyWith(ScalarFunctionSet new_functions, Identifier new_alias_of,
+                                     vector<FunctionDescription> new_descriptions) const {
+	CreateScalarFunctionInfo info(std::move(new_functions));
+	info.internal = internal;
+	info.alias_of = std::move(new_alias_of);
+	info.dependencies = dependencies;
+	info.extension_name = extension_name;
+	info.descriptions = std::move(new_descriptions);
+	auto result = make_uniq<ScalarFunctionCatalogEntry>(catalog, schema, info);
 	result->comment = comment;
 	result->tags = tags;
-	return std::move(result);
+	return result;
 }
 
 } // namespace duckdb
