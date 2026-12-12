@@ -13,6 +13,7 @@
 #include "duckdb/common/common.hpp"
 #include "duckdb/common/case_insensitive_map.hpp"
 #include "duckdb/common/pair.hpp"
+#include "duckdb/common/reference_map.hpp"
 #include "duckdb/common/unordered_set.hpp"
 #include "duckdb/common/mutex.hpp"
 #include "duckdb/parser/column_definition.hpp"
@@ -41,7 +42,8 @@ public:
 public:
 	void AddEntry(unique_ptr<CatalogEntry> entry);
 	void UpdateEntry(unique_ptr<CatalogEntry> entry);
-	void DropEntry(CatalogEntry &entry);
+	//! Takes the entry out of its chain and returns it
+	unique_ptr<CatalogEntry> DropEntry(CatalogEntry &entry);
 	identifier_tree_t<unique_ptr<CatalogEntry>> &Entries();
 	optional_ptr<CatalogEntry> GetEntry(const Identifier &name);
 
@@ -91,6 +93,9 @@ public:
 	DUCKDB_API EntryLookup GetEntryDetailed(CatalogTransaction transaction, const Identifier &name);
 	DUCKDB_API optional_ptr<CatalogEntry> GetEntry(CatalogTransaction transaction, const Identifier &name);
 	DUCKDB_API optional_ptr<CatalogEntry> GetEntry(ClientContext &context, const Identifier &name);
+	//! Returns the entry that the system transaction sees, without creating a default entry. The caller has no
+	//! transaction: the entry stays alive when the cleanup of a commit takes it out of its chain
+	DUCKDB_API optional_ptr<CatalogEntry> GetEntryAndKeep(const Identifier &name);
 
 	//! Gets the entry that is most similar to the given name (i.e. smallest levenshtein distance), or empty string if
 	//! none is found. The returned pair consists of the entry name and the distance (smaller means closer).
@@ -181,6 +186,9 @@ private:
 	//! Function entries that an alter without a transaction replaced or could not install: a binder can still hold a
 	//! replaced entry, and destroying the overloads of an entry runs code of an extension
 	vector<unique_ptr<CatalogEntry>> kept_functions;
+	//! Entries that GetEntryAndKeep handed out, and the ones of them that left their chain since
+	reference_set_t<CatalogEntry> held_entries;
+	vector<unique_ptr<CatalogEntry>> kept_held_entries;
 	//! The generator used to generate default internal entries
 	unique_ptr<DefaultGenerator> defaults;
 };

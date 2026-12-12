@@ -17,6 +17,7 @@
 #include "duckdb/common/exception/transaction_exception.hpp"
 #include "duckdb/parser/expression/constant_expression.hpp"
 #include "duckdb/parser/parsed_data/create_schema_info.hpp"
+#include "duckdb/parser/parsed_data/drop_info.hpp"
 #include "duckdb/parser/parser.hpp"
 #include "duckdb/parser/statement/logical_plan_statement.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
@@ -675,6 +676,215 @@ TEST_CASE("An alter of a function without a transaction keeps the oid and the de
 	REQUIRE(CHECK_COLUMN(result, 1, {Value("INTEGER")}));
 }
 
+//! Counts the destruction of the table function that has it
+struct CountedFunctionInfo : public TableFunctionInfo {
+	explicit CountedFunctionInfo(idx_t &destroyed_p) : destroyed(destroyed_p) {
+	}
+	~CountedFunctionInfo() override {
+		destroyed++;
+	}
+	idx_t &destroyed;
+};
+
+TEST_CASE("An entry that the loader hands out stays valid when a connection changes the function", "[api]") {
+	// the hooks and what the test counts outlive the database, which destroys the functions
+	CopyHooks hooks;
+	idx_t destroyed = 0;
+	DuckDB db(nullptr);
+	Connection con(db);
+	ExtensionLoader loader(*db.instance, "held_extension");
+	const Identifier held("held");
+	const Identifier released("released");
+	REQUIRE(!loader.TryGetFunction(Identifier("no_such_function")));
+	REQUIRE(!loader.TryGetTableFunction(Identifier("no_such_function")));
+
+	SECTION("A scalar function") {
+		// each entry copies its overload, the copy is destroyed with the entry
+		hooks.on_copy = []() {
+		};
+		hooks.on_destroy = [&]() {
+			destroyed++;
+		};
+		for (auto &name : {held, released}) {
+			loader.RegisterFunction(
+			    ScalarFunction(name, {LogicalType::INTEGER}, LogicalType::INTEGER, CopyHook(hooks)));
+		}
+		hooks.on_copy = nullptr;
+		REQUIRE(destroyed == 0);
+		auto &entry = loader.GetFunction(held);
+		auto overload = entry.functions.GetFunctionByOffset(0).get();
+		// a transaction replaces the overload of both functions, its commit cleans up their entries
+		con.BeginTransaction();
+		for (auto &name : {held, released}) {
+			CreateScalarFunctionInfo info(
+			    ScalarFunction(name, {LogicalType::INTEGER}, LogicalType::INTEGER, ReturnSeven));
+			Catalog::GetSystemCatalog(*con.context).AddFunction(*con.context, info);
+		}
+		con.Commit();
+		// the entry that nobody holds is gone, the one that the loader handed out is not
+		REQUIRE(destroyed == 1);
+		REQUIRE(entry.name == held);
+		REQUIRE(entry.functions.Size() == 1);
+		REQUIRE(entry.functions.GetFunctionByOffset(0).get() == overload);
+		REQUIRE(entry.functions.GetFunctionByOffset(0)->GetSignature().GetParameterCount() == 1);
+		// as before, the lookup of the loader ends at the deleted entry below the change of the connection
+		REQUIRE(!loader.TryGetFunction(held));
+		REQUIRE(!loader.TryGetFunction(released));
+		auto result = con.Query("SELECT held(1), released(1)");
+		REQUIRE(CHECK_COLUMN(result, 0, {Value::INTEGER(7)}));
+		REQUIRE(CHECK_COLUMN(result, 1, {Value::INTEGER(7)}));
+		hooks.on_destroy = nullptr;
+	}
+	SECTION("A table function") {
+		// range under two other names, the info of each function counts its destruction
+		con.BeginTransaction();
+		auto &range =
+		    Catalog::GetEntry<TableFunctionCatalogEntry>(*con.context, QualifiedName("system", "main", "range"));
+		const auto range_function = *range.functions.GetFunctionByArguments(*con.context, {LogicalType::BIGINT});
+		con.Rollback();
+		for (auto &name : {held, released}) {
+			auto function = range_function;
+			function.SetQualifiedName(QualifiedName(name));
+			function.function_info = make_shared_ptr<CountedFunctionInfo>(destroyed);
+			loader.RegisterFunction(std::move(function));
+		}
+		REQUIRE(destroyed == 0);
+		auto &entry = loader.GetTableFunction(held);
+		// a transaction replaces both functions, its commit cleans up their entries
+		con.BeginTransaction();
+		for (auto &name : {held, released}) {
+			auto function = range_function;
+			function.SetQualifiedName(QualifiedName(name));
+			CreateTableFunctionInfo info(std::move(function));
+			info.on_conflict = OnCreateConflict::REPLACE_ON_CONFLICT;
+			Catalog::GetSystemCatalog(*con.context).CreateFunction(*con.context, info);
+		}
+		con.Commit();
+		REQUIRE(destroyed == 1);
+		REQUIRE(entry.name == held);
+		REQUIRE(entry.functions.Size() == 1);
+		REQUIRE(entry.functions.GetFunctionByOffset(0)->function_info);
+		REQUIRE(!loader.TryGetTableFunction(held));
+		REQUIRE(!loader.TryGetTableFunction(released));
+		auto result = con.Query("SELECT count(*) FROM held(3), released(2)");
+		REQUIRE(CHECK_COLUMN(result, 0, {Value::BIGINT(6)}));
+	}
+}
+
+TEST_CASE("An entry that the loader hands out stays valid when a connection drops or replaces the function", "[api]") {
+	// the hooks and what they count outlive the database, which destroys the copies
+	CopyHooks hooks;
+	idx_t destroyed = 0;
+	DuckDB db(nullptr);
+	Connection con(db);
+	ExtensionLoader loader(*db.instance, "dropped_extension");
+	auto &system_catalog = Catalog::GetSystemCatalog(*db.instance);
+	const Identifier name("dropped");
+	const Identifier created("created_by_connection");
+	// each entry copies its overload, the copy is destroyed with the entry
+	hooks.on_copy = []() {
+	};
+	hooks.on_destroy = [&]() {
+		destroyed++;
+	};
+	auto hooked = [&](const Identifier &function_name) {
+		return ScalarFunction(function_name, {LogicalType::INTEGER}, LogicalType::INTEGER, CopyHook(hooks));
+	};
+	// creates the function in the transaction of the connection, in place of the entry that exists
+	auto create = [&](ScalarFunction function) {
+		CreateScalarFunctionInfo info(std::move(function));
+		info.on_conflict = OnCreateConflict::REPLACE_ON_CONFLICT;
+		system_catalog.CreateFunction(*con.context, info);
+	};
+	auto drop = [&](const Identifier &function_name) {
+		DropInfo info;
+		info.type = CatalogType::SCALAR_FUNCTION_ENTRY;
+		info.SetQualifiedName(Identifier("system"), Identifier::DefaultSchema(), function_name);
+		info.allow_drop_internal = true;
+		system_catalog.DropEntry(*con.context, info);
+	};
+	loader.RegisterFunction(hooked(name));
+	con.BeginTransaction();
+	create(hooked(created));
+	con.Commit();
+
+	SECTION("A connection drops the function") {
+		// the entry that the connection created has no entry below it: its drop takes the name out of the set
+		auto &entry = loader.GetFunction(name);
+		auto &created_entry = loader.GetFunction(created);
+		auto before = destroyed;
+		con.BeginTransaction();
+		drop(name);
+		drop(created);
+		con.Commit();
+		REQUIRE(destroyed == before);
+		REQUIRE(entry.name == name);
+		REQUIRE(entry.functions.Size() == 1);
+		REQUIRE(created_entry.name == created);
+		REQUIRE(created_entry.functions.Size() == 1);
+		REQUIRE(!loader.TryGetFunction(name));
+		REQUIRE(!loader.TryGetFunction(created));
+		REQUIRE_FAIL(con.Query("SELECT dropped(1)"));
+		REQUIRE_FAIL(con.Query("SELECT created_by_connection(1)"));
+	}
+	SECTION("A connection replaces the function several times") {
+		// the loader finds each entry of the connection, which has no entry below it after the commit
+		vector<reference<ScalarFunctionCatalogEntry>> versions;
+		for (idx_t round = 0; round < 3; round++) {
+			versions.push_back(loader.GetFunction(created));
+			con.BeginTransaction();
+			create(hooked(created));
+			auto before = destroyed;
+			con.Commit();
+			REQUIRE(destroyed == before);
+		}
+		for (idx_t i = 0; i < versions.size(); i++) {
+			REQUIRE(versions[i].get().name == created);
+			REQUIRE(versions[i].get().functions.Size() == 1);
+			for (idx_t k = 0; k < i; k++) {
+				REQUIRE(&versions[i].get() != &versions[k].get());
+			}
+		}
+		REQUIRE(&loader.GetFunction(created) != &versions.back().get());
+	}
+	SECTION("A connection rolls a change of the function back") {
+		auto entry = loader.TryGetFunction(name);
+		auto before = destroyed;
+		con.BeginTransaction();
+		create(ScalarFunction(name, {LogicalType::INTEGER}, LogicalType::INTEGER, ReturnSeven));
+		// the loader does not see the change of a transaction
+		REQUIRE(loader.TryGetFunction(name).get() == entry.get());
+		con.Rollback();
+		REQUIRE(destroyed == before);
+		REQUIRE(loader.TryGetFunction(name).get() == entry.get());
+		REQUIRE(entry->name == name);
+		auto result = con.Query("SELECT dropped(1)");
+		REQUIRE(CHECK_COLUMN(result, 0, {Value::INTEGER(1)}));
+	}
+	SECTION("More entries than the first reservation has room for") {
+		vector<Identifier> names;
+		vector<reference<ScalarFunctionCatalogEntry>> entries;
+		for (idx_t i = 0; i < 40; i++) {
+			names.emplace_back("many_" + to_string(i));
+			loader.RegisterFunction(hooked(names.back()));
+			entries.push_back(loader.GetFunction(names.back()));
+		}
+		auto before = destroyed;
+		con.BeginTransaction();
+		for (auto &function_name : names) {
+			create(ScalarFunction(function_name, {LogicalType::INTEGER}, LogicalType::INTEGER, ReturnSeven));
+		}
+		con.Commit();
+		REQUIRE(destroyed == before);
+		for (idx_t i = 0; i < names.size(); i++) {
+			REQUIRE(entries[i].get().name == names[i]);
+			REQUIRE(entries[i].get().functions.Size() == 1);
+		}
+	}
+	hooks.on_copy = nullptr;
+	hooks.on_destroy = nullptr;
+}
+
 #ifndef DUCKDB_NO_THREADS
 //! An overload of a scalar function that takes and returns a struct with one field of the given name
 static ScalarFunction StructOverload(const Identifier &name, const string &field) {
@@ -955,5 +1165,63 @@ TEST_CASE("Registering a function from an extension while a connection registers
 		auto result = con.Query("SELECT typeof(" + name.GetIdentifierName() + "(42))");
 		REQUIRE(CHECK_COLUMN(result, 0, {Value("INTEGER")}));
 	}
+}
+
+TEST_CASE("Reading a function through the loader while a connection commits a change of it", "[api]") {
+	DuckDB db(nullptr);
+	ExtensionLoader loader(*db.instance, "reading_extension");
+	Connection con(db);
+	const idx_t round_count = 300;
+	idx_t found = 0;
+	idx_t parameters = 0;
+	for (idx_t round = 0; round < round_count; round++) {
+		const Identifier name("read_" + to_string(round));
+		loader.RegisterFunction(ScalarFunction(name, {LogicalType::INTEGER}, LogicalType::INTEGER, ReturnArgument));
+		con.BeginTransaction();
+		CreateScalarFunctionInfo info(
+		    ScalarFunction(name, {LogicalType::VARCHAR}, LogicalType::VARCHAR, ReturnArgument));
+		Catalog::GetSystemCatalog(*con.context).AddFunction(*con.context, info);
+		std::atomic<bool> go {false};
+		std::atomic<idx_t> waiting {0};
+		std::atomic<bool> failed {false};
+		TestThreads threads;
+		threads.threads.emplace_back([&]() {
+			waiting++;
+			while (!go && !threads.stop) {
+				std::this_thread::yield();
+			}
+			try {
+				con.Commit();
+			} catch (...) {
+				failed = true;
+			}
+		});
+		threads.threads.emplace_back([&]() {
+			waiting++;
+			while (!go && !threads.stop) {
+				std::this_thread::yield();
+			}
+			try {
+				// the entry of before the change, or none once the change is committed
+				auto entry = loader.TryGetFunction(name);
+				if (entry) {
+					found++;
+					for (auto &function : entry->Cast<ScalarFunctionCatalogEntry>().functions.functions) {
+						parameters += function->GetSignature().GetParameterCount();
+					}
+				}
+			} catch (...) {
+				failed = true;
+			}
+		});
+		while (waiting < 2) {
+			std::this_thread::yield();
+		}
+		go = true;
+		threads.Join();
+		REQUIRE(!failed);
+	}
+	// every entry that was found had its one overload
+	REQUIRE(parameters == found);
 }
 #endif

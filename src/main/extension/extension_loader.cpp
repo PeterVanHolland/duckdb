@@ -16,7 +16,7 @@
 #include "duckdb/parser/parsed_data/create_collation_info.hpp"
 #include "duckdb/main/extension_install_info.hpp"
 #include "duckdb/catalog/catalog.hpp"
-#include "duckdb/catalog/duck_catalog.hpp"
+#include "duckdb/catalog/catalog_entry/duck_schema_entry.hpp"
 #include "duckdb/main/client_data.hpp"
 #include "duckdb/main/config.hpp"
 #include "duckdb/main/secret/secret_manager.hpp"
@@ -322,11 +322,6 @@ static void AddOverloadsToEntry(DatabaseInstance &db, CreateFunctionInfo &info) 
 	}
 }
 
-//! Without a transaction nothing keeps an entry from the cleanup of a commit, which takes this lock
-static unique_lock<mutex> LockSystemCatalog(DatabaseInstance &db) {
-	return unique_lock<mutex>(Catalog::GetSystemCatalog(db).Cast<DuckCatalog>().GetWriteLock());
-}
-
 void ExtensionLoader::AddFunctionOverload(ScalarFunction function) {
 	ScalarFunctionSet set {function.name};
 	set.AddFunction(std::move(function));
@@ -335,34 +330,26 @@ void ExtensionLoader::AddFunctionOverload(ScalarFunction function) {
 
 void ExtensionLoader::AddFunctionOverload(ScalarFunctionSet functions) { // NOLINT
 	D_ASSERT(!functions.name.empty());
-	Identifier alias_of;
-	{
-		auto guard = LockSystemCatalog(db);
-		// throws if the function does not exist
-		alias_of = GetFunction(functions.name).alias_of;
-	}
+	// throws if the function does not exist
+	auto &entry = GetFunction(functions.name);
 	if (functions.functions.empty()) {
 		return;
 	}
 	CreateScalarFunctionInfo info(std::move(functions));
 	// the function stays the alias that it is
-	info.alias_of = alias_of;
+	info.alias_of = entry.alias_of;
 	AddOverloadsToEntry(db, info);
 }
 
 void ExtensionLoader::AddFunctionOverload(TableFunctionSet functions) { // NOLINT
-	Identifier alias_of;
-	{
-		auto guard = LockSystemCatalog(db);
-		// throws if the function does not exist
-		alias_of = GetTableFunction(functions.name).alias_of;
-	}
+	// throws if the function does not exist
+	auto &entry = GetTableFunction(functions.name);
 	if (functions.functions.empty()) {
 		return;
 	}
 	CreateTableFunctionInfo info(std::move(functions));
 	// the function stays the alias that it is
-	info.alias_of = alias_of;
+	info.alias_of = entry.alias_of;
 	AddOverloadsToEntry(db, info);
 }
 
@@ -371,7 +358,8 @@ static optional_ptr<CatalogEntry> TryGetEntry(DatabaseInstance &db, const Identi
 	auto &system_catalog = Catalog::GetSystemCatalog(db);
 	auto data = CatalogTransaction::GetSystemTransaction(db);
 	auto &schema = system_catalog.GetSchema(data, Identifier::DefaultSchema());
-	return schema.GetEntry(data, type, name);
+	// the caller reads the entry without a transaction that would keep it from the cleanup of a commit
+	return schema.Cast<DuckSchemaEntry>().GetCatalogSet(type).GetEntryAndKeep(name);
 }
 
 optional_ptr<CatalogEntry> ExtensionLoader::TryGetFunction(const Identifier &name) {

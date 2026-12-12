@@ -52,13 +52,14 @@ identifier_tree_t<unique_ptr<CatalogEntry>> &CatalogEntryMap::Entries() {
 	return entries;
 }
 
-void CatalogEntryMap::DropEntry(CatalogEntry &entry) {
+unique_ptr<CatalogEntry> CatalogEntryMap::DropEntry(CatalogEntry &entry) {
 	auto &name = entry.name;
 	auto chain = GetEntry(name);
 	if (!chain) {
 		throw InternalException("Attempting to drop entry with name %s but no chain with that name exists", name);
 	}
 	auto child = entry.TakeChild();
+	unique_ptr<CatalogEntry> dropped;
 	if (!entry.HasParent()) {
 		// This is the top of the chain
 		D_ASSERT(chain.get() == &entry);
@@ -66,7 +67,7 @@ void CatalogEntryMap::DropEntry(CatalogEntry &entry) {
 		D_ASSERT(it != entries.end());
 
 		// Remove the entry
-		it->second.reset();
+		dropped = std::move(it->second);
 		if (child) {
 			// Replace it with its child
 			it->second = std::move(child);
@@ -76,8 +77,10 @@ void CatalogEntryMap::DropEntry(CatalogEntry &entry) {
 	} else {
 		// Just replace the entry with its child
 		auto &parent = entry.Parent();
+		dropped = parent.TakeChild();
 		parent.SetChild(std::move(child));
 	}
+	return dropped;
 }
 
 optional_ptr<CatalogEntry> CatalogEntryMap::GetEntry(const Identifier &name) {
@@ -582,7 +585,11 @@ void CatalogSet::CleanupEntry(CatalogEntry &catalog_entry) {
 	lock_guard<mutex> write_lock(catalog.GetWriteLock());
 	lock_guard<mutex> lock(catalog_lock);
 	auto &parent = catalog_entry.Parent();
-	map.DropEntry(catalog_entry);
+	auto dropped = map.DropEntry(catalog_entry);
+	if (held_entries.find(catalog_entry) != held_entries.end()) {
+		// a caller without a transaction still reads the entry
+		kept_held_entries.push_back(std::move(dropped));
+	}
 	if (parent.deleted && !parent.HasChild() && !parent.HasParent()) {
 		// The entry's parent is a tombstone and the entry had no child
 		// clean up the mapping and the tombstone entry as well
@@ -727,6 +734,27 @@ optional_ptr<CatalogEntry> CatalogSet::GetEntry(CatalogTransaction transaction, 
 
 optional_ptr<CatalogEntry> CatalogSet::GetEntry(ClientContext &context, const Identifier &name) {
 	return GetEntry(catalog.GetCatalogTransaction(context), name);
+}
+
+optional_ptr<CatalogEntry> CatalogSet::GetEntryAndKeep(const Identifier &name) {
+	auto transaction = CatalogTransaction::GetSystemTransaction(catalog.GetDatabase());
+	lock_guard<mutex> lock(catalog_lock);
+	auto entry_value = map.GetEntry(name);
+	if (!entry_value) {
+		return nullptr;
+	}
+	auto &entry = GetEntryForTransaction(transaction, *entry_value);
+	if (entry.deleted) {
+		return nullptr;
+	}
+	if (held_entries.find(entry) == held_entries.end()) {
+		// room to keep the entry is made here, a cleanup cannot fail
+		if (kept_held_entries.capacity() <= held_entries.size()) {
+			kept_held_entries.reserve(MaxValue<idx_t>(16, held_entries.size() * 2));
+		}
+		held_entries.insert(entry);
+	}
+	return &entry;
 }
 
 void CatalogSet::UpdateTimestamp(CatalogEntry &entry, transaction_t timestamp) {
