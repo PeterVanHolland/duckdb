@@ -346,6 +346,31 @@ FROM read_csv('{TEST_DIR}/range_start_escape_in_value.csv', auto_detect=false, d
 ----
 513	1
 
+# the second buffer starts at a quote behind an escape character inside a quoted value with a line break
+statement ok
+COPY (SELECT encode(repeat('1234;7' || getvariable('crlf'), 510) || '12345;7' || getvariable('crlf') || '"12345' ||
+    chr(92) || '"y' || getvariable('crlf') || 'w";6' || getvariable('crlf') || '5;6' || getvariable('crlf')))
+    TO '{TEST_DIR}/range_start_escaped_quote.csv' (FORMAT BLOB)
+
+foreach options strict_mode=true ignore_errors=true store_rejects=true
+
+query II
+SELECT count(*), count(*) FILTER (a = '12345"y' || getvariable('crlf') || 'w' AND b = '6')
+FROM read_csv('{TEST_DIR}/range_start_escaped_quote.csv', auto_detect=false, delim=';', quote='"', escape='\',
+    new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size=4096, ${options})
+----
+513	1
+
+endloop
+
+# inside a buffer the escape character stands in front of the range
+query II
+SELECT count(*), count(*) FILTER (a = '12345"y' || getvariable('crlf') || 'w' AND b = '6')
+FROM read_csv('{TEST_DIR}/range_start_escaped_quote.csv', auto_detect=false, delim=';', quote='"', escape='\',
+    new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size=16384, max_line_size=4096)
+----
+513	1
+
 # the third buffer starts behind an opening quote, the buffer in front holds no other quote
 statement ok
 COPY (SELECT (repeat('1234;7' || getvariable('crlf'), 1023) || '123;7' || getvariable('crlf') || '"' ||
