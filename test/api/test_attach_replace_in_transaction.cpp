@@ -114,3 +114,27 @@ TEST_CASE("Replace a database that the transaction has used with one that starts
 	REQUIRE(CHECK_COLUMN(result, 0, {3}));
 	REQUIRE_NO_FAIL(con.Query("COMMIT"));
 }
+
+TEST_CASE("A transaction keeps a replacement that it has not used when another connection replaces the name", "[api]") {
+	DBConfig config;
+	StorageExtension::Register(config, "load_transaction_test", make_shared_ptr<LoadTransactionStorageExtension>());
+	DuckDB db(nullptr, &config);
+	Connection con(db);
+	Connection other(db);
+
+	REQUIRE_NO_FAIL(con.Query("ATTACH 'a' AS lake (TYPE load_transaction_test)"));
+	REQUIRE_NO_FAIL(con.Query("BEGIN"));
+	REQUIRE_NO_FAIL(con.Query("ATTACH OR REPLACE 'b' AS lake (TYPE load_transaction_test)"));
+	REQUIRE_NO_FAIL(other.Query("ATTACH OR REPLACE 'c' AS lake (TYPE load_transaction_test)"));
+	REQUIRE_NO_FAIL(other.Query("CREATE TABLE lake.t AS SELECT 5 AS i"));
+
+	// the first statement through the name goes to the database that the transaction attached
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE lake.t AS SELECT 2 AS i"));
+	auto result = con.Query("SELECT i FROM lake.t");
+	REQUIRE(CHECK_COLUMN(result, 0, {2}));
+	REQUIRE_NO_FAIL(con.Query("COMMIT"));
+
+	// afterwards the name is the database of the other connection, which the transaction has not changed
+	result = con.Query("SELECT i FROM lake.t");
+	REQUIRE(CHECK_COLUMN(result, 0, {5}));
+}
