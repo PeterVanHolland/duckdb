@@ -1515,11 +1515,11 @@ void StringValueScanner::ProcessOverBufferValue() {
 			        buffer_handle_ptr[iterator.pos.buffer_pos] == '\r')) {
 				if (buffer_handle_ptr[iterator.pos.buffer_pos] == '\r') {
 					if (result.last_position.buffer_pos <= previous_buffer_handle->actual_size) {
-						// we add the value
-						result.AddValue(result, previous_buffer_handle->actual_size);
 						if (result.IsCommentSet(result)) {
+							// UnsetComment adds the value in front of the comment
 							result.UnsetComment(result, iterator.pos.buffer_pos);
 						} else {
+							result.AddValue(result, previous_buffer_handle->actual_size);
 							result.AddRow(result, previous_buffer_handle->actual_size);
 						}
 						state_machine->Transition(states, buffer_handle_ptr[iterator.pos.buffer_pos++]);
