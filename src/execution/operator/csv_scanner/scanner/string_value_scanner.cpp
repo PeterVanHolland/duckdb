@@ -1454,9 +1454,24 @@ string_t StringValueScanner::RemoveEscape(const char *str_ptr, idx_t end, char e
 }
 
 void StringValueScanner::ProcessOverBufferValue() {
+	// A scan past its range added the values of an open row that reached the end of the previous buffer
+	const bool row_filled_buffer = iterator.IsBoundarySet() && result.cur_col_id > 0 &&
+	                               result.last_position.buffer_pos > previous_buffer_handle->actual_size;
 	// Process first string
-	if (result.last_position.buffer_pos != previous_buffer_handle->actual_size) {
+	if (!row_filled_buffer && result.last_position.buffer_pos != previous_buffer_handle->actual_size) {
 		states.Initialize();
+	}
+	if (row_filled_buffer && iterator.pos.buffer_pos < cur_buffer_handle->actual_size) {
+		CSVStates next_states = states;
+		state_machine->Transition(next_states, buffer_handle_ptr[iterator.pos.buffer_pos]);
+		if (next_states.NewRow()) {
+			states = next_states;
+			result.AddRowInternal();
+			lines_read++;
+			result.last_position.buffer_idx = iterator.pos.buffer_idx;
+			result.SetLastPositionAfterNewline(iterator.pos.buffer_pos++);
+			return;
+		}
 	}
 
 	string over_buffer_string;
@@ -2086,7 +2101,30 @@ void StringValueScanner::FinalizeChunkProcess() {
 	}
 }
 
+idx_t StringValueScanner::OpenRowStart() const {
+	const idx_t buffer_start = iterator.pos.buffer_idx * iterator.buffer_size;
+	const auto is_line_break = [&](const idx_t position) {
+		if (position >= buffer_start) {
+			const idx_t offset = position - buffer_start;
+			return offset < cur_buffer_handle->actual_size && StringUtil::CharacterIsNewline(buffer_handle_ptr[offset]);
+		}
+		if (!previous_buffer_handle || position + iterator.buffer_size < buffer_start) {
+			return false;
+		}
+		const idx_t offset = position + iterator.buffer_size - buffer_start;
+		return offset < previous_buffer_handle->actual_size &&
+		       StringUtil::CharacterIsNewline(previous_buffer_handle->Ptr()[offset]);
+	};
+	// Skip the line break at the line position and the empty lines behind it
+	idx_t row_start = result.current_line_position.end.GetGlobalPosition(iterator.buffer_size);
+	while (is_line_break(row_start)) {
+		row_start++;
+	}
+	return row_start;
+}
+
 void StringValueScanner::FinishBoundaryScan(const bool moved) {
+	bool row_too_long = false;
 	if (cur_buffer_handle) {
 		if (moved && result.cur_col_id > 0) {
 			ProcessExtraRow();
@@ -2096,6 +2134,53 @@ void StringValueScanner::FinishBoundaryScan(const bool moved) {
 		if (cur_buffer_handle->is_last_buffer && iterator.pos.buffer_pos >= cur_buffer_handle->actual_size) {
 			// the last buffer has no next buffer to wait for
 			TryMoveToNextBuffer();
+		}
+		const bool row_is_open = result.cur_col_id > 0 || result.last_position.buffer_pos < iterator.pos.buffer_pos;
+		const bool value_filled_buffer =
+		    cur_buffer_handle && result.last_position.buffer_pos > cur_buffer_handle->actual_size;
+		// A value that filled the buffer was added with the first bytes of a delimiter that the buffer end splits
+		const bool delimiter_in_value = value_filled_buffer && states.IsDelimiterBytesCurrent();
+		if (cur_buffer_handle && row_is_open && iterator.pos.buffer_pos >= cur_buffer_handle->actual_size &&
+		    !states.IsQuotedCurrent() && !result.comment && !delimiter_in_value) {
+			const bool carry_on =
+			    state_machine->dialect_options.state_machine_options.new_line == NewLineIdentifier::CARRY_ON;
+			const idx_t buffer_start = iterator.pos.buffer_idx * iterator.buffer_size;
+			const LinePosition buffer_end = {iterator.pos.buffer_idx, cur_buffer_handle->actual_size,
+			                                 result.buffer_size};
+			const idx_t row_start = OpenRowStart();
+			const idx_t row_size = buffer_end.GetGlobalPosition(iterator.buffer_size) - row_start;
+			// A line break that the range end splits moves the row start one byte past the range end
+			const idx_t range_end = buffer_start + (moved ? 0 : iterator.GetEndPos()) + (carry_on ? 1 : 0);
+			// A row that starts later follows an empty line and belongs to the next scanner
+			const bool row_of_this_scan = row_start <= range_end;
+			if (row_of_this_scan && row_size <= state_machine->options.maximum_line_size.GetValue()) {
+				if (result.current_line_position.end.buffer_idx < iterator.pos.buffer_idx &&
+				    row_start >= buffer_start) {
+					// The size check skips a buffer between positions, a value that filled this one counts in full
+					result.current_line_position.end = {iterator.pos.buffer_idx,
+					                                    value_filled_buffer ? 0 : row_start - buffer_start,
+					                                    result.buffer_size};
+				}
+				const auto move_result = TryMoveToNextBuffer();
+				if (move_result == MoveBufferResult::NOT_IN_MEMORY) {
+					suspended = true;
+					return;
+				}
+				return FinishBoundaryScan(move_result == MoveBufferResult::MOVED);
+			}
+			if (row_of_this_scan) {
+				result.current_line_position.begin = result.current_line_position.end;
+				result.current_line_position.end = buffer_end;
+				if (!result.current_errors.HasErrorType(MAXIMUM_LINE_SIZE)) {
+					result.current_errors.Insert(MAXIMUM_LINE_SIZE, 1, result.chunk_col_id, result.last_position,
+					                             row_size);
+				}
+				row_too_long = true;
+			}
+		}
+		if (cur_buffer_handle && iterator.pos.buffer_pos > cur_buffer_handle->actual_size) {
+			// A value that filled the buffer leaves the position past it
+			iterator.pos.buffer_pos = cur_buffer_handle->actual_size;
 		}
 	}
 	const bool found_error =
@@ -2114,7 +2199,12 @@ void StringValueScanner::FinishBoundaryScan(const bool moved) {
 	const auto chunk_col_id_before = result.chunk_col_id;
 	if (result.current_errors.HandleErrors(result)) {
 		result.InvalidateUnwrittenColumns(chunk_col_id_before);
+		result.StoreLinePosition();
 		result.number_of_rows++;
+	}
+	if (row_too_long) {
+		// The scan ends in front of the line break that would count the row
+		lines_read++;
 	}
 	if (!iterator.done) {
 		if (iterator.pos.buffer_pos >= iterator.GetEndPos() || iterator.pos.buffer_idx > iterator.GetBufferIdx() ||
