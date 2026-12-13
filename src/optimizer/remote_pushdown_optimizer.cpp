@@ -1193,6 +1193,11 @@ RemotePushdownOptimizer::TryConstantFold(unique_ptr<ParsedExpression> &expr) {
 		return ConstantFoldResult::FOLD_ERROR;
 	}
 	auto folded = ConstantExpression::FromValue(fold_result);
+	if (bound_expr->GetExpressionClass() != ExpressionClass::BOUND_CONSTANT &&
+	    folded->GetExpressionClass() == ExpressionClass::CONSTANT && fold_result.type().IsIntegral()) {
+		// a bare integer literal would take the type of the operand beside it
+		folded = make_uniq<CastExpression>(fold_result.type(), std::move(folded));
+	}
 	// preserve the name DuckDB would generate for the original expression
 	folded->SetAlias(expr->GetAlias().empty() ? Identifier(expr->ToString()) : expr->GetAlias());
 	folded->SetQueryLocation(expr->GetQueryLocation());
