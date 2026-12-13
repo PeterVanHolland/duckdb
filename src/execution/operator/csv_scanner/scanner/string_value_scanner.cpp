@@ -1534,6 +1534,10 @@ void StringValueScanner::ProcessOverBufferValue() {
 				if (buffer_handle_ptr[iterator.pos.buffer_pos] == '\r') {
 					if (result.last_position.buffer_pos <= previous_buffer_handle->actual_size) {
 						if (result.IsCommentSet(result)) {
+							if (comment_in_value) {
+								// Restore the buffer position of the comment for the empty value
+								result.position_before_comment = result.last_position.buffer_pos;
+							}
 							// UnsetComment adds the value in front of the comment
 							result.UnsetComment(result, iterator.pos.buffer_pos);
 						} else {
