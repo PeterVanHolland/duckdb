@@ -198,6 +198,9 @@ public:
 
 	const char *buffer_ptr;
 	idx_t buffer_size;
+	//! The buffer that holds the scanner's position
+	const char *scan_buffer_ptr;
+	idx_t scan_buffer_size;
 	idx_t position_before_comment;
 
 	//! CSV Options that impact the parsing
@@ -303,6 +306,8 @@ public:
 	inline void SkipValueInternal();
 	//! Moves last_position past the newline that ends the row at buffer_pos
 	inline void SetLastPositionAfterNewline(idx_t buffer_pos);
+	//! The length of the line break at a carriage return of a \r\n file, one byte when no line feed follows
+	inline idx_t CarriageReturnBytes(idx_t buffer_pos) const;
 	//! Keeps the position of the current row for the error messages of Flush
 	inline void StoreLinePosition();
 	//! Marks the columns of a borked row that were never written as NULL

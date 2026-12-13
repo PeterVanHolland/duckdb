@@ -51,6 +51,8 @@ StringValueResult::StringValueResult(CSVStates &states, CSVStateMachine &state_m
 	// Buffer Information
 	buffer_ptr = buffer_handle->Ptr();
 	buffer_size = buffer_handle->actual_size;
+	scan_buffer_ptr = buffer_ptr;
+	scan_buffer_size = buffer_size;
 	last_position = {buffer_handle->buffer_idx, buffer_position, buffer_size};
 	requested_size = buffer_handle->requested_size;
 	// Current Result information
@@ -952,10 +954,18 @@ bool StringValueResult::AddRowInternal(LinePosition line_end) {
 	return false;
 }
 
+idx_t StringValueResult::CarriageReturnBytes(const idx_t buffer_pos) const {
+	// a line feed is assumed behind the last byte of the buffer
+	return buffer_pos + 1 < scan_buffer_size && scan_buffer_ptr[buffer_pos] == '\r' &&
+	               scan_buffer_ptr[buffer_pos + 1] != '\n'
+	           ? 1
+	           : 2;
+}
+
 void StringValueResult::SetLastPositionAfterNewline(const idx_t buffer_pos) {
 	if (state_machine.dialect_options.state_machine_options.new_line == NewLineIdentifier::CARRY_ON &&
 	    states.states[1] != CSVState::RECORD_SEPARATOR) {
-		last_position.buffer_pos = buffer_pos + 2;
+		last_position.buffer_pos = buffer_pos + CarriageReturnBytes(buffer_pos);
 	} else {
 		last_position.buffer_pos = buffer_pos + 1;
 	}
@@ -1012,7 +1022,7 @@ void StringValueResult::StartLineAfterEmptyLine() {
 	idx_t line_break_pos = iterator.pos.buffer_pos;
 	if (states.IsCarriageReturn() &&
 	    state_machine.dialect_options.state_machine_options.new_line == NewLineIdentifier::CARRY_ON) {
-		line_break_pos++;
+		line_break_pos += CarriageReturnBytes(line_break_pos) - 1;
 	}
 	current_line_position.begin = current_line_position.end;
 	current_line_position.end = {iterator.pos.buffer_idx, line_break_pos, buffer_size};
@@ -1020,11 +1030,8 @@ void StringValueResult::StartLineAfterEmptyLine() {
 
 bool StringValueResult::EmptyLine(StringValueResult &result, const idx_t buffer_pos) {
 	// We care about empty lines if this is a single column csv file
-	result.last_position = {result.iterator.pos.buffer_idx, result.iterator.pos.buffer_pos + 1, result.buffer_size};
-	if (result.states.IsCarriageReturn() &&
-	    result.state_machine.dialect_options.state_machine_options.new_line == NewLineIdentifier::CARRY_ON) {
-		result.last_position.buffer_pos++;
-	}
+	result.last_position = {result.iterator.pos.buffer_idx, result.iterator.pos.buffer_pos, result.buffer_size};
+	result.SetLastPositionAfterNewline(result.iterator.pos.buffer_pos);
 	result.StartLineAfterEmptyLine();
 	if (result.number_of_columns == 1) {
 		bool empty_is_null = false;
@@ -1339,7 +1346,7 @@ void StringValueScanner::ProcessExtraRow() {
 			iterator.pos.buffer_pos++;
 			break;
 		case CSVState::CARRIAGE_RETURN:
-			if (states.states[0] != CSVState::RECORD_SEPARATOR) {
+			if (states.states[0] != CSVState::RECORD_SEPARATOR && states.states[0] != CSVState::CARRIAGE_RETURN) {
 				if (result.IsCommentSet(result)) {
 					result.UnsetComment(result, iterator.pos.buffer_pos);
 				} else {
@@ -1712,7 +1719,9 @@ void StringValueScanner::ProcessOverBufferValue() {
 	}
 	if (states.IsCarriageReturn() &&
 	    state_machine->dialect_options.state_machine_options.new_line == NewLineIdentifier::CARRY_ON) {
-		result.last_position = {iterator.pos.buffer_idx, ++iterator.pos.buffer_pos + 1, result.buffer_size};
+		const auto line_break_bytes = result.CarriageReturnBytes(iterator.pos.buffer_pos);
+		result.last_position = {iterator.pos.buffer_idx, ++iterator.pos.buffer_pos + line_break_bytes - 1,
+		                        result.buffer_size};
 	} else {
 		result.last_position = {iterator.pos.buffer_idx, ++iterator.pos.buffer_pos, result.buffer_size};
 	}
@@ -1810,6 +1819,8 @@ void StringValueScanner::FinishMoveToNextBuffer(shared_ptr<CSVBufferHandle> next
 
 	iterator.pos.buffer_pos = 0;
 	buffer_handle_ptr = cur_buffer_handle->Ptr();
+	result.scan_buffer_ptr = buffer_handle_ptr;
+	result.scan_buffer_size = cur_buffer_handle->actual_size;
 	// Handle over-buffer value
 	ProcessOverBufferValue();
 	result.buffer_ptr = buffer_handle_ptr;
