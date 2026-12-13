@@ -1954,6 +1954,7 @@ bool StringValueScanner::IsRowValid(CSVIterator &current_iterator) const {
 
 ValidRowInfo StringValueScanner::TryRow(CSVState state, idx_t start_pos, idx_t end_pos) const {
 	auto current_iterator = iterator;
+	current_iterator.pos.buffer_pos = start_pos;
 	current_iterator.SetStart(start_pos);
 	current_iterator.SetEnd(end_pos);
 	bool quoted = false;
@@ -1970,6 +1971,102 @@ ValidRowInfo StringValueScanner::TryRow(CSVState state, idx_t start_pos, idx_t e
 	}
 	return {false, current_iterator.pos.buffer_pos, current_iterator.pos.buffer_idx, current_iterator.pos.buffer_pos,
 	        quoted};
+}
+
+bool StringValueScanner::ReplayContext(const string &context, idx_t context_pos, CSVStates &context_states, idx_t &rows,
+                                       bool &rows_valid) const {
+	rows = 0;
+	rows_valid = true;
+	idx_t columns = 1;
+	for (; context_pos < context.size(); context_pos++) {
+		state_machine_strict->Transition(context_states, context[context_pos]);
+		if (context_states.IsInvalid()) {
+			return false;
+		}
+		if (context_states.IsDelimiter()) {
+			columns++;
+		} else if (context_states.NewRow()) {
+			rows++;
+			rows_valid = rows_valid && columns == state_machine->dialect_options.num_cols;
+			columns = 1;
+		}
+	}
+	return true;
+}
+
+CSVStates StringValueScanner::StatesBefore(const idx_t pos) const {
+	CSVStates unknown_states;
+	unknown_states.Initialize();
+	const auto &machine_options = state_machine_strict->state_machine_options;
+	if (!machine_options.strict_mode.GetValue() && machine_options.escape != '\0' &&
+	    machine_options.quote != machine_options.escape) {
+		// With escapes outside of quotes a line break can also lie in an unquoted value
+		return unknown_states;
+	}
+	const idx_t max_line_size = state_machine->options.maximum_line_size.GetValue();
+	// A row that is ignored can be longer than the maximum line size
+	bool rows_fit_line_size = !state_machine->options.ignore_errors.GetValue();
+	for (const idx_t context_size : {CONTEXT_SIZE, max_line_size}) {
+		const idx_t in_buffer = MinValue<idx_t>(pos, context_size);
+		string context;
+		if (in_buffer < context_size && iterator.pos.buffer_idx > 0) {
+			buffer_manager->ReadBefore(iterator.pos.buffer_idx, context_size - in_buffer, context);
+		}
+		context.append(buffer_handle_ptr + pos - in_buffer, in_buffer);
+		CSVStates row_states;
+		row_states.Initialize(CSVState::RECORD_SEPARATOR);
+		idx_t rows;
+		bool rows_valid;
+		if (context.size() == iterator.pos.buffer_idx * buffer_manager->GetBufferSize() + pos) {
+			idx_t file_start = 0;
+			StringUtil::SkipBOM(context.c_str(), context.size(), file_start);
+			return ReplayContext(context, file_start, row_states, rows, rows_valid) ? row_states : unknown_states;
+		}
+		idx_t row_start = context.find_first_of("\r\n");
+		if (row_start == string::npos) {
+			continue;
+		}
+		row_start = MinValue<idx_t>(context.find_first_not_of("\r\n", row_start), context.size());
+		// The first line break of the context ends a row or lies in a quoted value
+		CSVStates quoted_states;
+		quoted_states.Initialize(CSVState::QUOTED);
+		idx_t quoted_rows;
+		bool quoted_rows_valid;
+		const bool row_valid = ReplayContext(context, row_start, row_states, rows, rows_valid);
+		bool quoted_valid = ReplayContext(context, row_start, quoted_states, quoted_rows, quoted_rows_valid);
+		// Rows of the right width in the context show that the rows around it are not ignored for their size
+		rows_fit_line_size = rows_fit_line_size || (row_valid && rows > 0 && rows_valid);
+		if (rows_fit_line_size && context.size() >= max_line_size && quoted_rows == 0) {
+			// A quoted value that stays open over a whole line is too long
+			quoted_valid = false;
+		}
+		if (row_valid != quoted_valid) {
+			return row_valid ? row_states : quoted_states;
+		}
+		if (row_valid && row_states.states[1] == quoted_states.states[1]) {
+			return row_states;
+		}
+	}
+	return unknown_states;
+}
+
+idx_t StringValueScanner::OpeningQuotePos() const {
+	const idx_t actual_size = cur_buffer_handle->actual_size;
+	const auto &options = state_machine->dialect_options.state_machine_options;
+	idx_t quote_pos = iterator.pos.buffer_pos;
+	if (quote_pos < actual_size && buffer_handle_ptr[quote_pos] == '\n' &&
+	    options.new_line.GetValue() == NewLineIdentifier::CARRY_ON) {
+		quote_pos++;
+	}
+	if (quote_pos >= actual_size || buffer_handle_ptr[quote_pos] != options.quote.GetValue()) {
+		return actual_size;
+	}
+	auto states_before = StatesBefore(quote_pos);
+	if (states_before.IsNotSet()) {
+		return actual_size;
+	}
+	state_machine_strict->Transition(states_before, buffer_handle_ptr[quote_pos]);
+	return states_before.IsState(CSVState::QUOTED) ? quote_pos : actual_size;
 }
 
 void StringValueScanner::SetStart() {
@@ -1997,11 +2094,31 @@ void StringValueScanner::SetStart() {
 	// 2. We are in the middle of a quoted value
 	if (state_machine->dialect_options.state_machine_options.quote.GetValue() != '\0') {
 		idx_t end_pos = iterator.GetEndPos();
+		idx_t longer_end_pos = end_pos;
 		if (best_row.is_valid && best_row.end_buffer_idx == iterator.pos.buffer_idx) {
 			// If we got a valid row from the standard state, we limit our search up to that.
 			end_pos = best_row.end_pos;
+			longer_end_pos = end_pos;
+			if (end_pos > 0 && end_pos < cur_buffer_handle->actual_size && buffer_handle_ptr[end_pos - 1] == '\r' &&
+			    buffer_handle_ptr[end_pos] == '\n') {
+				// The standard row ended at the carriage return of its line break
+				longer_end_pos++;
+			}
 		}
 		auto quoted_row = TryRow(CSVState::QUOTED, iterator.pos.buffer_pos, end_pos);
+		if (!quoted_row.is_valid && longer_end_pos > end_pos) {
+			auto longer_row = TryRow(CSVState::QUOTED, iterator.pos.buffer_pos, longer_end_pos);
+			auto escaped_row = TryRow(CSVState::ESCAPE, iterator.pos.buffer_pos, longer_end_pos);
+			if (longer_row.is_valid || escaped_row.is_valid) {
+				// The longer limit counts when the rows in front of the range leave a quoted value open
+				const auto states_before = StatesBefore(iterator.pos.buffer_pos);
+				if (longer_row.is_valid && states_before.IsQuotedCurrent()) {
+					quoted_row = longer_row;
+				} else if (escaped_row.is_valid && states_before.IsState(CSVState::ESCAPE)) {
+					quoted_row = escaped_row;
+				}
+			}
+		}
 		if (quoted_row.is_valid && (!best_row.is_valid || best_row.last_state_quote)) {
 			best_row = quoted_row;
 		}
@@ -2010,6 +2127,15 @@ void StringValueScanner::SetStart() {
 		}
 		if (quoted_row.is_valid && quoted_row.start_pos < best_row.start_pos) {
 			best_row = quoted_row;
+		}
+		const idx_t quote_pos = OpeningQuotePos();
+		// Without a valid row the escape try below covers a quote at the range start
+		if (quote_pos < cur_buffer_handle->actual_size && (best_row.is_valid || quote_pos != iterator.pos.buffer_pos)) {
+			// The escape state reads the quote as the start of a quoted value
+			auto opened_row = TryRow(CSVState::ESCAPE, quote_pos, iterator.GetEndPos());
+			if (opened_row.is_valid) {
+				best_row = opened_row;
+			}
 		}
 	}
 	// 3. We are in an escaped value

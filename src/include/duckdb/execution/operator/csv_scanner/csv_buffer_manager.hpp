@@ -80,6 +80,8 @@ public:
 	idx_t KnownBufferCount() const;
 	//! For files with known buffer range, the actual size of a given buffer
 	idx_t KnownBufferSize(const idx_t buffer_idx) const;
+	//! For files with known buffer ranges, reads up to `size` bytes in front of a buffer, none for other files
+	void ReadBefore(const idx_t buffer_idx, const idx_t size, string &bytes);
 
 	//! Returns the buffer size set for this CSV buffer manager
 	idx_t GetBufferSize() const;
