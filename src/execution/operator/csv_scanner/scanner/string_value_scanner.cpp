@@ -1472,10 +1472,17 @@ void StringValueScanner::ProcessOverBufferValue() {
 			}
 		} else {
 			idx_t pre_carry_pos = iterator.pos.buffer_pos;
+			// the line in front ended at the end of the previous buffer, with or without the line feed of its \r\n
+			const bool line_complete = states.IsState(CSVState::RECORD_SEPARATOR) ||
+			                           result.last_position.buffer_pos > previous_buffer_handle->actual_size;
 			while (iterator.pos.buffer_pos < cur_buffer_handle->actual_size &&
 			       (buffer_handle_ptr[iterator.pos.buffer_pos] == '\n' ||
 			        buffer_handle_ptr[iterator.pos.buffer_pos] == '\r')) {
 				if (buffer_handle_ptr[iterator.pos.buffer_pos] == '\r') {
+					if (line_complete && states.IsState(CSVState::RECORD_SEPARATOR)) {
+						// this carriage return starts an empty line, the scan below reads it
+						break;
+					}
 					if (result.last_position.buffer_pos <= previous_buffer_handle->actual_size) {
 						// we add the value
 						result.AddValue(result, previous_buffer_handle->actual_size);
