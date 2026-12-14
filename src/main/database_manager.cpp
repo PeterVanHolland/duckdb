@@ -154,6 +154,11 @@ shared_ptr<AttachedDatabase> DatabaseManager::AttachDatabase(ClientContext &cont
 				}
 				// allow custom catalogs to override this behavior
 				if (!existing_db->GetCatalog().HasConflictingAttachOptions(info.path, options)) {
+					// another connection can have replaced the database that the transaction has under the name
+					auto &meta_transaction = MetaTransaction::Get(context);
+					if (meta_transaction.GetReferencedDatabase(info.name) != existing_db.get()) {
+						meta_transaction.ReleaseDatabaseName(info.name);
+					}
 					return existing_db;
 				}
 			} else {
