@@ -1776,4 +1776,9 @@ bool Catalog::HasConflictingAttachOptions(const string &path, const AttachOption
 	return GetDBPath() != path || !StringUtil::CIEquals(canonical_actual, canonical_requested);
 }
 
+bool Catalog::HasConflictingAttachOptionsForClient(ClientContext &context, const string &path,
+                                                   const AttachOptions &options) {
+	return HasConflictingAttachOptions(path, options);
+}
+
 } // namespace duckdb
