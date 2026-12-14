@@ -46,7 +46,7 @@ Binder::BindMergeAction(LogicalMergeInto &merge_into, TableCatalogEntry &table, 
 	if (action.condition) {
 		ProjectionBinder proj_binder(*this, context, proj_index, expressions, "WHERE clause");
 		proj_binder.target_type = LogicalType::BOOLEAN;
-		auto cond = proj_binder.Bind(action.condition);
+		auto cond = proj_binder.Bind(*action.condition);
 		result->condition = std::move(cond);
 	}
 	switch (action.action_type) {
@@ -139,7 +139,7 @@ Binder::BindMergeAction(LogicalMergeInto &merge_into, TableCatalogEntry &table, 
 				insert_expr = BoundCastExpression::AddCastToType(
 				    context, merge_into.bound_defaults[column.StorageOid()]->Copy(), insert_binder.target_type);
 			} else {
-				insert_expr = insert_binder.Bind(action.expressions[i]);
+				insert_expr = insert_binder.Bind(*action.expressions[i]);
 			}
 			auto insert_type = insert_expr->GetReturnType();
 			auto expr_index = ColumnBinding::PushExpression(expressions, std::move(insert_expr));
@@ -166,7 +166,7 @@ Binder::BindMergeAction(LogicalMergeInto &merge_into, TableCatalogEntry &table, 
 		for (auto &expr : action.expressions) {
 			ProjectionBinder proj_binder(*this, context, proj_index, expressions, "Error Message");
 			proj_binder.target_type = LogicalType::VARCHAR;
-			auto error_msg = proj_binder.Bind(expr);
+			auto error_msg = proj_binder.Bind(*expr);
 			result->expressions.push_back(std::move(error_msg));
 		}
 		break;
