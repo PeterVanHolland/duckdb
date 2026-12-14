@@ -1977,12 +1977,12 @@ bool StringValueScanner::ReplayContext(const string &context, idx_t context_pos,
                                        bool &rows_valid) const {
 	rows = 0;
 	rows_valid = true;
+	bool valid = true;
 	idx_t columns = 1;
 	for (; context_pos < context.size(); context_pos++) {
 		state_machine_strict->Transition(context_states, context[context_pos]);
-		if (context_states.IsInvalid()) {
-			return false;
-		}
+		// Continue after invalid states as the scanner does for ignored rows
+		valid = valid && !context_states.IsInvalid();
 		if (context_states.IsDelimiter()) {
 			columns++;
 		} else if (context_states.NewRow()) {
@@ -1991,10 +1991,16 @@ bool StringValueScanner::ReplayContext(const string &context, idx_t context_pos,
 			columns = 1;
 		}
 	}
-	return true;
+	return valid;
 }
 
 CSVStates StringValueScanner::StatesBefore(const idx_t pos) const {
+	bool proven;
+	return StatesBefore(pos, proven);
+}
+
+CSVStates StringValueScanner::StatesBefore(const idx_t pos, bool &proven) const {
+	proven = true;
 	CSVStates unknown_states;
 	unknown_states.Initialize();
 	const auto &machine_options = state_machine_strict->state_machine_options;
@@ -2004,8 +2010,19 @@ CSVStates StringValueScanner::StatesBefore(const idx_t pos) const {
 		return unknown_states;
 	}
 	const idx_t max_line_size = state_machine->options.maximum_line_size.GetValue();
+	const bool ignore_errors = state_machine->options.ignore_errors.GetValue();
 	// A row that is ignored can be longer than the maximum line size
-	bool rows_fit_line_size = !state_machine->options.ignore_errors.GetValue();
+	bool rows_fit_line_size = !ignore_errors;
+	// With ignored errors states in doubt wait for a larger context to prove them
+	CSVStates doubted_states = unknown_states;
+	const auto result = [&](const CSVStates &states, const bool certain) {
+		if (doubted_states.IsNotSet()) {
+			proven = certain;
+			return states;
+		}
+		proven = certain && states.states[1] == doubted_states.states[1];
+		return doubted_states;
+	};
 	for (const idx_t context_size : {CONTEXT_SIZE, max_line_size}) {
 		const idx_t in_buffer = MinValue<idx_t>(pos, context_size);
 		string context;
@@ -2020,7 +2037,8 @@ CSVStates StringValueScanner::StatesBefore(const idx_t pos) const {
 		if (context.size() == iterator.pos.buffer_idx * buffer_manager->GetBufferSize() + pos) {
 			idx_t file_start = 0;
 			StringUtil::SkipBOM(context.c_str(), context.size(), file_start);
-			return ReplayContext(context, file_start, row_states, rows, rows_valid) ? row_states : unknown_states;
+			const bool valid = ReplayContext(context, file_start, row_states, rows, rows_valid);
+			return result(valid ? row_states : unknown_states, valid);
 		}
 		idx_t row_start = context.find_first_of("\r\n");
 		if (row_start == string::npos) {
@@ -2040,14 +2058,22 @@ CSVStates StringValueScanner::StatesBefore(const idx_t pos) const {
 			// A quoted value that stays open over a whole line is too long
 			quoted_valid = false;
 		}
+		const bool states_agree = row_states.states[1] == quoted_states.states[1];
 		if (row_valid != quoted_valid) {
-			return row_valid ? row_states : quoted_states;
+			const auto &states = row_valid ? row_states : quoted_states;
+			// With ignored errors a reading that drops out proves nothing unless both end in the same state
+			const bool certain = !ignore_errors || states_agree;
+			if (!certain && doubted_states.IsNotSet()) {
+				doubted_states = states;
+				continue;
+			}
+			return result(states, certain);
 		}
-		if (row_valid && row_states.states[1] == quoted_states.states[1]) {
-			return row_states;
+		if (row_valid && states_agree) {
+			return result(row_states, true);
 		}
 	}
-	return unknown_states;
+	return result(unknown_states, false);
 }
 
 idx_t StringValueScanner::OpeningQuotePos() const {
@@ -2105,13 +2131,24 @@ void StringValueScanner::SetStart() {
 				longer_end_pos++;
 			}
 		}
+		const auto standard_row = best_row;
+		CSVStates range_states;
+		bool range_states_known = false;
+		bool range_states_proven = false;
+		const auto states_before_range = [&]() {
+			if (!range_states_known) {
+				range_states = StatesBefore(iterator.pos.buffer_pos, range_states_proven);
+				range_states_known = true;
+			}
+			return range_states;
+		};
 		auto quoted_row = TryRow(CSVState::QUOTED, iterator.pos.buffer_pos, end_pos);
 		if (!quoted_row.is_valid && longer_end_pos > end_pos) {
 			auto longer_row = TryRow(CSVState::QUOTED, iterator.pos.buffer_pos, longer_end_pos);
 			auto escaped_row = TryRow(CSVState::ESCAPE, iterator.pos.buffer_pos, longer_end_pos);
 			if (longer_row.is_valid || escaped_row.is_valid) {
 				// The longer limit counts when the rows in front of the range leave a quoted value open
-				const auto states_before = StatesBefore(iterator.pos.buffer_pos);
+				const auto states_before = states_before_range();
 				if (longer_row.is_valid && states_before.IsQuotedCurrent()) {
 					quoted_row = longer_row;
 				} else if (escaped_row.is_valid && states_before.IsState(CSVState::ESCAPE)) {
@@ -2127,6 +2164,23 @@ void StringValueScanner::SetStart() {
 		}
 		if (quoted_row.is_valid && quoted_row.start_pos < best_row.start_pos) {
 			best_row = quoted_row;
+		}
+		if (standard_row.is_valid && quoted_row.is_valid && standard_row.start_pos != quoted_row.start_pos) {
+			auto states_before = states_before_range();
+			if (!range_states_proven) {
+				states_before.Initialize();
+			}
+			if (states_before.IsQuotedCurrent()) {
+				best_row = quoted_row;
+			} else if (states_before.IsState(CSVState::ESCAPE)) {
+				const auto escaped_row = TryRow(CSVState::ESCAPE, iterator.pos.buffer_pos, longer_end_pos);
+				if (escaped_row.is_valid) {
+					best_row = escaped_row;
+				}
+			} else if (states_before.IsState(CSVState::STANDARD) || states_before.IsDelimiter() ||
+			           states_before.IsState(CSVState::UNQUOTED) || states_before.IsCurrentNewRow()) {
+				best_row = standard_row;
+			}
 		}
 		const idx_t quote_pos = OpeningQuotePos();
 		// Without a valid row the escape try below covers a quote at the range start
