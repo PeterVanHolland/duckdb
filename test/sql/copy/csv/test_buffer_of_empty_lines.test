@@ -158,3 +158,34 @@ a	b
 c	d
 
 endloop
+
+# three rows, the empty line behind the second row starts the second buffer
+statement ok
+COPY (SELECT ('a,b' || chr(10) || 'c,d' || repeat(chr(10), 2) || 'e,f' || chr(10))::BLOB)
+TO '{TEST_DIR}/row_behind_empty_line.csv' (FORMAT BLOB);
+
+# these options skip the check of the scan ranges, each row must come back once
+foreach option ignore_errors store_rejects
+
+statement ok
+CREATE TABLE {option}_rows AS SELECT * FROM read_csv('{TEST_DIR}/row_behind_empty_line.csv', auto_detect=false,
+header=false, delim=',', quote='', escape='', new_line='\n', columns={'a': 'VARCHAR', 'b': 'VARCHAR'},
+max_line_size=8, buffer_size=8, {option}=true);
+
+query II
+SELECT * FROM {option}_rows ORDER BY ALL
+----
+a	b
+c	d
+e	f
+
+endloop
+
+# both counts match the count of parallel=false, no reject is recorded
+query IIII
+SELECT (SELECT count(*) FROM ignore_errors_rows), (SELECT count(*) FROM store_rejects_rows),
+(SELECT count(*) FROM read_csv('{TEST_DIR}/row_behind_empty_line.csv', auto_detect=false, header=false, delim=',',
+quote='', escape='', new_line='\n', columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, max_line_size=8, buffer_size=8,
+parallel=false)), (SELECT count(*) FROM reject_errors)
+----
+3	3	3	0
