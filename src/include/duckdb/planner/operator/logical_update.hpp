@@ -9,6 +9,7 @@
 #pragma once
 
 #include "duckdb/planner/logical_operator.hpp"
+#include "duckdb/parser/parsed_data/create_info.hpp"
 #include "duckdb/planner/bound_constraint.hpp"
 #include "duckdb/common/index_map.hpp"
 
@@ -27,6 +28,8 @@ public:
 
 	//! The base table to update
 	TableCatalogEntry &table;
+	//! What Serialize writes of the table, kept for a plan that outlives its transaction (Connection::ExtractPlan)
+	unique_ptr<CreateInfo> kept_table_info;
 	//! projection index
 	TableIndex table_index;
 	//! if returning option is used, or transition tables are captured, return the update chunk
