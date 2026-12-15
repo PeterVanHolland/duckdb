@@ -242,3 +242,86 @@ SELECT * FROM read_csv('{DATA_DIR}/csv/buffer_boundary/cast_error_last_value.csv
 Could not convert string "xy" to 'BIGINT'
 
 endloop
+
+# skip counts a line with a comment that crosses a buffer boundary
+loop buffer_size 8 23
+
+query II
+SELECT * FROM read_csv('{DATA_DIR}/csv/buffer_boundary/skip_comment.csv', auto_detect=false, delim=';',
+    comment='#', quote='', escape='', new_line='\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'},
+    max_line_size=8, buffer_size={buffer_size}, parallel=false, skip=1, null_padding=true)
+----
+ay	NULL
+b	c
+d	e
+
+statement error
+SELECT * FROM read_csv('{DATA_DIR}/csv/buffer_boundary/skip_comment.csv', auto_detect=false, delim=';',
+    comment='#', quote='', escape='', new_line='\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'},
+    max_line_size=8, buffer_size={buffer_size}, parallel=false, skip=1)
+----
+Expected Number of Columns: 2 Found: 1
+
+foreach null_padding true false
+
+query II
+SELECT * FROM read_csv('{DATA_DIR}/csv/buffer_boundary/skip_comment.csv', auto_detect=false, delim=';',
+    comment='#', quote='', escape='', new_line='\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'},
+    max_line_size=8, buffer_size={buffer_size}, parallel=false, skip=2, null_padding={null_padding})
+----
+b	c
+d	e
+
+query II
+SELECT * FROM read_csv('{DATA_DIR}/csv/buffer_boundary/skip_comment.csv', auto_detect=false, delim=';',
+    comment='#', quote='', escape='', new_line='\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'},
+    max_line_size=8, buffer_size={buffer_size}, parallel=false, skip=3, null_padding={null_padding})
+----
+d	e
+
+endloop
+
+endloop
+
+# the same with a delimiter of two bytes
+loop buffer_size 8 26
+
+query II
+SELECT * FROM read_csv('{DATA_DIR}/csv/buffer_boundary/skip_comment_two_byte_delimiter.csv', auto_detect=false,
+    delim='||', comment='#', quote='', escape='', new_line='\n', header=false,
+    columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, max_line_size=8, buffer_size={buffer_size}, parallel=false, skip=1,
+    null_padding=true)
+----
+ay	NULL
+b	c
+d	e
+
+statement error
+SELECT * FROM read_csv('{DATA_DIR}/csv/buffer_boundary/skip_comment_two_byte_delimiter.csv', auto_detect=false,
+    delim='||', comment='#', quote='', escape='', new_line='\n', header=false,
+    columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, max_line_size=8, buffer_size={buffer_size}, parallel=false, skip=1)
+----
+Expected Number of Columns: 2 Found: 1
+
+foreach null_padding true false
+
+query II
+SELECT * FROM read_csv('{DATA_DIR}/csv/buffer_boundary/skip_comment_two_byte_delimiter.csv', auto_detect=false,
+    delim='||', comment='#', quote='', escape='', new_line='\n', header=false,
+    columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, max_line_size=8, buffer_size={buffer_size}, parallel=false, skip=2,
+    null_padding={null_padding})
+----
+b	c
+d	e
+
+query II
+SELECT * FROM read_csv('{DATA_DIR}/csv/buffer_boundary/skip_comment_two_byte_delimiter.csv', auto_detect=false,
+    delim='||', comment='#', quote='', escape='', new_line='\n', header=false,
+    columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, max_line_size=8, buffer_size={buffer_size}, parallel=false, skip=3,
+    null_padding={null_padding})
+----
+d	e
+
+endloop
+
+endloop
