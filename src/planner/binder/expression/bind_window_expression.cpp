@@ -141,11 +141,18 @@ BindResult BaseSelectBinder::BindWindowExpression(WindowExpression &window, idx_
 	}
 	vector<unique_ptr<Expression>> bound_partitions;
 	for (auto &child : window.PartitionsMutable()) {
-		bound_partitions.push_back(BindChild(child, depth, error));
+		auto bound_partition = BindChild(child, depth, error);
+		if (!error.HasError() && bound_partition->IsVolatile()) {
+			throw BinderException(error_context, "PARTITION BY window expressions cannot be volatile");
+		}
+		bound_partitions.push_back(std::move(bound_partition));
 	}
 	vector<unique_ptr<Expression>> bound_orders;
 	for (auto &order : window.OrderByMutable()) {
 		auto bound_order = BindChild(order.expression, depth, error);
+		if (!error.HasError() && bound_order->IsVolatile()) {
+			throw BinderException(error_context, "ORDER BY window expressions cannot be volatile");
+		}
 
 		//	If the frame is a RANGE frame and the type is a time,
 		//	then we have to convert the time to a timestamp to avoid wrapping.
@@ -265,20 +272,20 @@ BindResult BaseSelectBinder::BindWindowExpression(WindowExpression &window, idx_
 		// TODO: Move this into the binder
 		auto &bound_function = *window_bound_function->WindowFunction();
 		if (window.Distinct() && !bound_function.CanDistinct()) {
-			throw BinderException(error_context, "DISTINCT is not implemented for the window function \"%s\"",
+			throw BinderException(error_context, "DISTINCT is not implemented for the window function %s",
 			                      window.FunctionName());
 		}
 		if (window.Filter() && !bound_function.CanFilter()) {
-			throw BinderException(error_context, "FILTER is not implemented for the window function \"%s\"",
+			throw BinderException(error_context, "FILTER is not implemented for the window function %s",
 			                      window.FunctionName());
 		}
 		if (!window.ArgOrders().empty() && !bound_function.CanOrderBy()) {
-			throw BinderException(error_context, "ORDER BY is not supported for the window function \"%s\"",
+			throw BinderException(error_context, "ORDER BY is not supported for the window function %s",
 			                      window.FunctionName());
 		}
 		if (window.WindowExclude() != WindowExcludeMode::NO_OTHER && !window.ArgOrders().empty() &&
 		    !bound_function.CanExclude()) {
-			throw BinderException(error_context, "EXCLUDE is not supported for the window function \"%s\"",
+			throw BinderException(error_context, "EXCLUDE is not supported for the window function %s",
 			                      window.FunctionName());
 		}
 		if (window.HasIgnoreNulls() && !bound_function.CanIgnoreNulls()) {
@@ -306,8 +313,7 @@ BindResult BaseSelectBinder::BindWindowExpression(WindowExpression &window, idx_
 	const bool range_end = window.WindowEnd() == WindowBoundary::EXPR_PRECEDING_RANGE ||
 	                       window.WindowEnd() == WindowBoundary::EXPR_FOLLOWING_RANGE;
 	if ((range_start || range_end) && bound_orders.size() == 1) {
-		result->RetainSQLRange(range_start ? bound_start.get() : nullptr, range_end ? bound_end.get() : nullptr,
-		                       bound_orders[0]->GetReturnType());
+		result->RetainSQLRange(bound_orders[0]->GetReturnType());
 	}
 
 	// Convert RANGE boundary expressions to ORDER +/- expressions.

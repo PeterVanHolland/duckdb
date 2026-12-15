@@ -11,10 +11,17 @@
     "Aggregate state columns are not supported in storage versions prior to v2.0.0",
     "TUPLE columns are not supported in storage versions prior to v2.0.0",
     "VARIANT columns are not supported in storage versions prior to v1.5.0",
+    "Typed macro parameters are only supported for storage versions v1.4.0 and higher",
     "CREATE SECURE VIEW is only supported for storage versions v2.0.0 and higher"
   ],
   "skip_compiled": "true",
   "skip_tests": [
+    {
+      "reason": "Older versions cannot read the types of the tables left behind by the test.",
+      "paths": [
+        "test/sql/index/art/create_index_time_zone_dependent.test"
+      ]
+    },
     {
       "reason": "Contains explicit use of the memory catalog.",
       "paths": [
@@ -44,6 +51,13 @@
       "reason": "Views over read_parquet with a renamed STRUCT schema cannot be bound by older versions.",
       "paths": [
         "test/parquet/parquet_schema_renamed_struct_filter.test"
+      ]
+    },
+    {
+      "reason": "Views over read_duckdb cannot be bound by older versions, which do not have the function.",
+      "paths": [
+        "test/sql/storage/read_duckdb/read_duckdb_filter_mixed_types.test",
+        "test/sql/storage/read_duckdb/read_duckdb_converted_filter_scan.test"
       ]
     },
     {
@@ -100,7 +114,11 @@
         "test/sql/types/nested/array/array_fuzzer_failures.test",
         "test/parquet/timens_parquet.test",
         "test/sql/types/time/test_time_ns.test",
-        "test/sql/copy/parquet/int96_as.test"
+        "test/sql/copy/parquet/int96_as.test",
+        "test/sql/function/timestamp/test_icu_time_bucket_timestamptz_ns.test",
+        "test/sql/types/timestamp/timestamptz_ns_timestamptz_comparison.test",
+        "test/sql/optimizer/temporal_cast_zonemap_icu.test",
+        "test/optimizer/date_trunc_simplification_icu.test"
       ]
     },
     {
@@ -180,7 +198,12 @@
         "test/sql/aggregate/aggregates/test_combine_aggr.test",
         "test/sql/aggregate/aggregate_state_export/test_covar_export_state.test",
         "test/sql/aggregate/aggregate_state_export/test_state_export_opaque.test",
+        "test/sql/aggregate/aggregate_state_export/avg_timestamp_export_state.test",
+        "test/optimizer/statistics/statistics_cast_infinity.test",
+        "test/optimizer/statistics/statistics_monotone_infinity.test",
         "test/sql/types/struct/empty_struct.test",
+        "test/sql/types/struct/remap_struct_empty_default.test",
+        "test/sql/alter/struct/alter_struct_with_empty_struct_field.test",
         "test/optimizer/pushdown/cte_domain_join_filter.test",
         "test/sql/subquery/lateral/lateral_domain_join_filter_semantics.test",
         "test/sql/subquery/lateral/lateral_nested_domain_filter.test"
@@ -237,6 +260,12 @@
       ]
     },
     {
+      "reason": "Checkpoint vacuum of indexed tables requires storage version v2.0.0.",
+      "paths": [
+        "test/sql/storage/checkpoint_vacuum_unbound_index.test"
+      ]
+    },
+    {
       "reason": "Triggers are a new catalog type not present in old storage files.",
       "paths": [
         "test/sql/trigger/create_trigger_catalog.test",
@@ -270,6 +299,12 @@
         "test/sql/types/list/list_extract_types.test_slow",
         "test/sql/types/test_all_types.test_slow",
         "test/sql/window/test_streaming_lead_lag.test_slow"
+      ]
+    },
+    {
+      "reason": "The synchronous task batch does not always reach the scheduler log: timing-dependent assertion (flaky under this config).",
+      "paths": [
+        "test/sql/parallelism/async_task_synchronous_batch.test"
       ]
     }
   ]

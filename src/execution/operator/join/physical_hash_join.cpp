@@ -34,6 +34,7 @@
 #include "duckdb/planner/expression/bound_conjunction_expression.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
+#include "duckdb/execution/operator/projection/physical_projection.hpp"
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
 #include "duckdb/planner/filter/expression_filter.hpp"
 #include "duckdb/planner/filter/table_filter_functions.hpp"
@@ -331,6 +332,36 @@ static bool BuildSideHasMultipleSources(const PhysicalOperator &op) {
 	return false;
 }
 
+//! Whether a column of the build side may arrive as a dictionary for some chunks only, e.g. when a projection computes
+//! it (CASE) or when it is a probe column of a hash join below. Its row-store slot can then not be narrowed
+static bool BuildColumnIsComputed(const PhysicalOperator &op, idx_t column_idx) {
+	switch (op.type) {
+	case PhysicalOperatorType::PROJECTION: {
+		auto &select_list = op.Cast<PhysicalProjection>().select_list;
+		if (column_idx >= select_list.size()) {
+			return true;
+		}
+		auto &expr = *select_list[column_idx];
+		if (expr.GetExpressionClass() != ExpressionClass::BOUND_REF) {
+			return true;
+		}
+		return BuildColumnIsComputed(op.children[0].get(), expr.Cast<BoundReferenceExpression>().Index());
+	}
+	case PhysicalOperatorType::FILTER:
+		return BuildColumnIsComputed(op.children[0].get(), column_idx);
+	case PhysicalOperatorType::HASH_JOIN:
+		// a probe column is forwarded as it arrives, but read back from the row store when the probe side spills
+		return column_idx < op.Cast<PhysicalHashJoin>().lhs_output_columns.col_idxs.size();
+	case PhysicalOperatorType::UNNEST:
+	case PhysicalOperatorType::CROSS_PRODUCT:
+	case PhysicalOperatorType::INOUT_FUNCTION:
+		// input columns are forwarded either sliced (keeping the dictionary) or as a constant of a single row
+		return true;
+	default:
+		return false;
+	}
+}
+
 //! Synchronisation state for the first-chunk publication of the TupleDataLayout: the canonical layout
 //! shared by all per-thread JHTs, plus the per-column decision on whether to narrow the row-store slot.
 struct LayoutGate {
@@ -425,6 +456,9 @@ public:
 		can_use_perfect_hash = use_perfect_hash;
 		// Multiple build producers can change dictionaries after the layout has been published.
 		build_side_multi_source = BuildSideHasMultipleSources(op.children[1].get());
+		for (auto &column_idx : op.payload_columns.col_idxs) {
+			computed_build_columns.push_back(BuildColumnIsComputed(op.children[1].get(), column_idx));
+		}
 		// For external hash join
 		external = Settings::Get<DebugForceExternalSetting>(context);
 		// Set probe types
@@ -564,6 +598,8 @@ public:
 	//! True iff the build subtree funnels multiple producer pipelines into this sink (UNION ALL /
 	//! recursive CTE); disables dict-surviving because the first-chunk layout election is unsound there.
 	bool build_side_multi_source = false;
+	//! Per payload column: whether a projection on the build side computes it (see BuildColumnIsComputed)
+	vector<bool> computed_build_columns;
 };
 
 unique_ptr<JoinFilterLocalState> JoinFilterPushdownInfo::GetLocalState(JoinFilterGlobalState &gstate) const {
@@ -727,6 +763,9 @@ void HashJoinGlobalSinkState::PublishLayoutIfFirst(HashJoinLocalSinkState &lstat
 			DictSurvivingInfo info;
 			info.columns.resize(build_types.size());
 			for (idx_t col = 0; col < MinValue<idx_t>(build_types.size(), payload_chunk.ColumnCount()); col++) {
+				if (col < computed_build_columns.size() && computed_build_columns[col]) {
+					continue;
+				}
 				auto &incoming = payload_chunk.data[col];
 				const auto index_width = lstate.hash_table->GetDictSurvivingIndexWidth(col, incoming);
 				if (index_width != 0) {
@@ -1020,13 +1059,13 @@ void PhysicalHashJoin::PrepareFinalize(ClientContext &context, GlobalSinkState &
 	gstate.total_size =
 	    ht.GetTotalSize(gstate.local_hash_tables, gstate.max_partition_size, gstate.max_partition_count);
 	gstate.probe_side_requirement =
-	    GetPartitioningSpaceRequirement(context, children[0].get().GetTypes(), ht.GetRadixBits(), gstate.num_threads);
+	    GetPartitioningSpaceRequirement(context, gstate.probe_types, ht.GetRadixBits(), gstate.num_threads);
 	const auto max_partition_ht_size =
 	    gstate.max_partition_size + gstate.hash_table->PointerTableSize(gstate.max_partition_count);
 	gstate.temporary_memory_state->SetMinimumReservation(max_partition_ht_size + gstate.probe_side_requirement);
 
 	bool all_constant;
-	gstate.temporary_memory_state->SetMaterializationPenalty(GetTupleWidth(children[0].get().GetTypes(), all_constant));
+	gstate.temporary_memory_state->SetMaterializationPenalty(GetTupleWidth(gstate.probe_types, all_constant));
 	gstate.temporary_memory_state->SetRemainingSize(gstate.total_size);
 }
 
@@ -1433,7 +1472,8 @@ public:
 bool JoinFilterPushdownInfo::CanUseInFilter(const ClientContext &context, optional_ptr<JoinHashTable> ht,
                                             const ExpressionType &cmp) const {
 	auto dynamic_or_filter_threshold = Settings::Get<DynamicOrFilterThresholdSetting>(context);
-	return ht && ht->Count() > 1 && ht->Count() <= dynamic_or_filter_threshold && cmp == ExpressionType::COMPARE_EQUAL;
+	return ht && ht->Count() > 1 && ht->Count() <= dynamic_or_filter_threshold &&
+	       (cmp == ExpressionType::COMPARE_EQUAL || cmp == ExpressionType::COMPARE_NOT_DISTINCT_FROM);
 }
 
 bool JoinFilterPushdownInfo::CanUseBloomFilter(const JoinFilterPushdownFilter &info, const ClientContext &context,
@@ -1489,14 +1529,6 @@ bool JoinFilterPushdownInfo::CanUsePrefixRangeFilter(const JoinFilterPushdownFil
 	if (!CanUseBloomFilter(info, context, op, cmp, ht)) {
 		return false;
 	}
-	if (cmp != ExpressionType::COMPARE_EQUAL) {
-		return false;
-	}
-	if (ht->NullValuesAreEqual(0)) {
-		// TODO: Support "A is B" type joins
-		return false;
-	}
-
 	const auto &key_type = ht->conditions[0].GetLHS().GetReturnType();
 	return PrefixRangeFilter::SupportedType(key_type);
 }
@@ -1519,12 +1551,12 @@ static RuntimeFilterInput CreateRuntimeFilterInputExpression(ClientContext &cont
 	return {std::move(expression), preserves_cast_errors};
 }
 
-static unique_ptr<Expression> PreserveRuntimeFilterCastErrors(unique_ptr<Expression> filter_expr,
-                                                              unique_ptr<Expression> null_check_input) {
+static unique_ptr<Expression> RetainRuntimeFilterNulls(unique_ptr<Expression> filter_expr,
+                                                       unique_ptr<Expression> null_check_input) {
 	if (!null_check_input) {
 		return filter_expr;
 	}
-	// A dynamic filter must not suppress an error raised by the original join cast.
+	// Retain NULL join keys and inputs whose original cast can fail.
 	auto null_check =
 	    ExpressionFilter::CreateNullCheckExpression(std::move(null_check_input), ExpressionType::OPERATOR_IS_NULL);
 	return make_uniq<BoundConjunctionExpression>(ExpressionType::CONJUNCTION_OR, std::move(null_check),
@@ -1686,21 +1718,24 @@ static void PublishDeferredRuntimeFilters(ClientContext &context, JoinHashTable 
 	gstate.deferred_runtime_filters.clear();
 }
 
+enum class DynamicMinMaxFilterMode { PRUNING_ONLY, ROW_FILTERING, ADAPTIVE };
+
 static void CreateDynamicMinMaxFilter(const PhysicalComparisonJoin &op, const JoinFilterPushdownFilter &info,
                                       const ProjectionIndex &filter_col_idx, unique_ptr<Expression> filter_expr,
-                                      const LogicalType &column_type, bool selectivity_optional) {
+                                      const LogicalType &column_type, DynamicMinMaxFilterMode mode) {
 	if (!filter_expr) {
 		return;
 	}
-	if (selectivity_optional) {
+	if (mode == DynamicMinMaxFilterMode::ADAPTIVE) {
 		info.dynamic_filters->PushFilter(
 		    op, filter_col_idx,
 		    CreateSelectivityOptionalExpressionFilter(std::move(filter_expr), column_type,
 		                                              SelectivityOptionalFilterType::MIN_MAX));
 	} else {
-		info.dynamic_filters->PushFilter(
-		    op, filter_col_idx,
-		    make_uniq<ExpressionFilter>(CreateOptionalFilterExpression(std::move(filter_expr), column_type)));
+		if (mode == DynamicMinMaxFilterMode::PRUNING_ONLY) {
+			filter_expr = CreateOptionalFilterExpression(std::move(filter_expr), column_type);
+		}
+		info.dynamic_filters->PushFilter(op, filter_col_idx, make_uniq<ExpressionFilter>(std::move(filter_expr)));
 	}
 }
 
@@ -1721,17 +1756,17 @@ static unique_ptr<Expression> CreateComparisonExpressionFilter(ExpressionType co
 	return CreateComparisonExpressionFilter(comparison_type, std::move(column), constant, column_type);
 }
 
-static unique_ptr<Expression>
-CreateJoinFilterComparisonExpression(ClientContext &context, const JoinFilterPushdownColumn &column,
-                                     ExpressionType comparison_type, const Value &constant,
-                                     const LogicalType &comparison_logical_type, bool reconstruct_expression) {
+static unique_ptr<Expression> CreateJoinFilterComparisonExpression(
+    ClientContext &context, const JoinFilterPushdownColumn &column, ExpressionType comparison_type,
+    const Value &constant, const LogicalType &comparison_logical_type, bool reconstruct_expression, bool retain_nulls) {
 	if (!reconstruct_expression) {
+		D_ASSERT(!retain_nulls);
 		return CreateComparisonExpressionFilter(comparison_type, constant, comparison_logical_type);
 	}
 	auto input = CreateRuntimeFilterInputExpression(context, column, comparison_logical_type);
 	auto input_type = input.expression->GetReturnType();
 	unique_ptr<Expression> null_check_input;
-	if (input.preserves_cast_errors) {
+	if (input.preserves_cast_errors || retain_nulls) {
 		null_check_input = input.expression->Copy();
 	}
 	auto filter_expr =
@@ -1739,7 +1774,7 @@ CreateJoinFilterComparisonExpression(ClientContext &context, const JoinFilterPus
 	if (!filter_expr) {
 		return nullptr;
 	}
-	return PreserveRuntimeFilterCastErrors(std::move(filter_expr), std::move(null_check_input));
+	return RetainRuntimeFilterNulls(std::move(filter_expr), std::move(null_check_input));
 }
 
 bool JoinFilterPushdownInfo::PushInFilter(ClientContext &context, const JoinFilterPushdownFilter &info,
@@ -1756,15 +1791,16 @@ bool JoinFilterPushdownInfo::PushInFilter(ClientContext &context, const JoinFilt
 		return false;
 	}
 
+	const auto retain_nulls = ht.conditions[build_idx].GetComparisonType() == ExpressionType::COMPARE_NOT_DISTINCT_FROM;
 	const auto reconstruct_expression =
-	    RuntimeFilterCastUtil::RequiresRuntimeFilterExpressionReconstruction(column, runtime_type);
+	    retain_nulls || RuntimeFilterCastUtil::RequiresRuntimeFilterExpressionReconstruction(column, runtime_type);
 	auto filter_input_type = column.storage_type;
 	unique_ptr<Expression> filter_input;
 	unique_ptr<Expression> null_check_input;
 	if (reconstruct_expression) {
 		auto input = CreateRuntimeFilterInputExpression(context, column, runtime_type);
 		filter_input_type = input.expression->GetReturnType();
-		if (input.preserves_cast_errors) {
+		if (input.preserves_cast_errors || retain_nulls) {
 			null_check_input = input.expression->Copy();
 		}
 		filter_input = std::move(input.expression);
@@ -1778,17 +1814,20 @@ bool JoinFilterPushdownInfo::PushInFilter(ClientContext &context, const JoinFilt
 		if (!value) {
 			return false;
 		}
+		if (retain_nulls && value->IsNull()) {
+			continue;
+		}
 		unique_ht_values.insert(std::move(*value));
 	}
 	vector<Value> in_list(unique_ht_values.begin(), unique_ht_values.end());
 
 	// An IN filter is only useful when the values are neither null nor dense.
-	if (FilterCombiner::ContainsNull(in_list) || FilterCombiner::IsDenseRange(in_list)) {
+	if (in_list.empty() || FilterCombiner::ContainsNull(in_list) || FilterCombiner::IsDenseRange(in_list)) {
 		return false;
 	}
 
 	auto in_expr = ExpressionFilter::CreateInExpression(std::move(filter_input), std::move(in_list));
-	in_expr = PreserveRuntimeFilterCastErrors(std::move(in_expr), std::move(null_check_input));
+	in_expr = RetainRuntimeFilterNulls(std::move(in_expr), std::move(null_check_input));
 	auto filter = make_uniq<ExpressionFilter>(CreateOptionalFilterExpression(std::move(in_expr), column.storage_type));
 	info.dynamic_filters->PushFilter(op, filter_col_idx, std::move(filter));
 	return true;
@@ -1798,17 +1837,19 @@ static void CreateDynamicMinMaxFilters(const PhysicalComparisonJoin &op, const J
                                        ClientContext &context, const JoinFilterPushdownColumn &column,
                                        ProjectionIndex filter_col_idx, ExpressionType cmp, const Value &min_val,
                                        const Value &max_val, const LogicalType &condition_type,
-                                       bool reconstruct_expression, bool selectivity_optional) {
+                                       bool reconstruct_expression, DynamicMinMaxFilterMode mode) {
 	auto filter_column_type = reconstruct_expression ? column.storage_type : condition_type;
+	const auto retain_nulls = cmp == ExpressionType::COMPARE_NOT_DISTINCT_FROM;
 	switch (cmp) {
 	case ExpressionType::COMPARE_EQUAL:
+	case ExpressionType::COMPARE_NOT_DISTINCT_FROM:
 	case ExpressionType::COMPARE_GREATERTHAN:
 	case ExpressionType::COMPARE_GREATERTHANOREQUALTO: {
-		CreateDynamicMinMaxFilter(op, info, filter_col_idx,
-		                          CreateJoinFilterComparisonExpression(context, column,
-		                                                               ExpressionType::COMPARE_GREATERTHANOREQUALTO,
-		                                                               min_val, condition_type, reconstruct_expression),
-		                          filter_column_type, selectivity_optional);
+		CreateDynamicMinMaxFilter(
+		    op, info, filter_col_idx,
+		    CreateJoinFilterComparisonExpression(context, column, ExpressionType::COMPARE_GREATERTHANOREQUALTO, min_val,
+		                                         condition_type, reconstruct_expression, retain_nulls),
+		    filter_column_type, mode);
 		break;
 	}
 	default:
@@ -1816,13 +1857,14 @@ static void CreateDynamicMinMaxFilters(const PhysicalComparisonJoin &op, const J
 	}
 	switch (cmp) {
 	case ExpressionType::COMPARE_EQUAL:
+	case ExpressionType::COMPARE_NOT_DISTINCT_FROM:
 	case ExpressionType::COMPARE_LESSTHAN:
 	case ExpressionType::COMPARE_LESSTHANOREQUALTO: {
-		CreateDynamicMinMaxFilter(op, info, filter_col_idx,
-		                          CreateJoinFilterComparisonExpression(context, column,
-		                                                               ExpressionType::COMPARE_LESSTHANOREQUALTO,
-		                                                               max_val, condition_type, reconstruct_expression),
-		                          filter_column_type, selectivity_optional);
+		CreateDynamicMinMaxFilter(
+		    op, info, filter_col_idx,
+		    CreateJoinFilterComparisonExpression(context, column, ExpressionType::COMPARE_LESSTHANOREQUALTO, max_val,
+		                                         condition_type, reconstruct_expression, retain_nulls),
+		    filter_column_type, mode);
 		break;
 	}
 	default:
@@ -1859,9 +1901,10 @@ unique_ptr<DataChunk> JoinFilterPushdownInfo::FinalizeFilters(ClientContext &con
 
 			auto min_val = min_val_before_cast;
 			auto max_val = max_val_before_cast;
+			const bool retain_nulls = cmp == ExpressionType::COMPARE_NOT_DISTINCT_FROM;
 			const bool reconstruct_filter_expression =
-			    RuntimeFilterCastUtil::RequiresRuntimeFilterExpressionReconstruction(pushdown_column,
-			                                                                         min_val_before_cast.type());
+			    retain_nulls || RuntimeFilterCastUtil::RequiresRuntimeFilterExpressionReconstruction(
+			                        pushdown_column, min_val_before_cast.type());
 
 			// Cast to storage type, skip if fails
 			if (pushdown_column.storage_type.IsValid() && !reconstruct_filter_expression) {
@@ -1893,18 +1936,20 @@ unique_ptr<DataChunk> JoinFilterPushdownInfo::FinalizeFilters(ClientContext &con
 				// min = max - single value
 				// generate a "one-sided" comparison filter for the LHS
 				// Note that this also works for equalities.
-				auto filter_expr = CreateJoinFilterComparisonExpression(context, pushdown_column, cmp, min_val,
-				                                                        condition_type, reconstruct_filter_expression);
+				auto filter_expr =
+				    CreateJoinFilterComparisonExpression(context, pushdown_column, cmp, min_val, condition_type,
+				                                         reconstruct_filter_expression, retain_nulls);
 				if (filter_expr) {
 					info.dynamic_filters->PushFilter(op, filter_col_idx,
 					                                 make_uniq<ExpressionFilter>(std::move(filter_expr)));
 				}
 			} else {
-				if (cmp != ExpressionType::COMPARE_EQUAL) {
+				if (cmp != ExpressionType::COMPARE_EQUAL && !retain_nulls) {
 					// min != max - generate range filters for non-equality comparisons.
 					// For non-equalities, the range must be half-open.
 					CreateDynamicMinMaxFilters(op, info, context, pushdown_column, filter_col_idx, cmp, min_val,
-					                           max_val, condition_type, reconstruct_filter_expression, true);
+					                           max_val, condition_type, reconstruct_filter_expression,
+					                           DynamicMinMaxFilterMode::ADAPTIVE);
 					continue;
 				}
 
@@ -1942,12 +1987,17 @@ unique_ptr<DataChunk> JoinFilterPushdownInfo::FinalizeFilters(ClientContext &con
 					}
 				}
 
-				if (!pushed_in_filter) {
+				const bool emit_bloom_filter = allow_bloom_filters && can_emit_runtime_filters && ht && gstate &&
+				                               CanUseBloomFilter(info, context, op, cmp, ht) &&
+				                               (ht->HasPublishableBloomFilter() || allow_prefix_range_filters);
+				// An IN filter only prunes statistics; retain row filtering when there is no Bloom/PRF.
+				if (!pushed_in_filter || !emit_bloom_filter) {
+					const auto mode = emit_bloom_filter ? DynamicMinMaxFilterMode::PRUNING_ONLY
+					                                    : DynamicMinMaxFilterMode::ROW_FILTERING;
 					CreateDynamicMinMaxFilters(op, info, context, pushdown_column, filter_col_idx, cmp, min_val,
-					                           max_val, condition_type, reconstruct_filter_expression, false);
+					                           max_val, condition_type, reconstruct_filter_expression, mode);
 				}
-				if (allow_bloom_filters && can_emit_runtime_filters && ht && gstate &&
-				    CanUseBloomFilter(info, context, op, cmp, ht)) {
+				if (emit_bloom_filter) {
 					if (ht->HasPublishableBloomFilter()) {
 						// a complete filter was accumulated during Sink (external joins build it there)
 						DeferRuntimeFilter(DeferredRuntimeFilterType::BLOOM_FILTER, op, info, pushdown_column,
@@ -2212,6 +2262,19 @@ unique_ptr<OperatorState> PhysicalHashJoin::GetOperatorState(ExecutionContext &c
 	}
 
 	return std::move(state);
+}
+
+void PhysicalHashJoin::InitializeOutputChunk(Allocator &allocator, DataChunk &chunk) const {
+	if (join_type == JoinType::RIGHT_SEMI || join_type == JoinType::RIGHT_ANTI) {
+		PhysicalOperator::InitializeOutputChunk(allocator, chunk);
+		return;
+	}
+	// the probe-side output columns are always referenced or sliced from the probe input
+	vector<bool> initialize(types.size(), true);
+	for (idx_t i = 0; i < lhs_output_columns.col_idxs.size(); i++) {
+		initialize[i] = false;
+	}
+	chunk.Initialize(allocator, types, initialize);
 }
 
 OperatorResultType PhysicalHashJoin::ExecuteInternal(ExecutionContext &context, DataChunk &input, DataChunk &chunk,
@@ -2811,6 +2874,12 @@ SourceResultType PhysicalHashJoin::GetDataInternal(ExecutionContext &context, Da
 			annotated_lock_guard<annotated_mutex> guard(gstate.lock);
 			if (gstate.TryPrepareNextStage(sink) || gstate.global_stage == HashJoinSourceStage::DONE) {
 				gstate.UnblockTasks();
+			} else if (!sink.external && gstate.global_stage == HashJoinSourceStage::SCAN_HT) {
+				// Without spilling, scanning the hash table is the last stage and all of its tasks have been assigned,
+				// so there is nothing left for this task to do. Do not block until the other tasks finish: this task
+				// has already handed probe rows to the sink, which may in turn be waiting for this task
+				// (e.g., a partitioned COPY cannot flush until every producer has combined).
+				return SourceResultType::FINISHED;
 			} else {
 				return gstate.BlockSource(input.interrupt_state);
 			}

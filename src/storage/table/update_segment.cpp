@@ -1312,7 +1312,9 @@ static idx_t SortSelectionVector(SelectionVector &sel, idx_t count, row_t *ids) 
 	for (idx_t i = 0; i < count; i++) {
 		sorted_sel.set_index(i, sel.get_index(i));
 	}
-	std::sort(sorted_sel.data(), sorted_sel.data() + count, [&](sel_t l, sel_t r) { return ids[l] < ids[r]; });
+	// every column keeps the last entry of a repeated row id, so a row never mixes values of different entries
+	std::sort(sorted_sel.data(), sorted_sel.data() + count,
+	          [&](sel_t l, sel_t r) { return ids[l] == ids[r] ? l > r : ids[l] < ids[r]; });
 	// eliminate any duplicates
 	idx_t pos = 1;
 	for (idx_t i = 1; i < count; i++) {
@@ -1399,13 +1401,13 @@ void UpdateSegment::Update(TransactionData transaction, DuckTableEntry &table_en
 	UnifiedVectorFormat update_format;
 	update_p.ToUnifiedFormat(update_format);
 
-	// update statistics
+	// the statistics of this update join those of the segment only once it cannot fail anymore, as RowGroup::Update
+	// publishes them after the next update of the column, which must not see the values of a failed update
 	SelectionVector sel;
-	{
-		lock_guard<mutex> stats_guard(stats_lock);
-		count = statistics_update_function(this, stats, update_format, count, sel);
-	}
+	SegmentStatistics update_stats(column_data.type);
+	count = statistics_update_function(this, update_stats, update_format, count, sel);
 	if (count == 0) {
+		MergeStatistics(update_stats);
 		return;
 	}
 
@@ -1429,6 +1431,7 @@ void UpdateSegment::Update(TransactionData transaction, DuckTableEntry &table_en
 		// we could do it otherwise - but that would require merging updates in order to find the current values
 		count = get_effective_updates(update_format, ids, count, sel, base_data, vector_offset);
 		if (count == 0) {
+			MergeStatistics(update_stats);
 			return;
 		}
 	}
@@ -1545,6 +1548,12 @@ void UpdateSegment::Update(TransactionData transaction, DuckTableEntry &table_en
 
 		root->info[vector_index] = handle.GetBufferPointer();
 	}
+	MergeStatistics(update_stats);
+}
+
+void UpdateSegment::MergeStatistics(const SegmentStatistics &update_stats) {
+	lock_guard<mutex> stats_guard(stats_lock);
+	stats.statistics.Merge(update_stats.statistics);
 }
 
 bool UpdateSegment::HasUpdates() const {

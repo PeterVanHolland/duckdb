@@ -16,6 +16,8 @@
 #include "test_helpers.hpp"
 #if (!defined(_WIN32) && !defined(WIN32))
 #define TEST_HAVE_SYMLINK
+#include <fcntl.h>
+#include <sys/stat.h>
 #include <unistd.h>
 #else
 #include "duckdb/common/windows.hpp"
@@ -272,6 +274,39 @@ TEST_CASE("RemoveDirectoryExtended never removes directory contents in single mo
 	REQUIRE(!fs.RemoveDirectoryExtended(directory, {RemoveDirectoryMode::SINGLE}));
 }
 
+TEST_CASE("Test directory cleanup preserves a concurrently created sibling", "[file_system]") {
+	class ConcurrentDirectoryFileSystem : public LocalFileSystem {
+	public:
+		explicit ConcurrentDirectoryFileSystem(string root_p) : root(std::move(root_p)) {
+		}
+
+		bool ListFilesExtended(const string &directory, const std::function<void(OpenFileInfo &)> &callback,
+		                       optional_ptr<FileOpener> opener) override {
+			auto result = LocalFileSystem::ListFilesExtended(directory, callback, opener);
+			if (directory == root && !created_sibling) {
+				created_sibling = true;
+				auto sibling = JoinPath(root, "active_run");
+				CreateDirectory(sibling);
+				CreateDummyFile(JoinPath(sibling, "database.wal"));
+			}
+			return result;
+		}
+
+		string root;
+		bool created_sibling = false;
+	};
+
+	auto root = TestCreatePath("cleanup_ancestor");
+	ConcurrentDirectoryFileSystem fs(root);
+	auto leaf = fs.JoinPath(root, "finished_run");
+	fs.CreateDirectoriesRecursive(leaf);
+	ReclaimTestDirectoryLevels(fs, leaf, {root, leaf});
+	REQUIRE(fs.created_sibling);
+	REQUIRE(!fs.DirectoryExists(leaf));
+	REQUIRE(fs.FileExists(fs.JoinPath(root, "active_run/database.wal")));
+	fs.RemoveDirectory(root);
+}
+
 TEST_CASE("Extended directory operations report target ownership", "[file_system]") {
 	ExistingDirectoryFileSystem existing_directory_fs;
 	REQUIRE(!existing_directory_fs.CreateDirectoryExtended("virtual_directory", {CreateDirectoryMode::SINGLE}));
@@ -417,6 +452,110 @@ TEST_CASE("Test file operations", "[file_system]") {
 	fs->RemoveFile(fname);
 }
 
+TEST_CASE("Truncate shrinks a file and grows it with zero-fill", "[file_system]") {
+	auto local_fs = FileSystem::CreateLocal();
+	auto &fs = *local_fs;
+	auto fname = TestCreatePath("truncate_semantics_file");
+	fs.TryRemoveFile(fname);
+
+	auto handle = fs.OpenFile(fname, FileFlags::FILE_FLAGS_READ | FileFlags::FILE_FLAGS_WRITE |
+	                                     FileFlags::FILE_FLAGS_FILE_CREATE_NEW);
+	vector<char> payload(4096, 'x');
+	handle->Write(QueryContext(), payload.data(), payload.size(), 0);
+	REQUIRE(handle->GetFileSize() == 4096);
+
+	// shrinking cuts the file at exactly new_size
+	handle->Truncate(1000);
+	REQUIRE(handle->GetFileSize() == 1000);
+
+	// growing extends the file with zero bytes
+	handle->Truncate(3000);
+	REQUIRE(handle->GetFileSize() == 3000);
+	vector<char> read_back(3000);
+	handle->Read(QueryContext(), read_back.data(), read_back.size(), 0);
+	vector<char> expected(3000, '\0');
+	std::fill(expected.begin(), expected.begin() + 1000, 'x');
+	REQUIRE(read_back == expected);
+
+	handle->Truncate(0);
+	REQUIRE(handle->GetFileSize() == 0);
+
+	handle.reset();
+	fs.RemoveFile(fname);
+}
+
+TEST_CASE("Truncate cuts at the requested size under concurrent reads", "[file_system]") {
+	auto local_fs = FileSystem::CreateLocal();
+	auto &fs = *local_fs;
+	auto fname = TestCreatePath("truncate_concurrent_read_file");
+	fs.TryRemoveFile(fname);
+
+	// readers only touch [0, READ_REGION), truncation oscillates between sizes well above it
+	constexpr idx_t READ_REGION = 64 * 1024;
+	constexpr idx_t SMALL_SIZE = 256 * 1024;
+	constexpr idx_t LARGE_SIZE = 512 * 1024;
+	constexpr idx_t TRUNCATE_ITERATIONS = 200;
+
+	auto handle = fs.OpenFile(fname, FileFlags::FILE_FLAGS_READ | FileFlags::FILE_FLAGS_WRITE |
+	                                     FileFlags::FILE_FLAGS_FILE_CREATE_NEW);
+	vector<char> payload(LARGE_SIZE, 'x');
+	handle->Write(QueryContext(), payload.data(), payload.size(), 0);
+	REQUIRE(handle->GetFileSize() == NumericCast<int64_t>(LARGE_SIZE));
+
+	// positional reads on a shared handle must not perturb concurrent truncation
+	atomic<bool> done {false};
+	atomic<idx_t> reader_errors {0};
+	atomic<idx_t> reads_done {0};
+	vector<std::thread> readers;
+	for (idx_t t = 0; t < 2; t++) {
+		readers.emplace_back([&, t]() {
+			vector<char> buffer(4096);
+			const vector<char> expected(4096, 'x');
+			idx_t offset = t * 8192;
+			while (!done) {
+				try {
+					handle->Read(QueryContext(), buffer.data(), buffer.size(), offset);
+					if (buffer != expected) {
+						reader_errors++;
+						break;
+					}
+					reads_done++;
+				} catch (...) {
+					reader_errors++;
+					break;
+				}
+				offset = (offset + 4096) % READ_REGION;
+			}
+		});
+	}
+
+	// start truncating only once the readers are actively moving the file pointer
+	while (reads_done == 0 && reader_errors == 0) {
+		std::this_thread::yield();
+	}
+
+	idx_t size_errors = 0;
+	for (idx_t i = 0; i < TRUNCATE_ITERATIONS; i++) {
+		auto new_size = i % 2 == 0 ? SMALL_SIZE : LARGE_SIZE;
+		handle->Truncate(NumericCast<int64_t>(new_size));
+		if (handle->GetFileSize() != NumericCast<int64_t>(new_size)) {
+			size_errors++;
+			break;
+		}
+	}
+	done = true;
+	for (auto &reader : readers) {
+		reader.join();
+	}
+
+	REQUIRE(size_errors == 0);
+	REQUIRE(reader_errors == 0);
+	REQUIRE(handle->GetFileSize() == NumericCast<int64_t>(LARGE_SIZE));
+
+	handle.reset();
+	fs.RemoveFile(fname);
+}
+
 TEST_CASE("GetStatsIfExists returns path metadata", "[file_system]") {
 	auto fs = FileSystem::CreateLocal();
 	auto fname = TestCreatePath("stats_if_exists");
@@ -443,6 +582,47 @@ TEST_CASE("GetStatsIfExists returns path metadata", "[file_system]") {
 
 	fs->RemoveFile(fname);
 }
+
+#ifndef _WIN32
+TEST_CASE("Local modification times keep the fraction of a second", "[file_system]") {
+	auto fs = FileSystem::CreateLocal();
+	const auto fname = TestCreatePath("subsecond_modification_time");
+	fs->TryRemoveFile(fname);
+	CreateDummyFile(fname);
+
+	// two modification times within the same second
+	static constexpr int64_t MODIFICATION_SECONDS = 1700000000;
+	struct timespec times[2];
+	times[0].tv_sec = MODIFICATION_SECONDS;
+	times[0].tv_nsec = 0;
+	times[1].tv_sec = MODIFICATION_SECONDS;
+	times[1].tv_nsec = 250000000;
+	REQUIRE(utimensat(AT_FDCWD, fname.c_str(), times, 0) == 0);
+	const auto first = fs->GetStatsIfExists(fname);
+	REQUIRE(first.has_value());
+	REQUIRE(first->last_modification_time.value == MODIFICATION_SECONDS * Interval::MICROS_PER_SEC + 250000);
+
+	times[1].tv_nsec = 750000000;
+	REQUIRE(utimensat(AT_FDCWD, fname.c_str(), times, 0) == 0);
+	const auto second = fs->GetStatsIfExists(fname);
+	REQUIRE(second.has_value());
+	REQUIRE(second->last_modification_time.value == MODIFICATION_SECONDS * Interval::MICROS_PER_SEC + 750000);
+	REQUIRE(second->file_size == first->file_size);
+	REQUIRE(second->file_id == first->file_id);
+	REQUIRE(second->version_tag != first->version_tag);
+	{
+		auto handle = fs->OpenFile(fname, FileFlags::FILE_FLAGS_READ);
+		REQUIRE(handle->Stats().version_tag == second->version_tag);
+	}
+
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto result = con.Query("SELECT epoch_us(last_modified) FROM read_blob('" + fname + "')");
+	REQUIRE(CHECK_COLUMN(result, 0, {Value::BIGINT(MODIFICATION_SECONDS * Interval::MICROS_PER_SEC + 750000)}));
+
+	fs->RemoveFile(fname);
+}
+#endif
 
 TEST_CASE("absolute paths", "[file_system]") {
 	duckdb::LocalFileSystem fs;
@@ -689,6 +869,18 @@ TEST_CASE("Test path canonicalization with symlinks", "[file_system]") {
 	test_cases.emplace_back("fake_dir/fake_file", "real_dir/real_file", "follow file symlink");
 	test_cases.emplace_back("real_dir/.././fake_dir/././fake_file", "././real_dir/././real_file",
 	                        "follow file symlink with dots");
+
+#ifndef _WIN32
+	// dangling symlinks resolve to the (non-existent) file they point to
+	TestCreateSymlink(fs->JoinPath(real_dir, "dangling_link"),
+	                  fs->JoinPath(fs->JoinPath(fs->GetWorkingDirectory(), real_dir), "missing_file"), false);
+	TestCreateSymlink(fs->JoinPath(real_dir, "dangling_chain"),
+	                  fs->JoinPath(fs->JoinPath(fs->GetWorkingDirectory(), real_dir), "dangling_link"), false);
+	test_cases.emplace_back("real_dir/dangling_link", "real_dir/missing_file", "follow dangling symlink");
+	test_cases.emplace_back("fake_dir/dangling_link", "real_dir/missing_file",
+	                        "follow dangling symlink in symlink dir");
+	test_cases.emplace_back("real_dir/dangling_chain", "real_dir/missing_file", "follow chain of dangling symlinks");
+#endif
 
 	// prepend everything with the test dir
 	for (auto &test_case : test_cases) {
@@ -1490,4 +1682,19 @@ TEST_CASE("compression filesystem registration and lookup", "[file_system]") {
 	REQUIRE_THROWS(vfs.OpenFile(filepath, flags, /*opener=*/nullptr));
 
 	fs->RemoveFile(filepath);
+}
+
+TEST_CASE("JoinPath keeps a remote URL's query string at the end of the path", "[file_system]") {
+	LocalFileSystem fs;
+	// A query string rides at the end, not buried before the appended segment.
+	REQUIRE(fs.JoinPath("s3://bucket/dir?s3_sse_c_key=abc", "file.parquet") ==
+	        "s3://bucket/dir/file.parquet?s3_sse_c_key=abc");
+	// Nested appends (a hive directory, then the file) keep it at the end -- the partitioned COPY case.
+	auto hive_dir = fs.JoinPath("s3://bucket/dir?s3_sse_c_key=abc", "part=7");
+	REQUIRE(hive_dir == "s3://bucket/dir/part=7?s3_sse_c_key=abc");
+	REQUIRE(fs.JoinPath(hive_dir, "data_0.parquet") == "s3://bucket/dir/part=7/data_0.parquet?s3_sse_c_key=abc");
+	// A URL without a query is unchanged.
+	REQUIRE(fs.JoinPath("s3://bucket/dir", "file.parquet") == "s3://bucket/dir/file.parquet");
+	// A '?' in a plain (non-URL) path is a literal character, not a query delimiter.
+	REQUIRE(fs.JoinPath("/tmp/weird?name", "file.parquet") == "/tmp/weird?name/file.parquet");
 }

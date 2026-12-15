@@ -6,9 +6,8 @@ else ()
 endif()
 if (NOT MINGW)
   duckdb_extension_load(iceberg
-     #FIXME: restore autoloading tests ${LOAD_ICEBERG_TESTS}
+            ${LOAD_ICEBERG_TESTS}
             GIT_URL https://github.com/duckdb/duckdb-iceberg
-            GIT_TAG 5b9ff899a17edc4289c4b3760a58c931736b4863
-            APPLY_PATCHES
+            GIT_TAG f979b5b28a044c49c38a26636ac01bc1f7047fa5
             )
 endif()

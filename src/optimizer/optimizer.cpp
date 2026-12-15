@@ -38,6 +38,7 @@
 #include "duckdb/optimizer/rule/list.hpp"
 #include "duckdb/optimizer/sampling_pushdown.hpp"
 #include "duckdb/optimizer/scalar_fn_pushdown.hpp"
+#include "duckdb/optimizer/self_join_aggregate.hpp"
 #include "duckdb/optimizer/statistics_propagator.hpp"
 #include "duckdb/optimizer/aggregate_function_rewriter.hpp"
 #include "duckdb/optimizer/aggregate_reuse.hpp"
@@ -213,6 +214,22 @@ static bool CTEContainsDML(const LogicalOperator &op) {
 	return false;
 }
 
+// Optimizers can embed the current database state in the plan, so a reused plan can miss later changes.
+static void RequireRebindOfDataDependentPrepares(LogicalOperator &op) {
+	if (op.type == LogicalOperatorType::LOGICAL_PREPARE) {
+		auto &prepared = op.Cast<LogicalPrepare>().prepared;
+		if (!prepared->properties.read_databases.empty() && ContainsDataSource(op)) {
+			prepared->properties.always_require_rebind = true;
+			// every EXECUTE binds and optimizes the statement again, so the plan is never used
+			op.children.clear();
+			return;
+		}
+	}
+	for (auto &child : op.children) {
+		RequireRebindOfDataDependentPrepares(*child);
+	}
+}
+
 void Optimizer::OptimizeStatement(unique_ptr<SQLStatement> &statement) {
 	if (!Settings::Get<EnableOptimizerSetting>(context)) {
 		return;
@@ -259,6 +276,14 @@ void Optimizer::RunBuiltInOptimizers() {
 	RunOptimizer(OptimizerType::CTE_INLINING, [&]() {
 		CTEInlining cte_inlining(*this);
 		plan = cte_inlining.Optimize(std::move(plan));
+	});
+
+	// Rewrites a self-join on equal keys and one inequality, read only through its keys by a parent that ignores
+	// duplicates, into GROUP BY keys HAVING min(x) <> max(x) over one scan. Runs before filter pushdown, which
+	// would move the join's filters into the scans and hide the pattern
+	RunOptimizer(OptimizerType::SELF_JOIN_AGGREGATE, [&]() {
+		SelfJoinAggregate self_join_aggregate(*this);
+		plan = self_join_aggregate.Optimize(std::move(plan));
 	});
 
 	// Rewrites AVG(x) -> SUM(x)/COUNT(x) and SUM(x+C) -> SUM(x) + C*COUNT(x)
@@ -488,9 +513,11 @@ void Optimizer::RunBuiltInOptimizers() {
 	}
 
 	// rewrite row_number window function + filter on row_number to aggregate
+	bool topn_used_late_materialization = false;
 	RunOptimizer(OptimizerType::TOP_N_WINDOW_ELIMINATION, [&]() {
 		TopNWindowElimination topn_window_elimination(context, *this, &statistics_map);
 		plan = topn_window_elimination.Optimize(std::move(plan));
+		topn_used_late_materialization = topn_window_elimination.UsedLateMaterialization();
 	});
 
 	// remove duplicate aggregates
@@ -500,8 +527,9 @@ void Optimizer::RunBuiltInOptimizers() {
 	});
 
 	// statistics propagation removes filters, join conditions and aggregate children that it proves redundant.
-	// this can leave columns in a scan that nothing references any more - prune them again
-	if (removed_expressions) {
+	// this can leave columns in a scan that nothing references any more - prune them again. so does a top-N rewrite
+	// with late materialization, which reads the payload in a second scan
+	if (removed_expressions || topn_used_late_materialization) {
 		RunOptimizer(OptimizerType::UNUSED_COLUMNS, [&]() {
 			ClearProjectionMaps(*plan);
 			RemoveUnusedColumns unused(*this);
@@ -527,10 +555,10 @@ void Optimizer::RunBuiltInOptimizers() {
 		partitioned_execution.Optimize(plan);
 	});
 
-	// perform join filter pushdown after the dust has settled
+	// Generate join filters before row-number and scan-expression rewrites.
 	RunOptimizer(OptimizerType::JOIN_FILTER_PUSHDOWN, [&]() {
 		JoinFilterPushdownOptimizer join_filter_pushdown(*this);
-		join_filter_pushdown.VisitOperator(*plan);
+		join_filter_pushdown.Optimize(*plan);
 	});
 
 	// Rewrite ROW_NUMBER() OVER() window functions to use the row_number virtual column
@@ -571,12 +599,9 @@ unique_ptr<LogicalOperator> Optimizer::Optimize(unique_ptr<LogicalOperator> plan
 	Verify(*plan_p);
 
 	this->plan = std::move(plan_p);
-	if (plan->type == LogicalOperatorType::LOGICAL_PREPARE) {
-		auto &prepared = plan->Cast<LogicalPrepare>().prepared;
-		// Optimizers can embed the current database state in the executable plan.
-		if (!prepared->properties.read_databases.empty() && ContainsDataSource(*plan)) {
-			prepared->properties.always_require_rebind = true;
-		}
+	RequireRebindOfDataDependentPrepares(*plan);
+	if (plan->type == LogicalOperatorType::LOGICAL_PREPARE && plan->children.empty()) {
+		return std::move(plan);
 	}
 
 	for (auto &pre_optimizer_extension : OptimizerExtension::Iterate(context)) {

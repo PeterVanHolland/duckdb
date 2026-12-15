@@ -342,7 +342,7 @@ shared_ptr<const AggregateFunction> GetCollatedMinMaxFunction(ClientContext &con
 	    error_context);
 	if (!func) {
 		throw NotImplementedException(
-		    "Failure while binding function \"%s\" using collations - arg_min/arg_max do not exist in the "
+		    "Failure while binding function %s using collations - arg_min/arg_max do not exist in the "
 		    "catalog - load the core_functions module to fix this issue",
 		    name);
 	}
@@ -554,6 +554,10 @@ void SpecializeMinMaxNFunction(PhysicalType arg_type, BoundAggregateFunction &fu
 		break;
 	case PhysicalType::DOUBLE:
 		SpecializeMinMaxNFunction<MinMaxFixedValue<double>, COMPARATOR>(function);
+		break;
+	case PhysicalType::INTERVAL:
+		// sort keys do not normalize intervals, so compare them as interval_t
+		SpecializeMinMaxNFunction<MinMaxFixedValue<interval_t>, COMPARATOR>(function);
 		break;
 	default:
 		SpecializeMinMaxNFunction<MinMaxFallbackValue, COMPARATOR>(function);

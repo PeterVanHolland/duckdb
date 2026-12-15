@@ -378,7 +378,7 @@ public:
 		function_info = std::move(info);
 	}
 	template <class T, class... ARGS>
-	void SetExtraFunctionInfo(ARGS &&... args) {
+	void SetExtraFunctionInfo(ARGS &&...args) {
 		function_info = make_shared_ptr<T>(std::forward<ARGS>(args)...);
 	}
 	shared_ptr<ScalarFunctionInfo> GetFunctionInfo() const {
@@ -679,7 +679,7 @@ public:
 	}
 	Binder &GetBinder() {
 		if (binder == nullptr) {
-			throw InternalException("Function '%s' has cannot be bound without a Binder!", bound_function.GetName());
+			throw InternalException("Function %s has cannot be bound without a Binder!", bound_function.GetName());
 		}
 		return *binder;
 	}

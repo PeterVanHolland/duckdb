@@ -1,9 +1,9 @@
-if (NOT MINGW AND NOT ${WASM_ENABLED})
+if (NOT MINGW)
     duckdb_extension_load(glue
             LOAD_TESTS
-            APPLY_PATCHES
             GIT_URL https://github.com/duckdb/duckdb-aws-glue
-            GIT_TAG 4f45064267da495aca32ae06599a16e0a604a47c
+            GIT_TAG 317342b6310341c9096c5e2e7601623ae3664b16
+            APPLY_PATCHES
             SUBMODULES extension-ci-tools
             )
 endif()

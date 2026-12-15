@@ -6,7 +6,7 @@
 #include "duckdb/main/client_data.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "duckdb/catalog/catalog_entry/aggregate_function_catalog_entry.hpp"
-#include "duckdb/transaction/duck_transaction.hpp"
+#include "duckdb/transaction/meta_transaction.hpp"
 #include "duckdb/main/database_manager.hpp"
 #include "duckdb/execution/expression_executor.hpp"
 
@@ -22,7 +22,7 @@ void CurrentQueryFunction(DataChunk &input, ExpressionState &state, Vector &resu
 
 // current_schema
 void CurrentSchemaFunction(DataChunk &input, ExpressionState &state, Vector &result) {
-	Value val(ClientData::Get(state.GetContext()).catalog_search_path->GetDefault().GetSchema());
+	Value val(ClientData::Get(state.GetContext()).catalog_search_path->GetDefault().GetSchemaName());
 	result.Reference(val, count_t(input.size()));
 }
 
@@ -67,7 +67,7 @@ unique_ptr<FunctionData> CurrentSchemasBind(BindScalarFunctionInput &input) {
 		auto &catalog_search_path = ClientData::Get(context).catalog_search_path;
 		auto &search_path = implicit_schemas ? catalog_search_path->Get() : catalog_search_path->GetSetPaths();
 		std::transform(search_path.begin(), search_path.end(), std::back_inserter(schema_list),
-		               [](const CatalogSearchEntry &s) -> Value { return Value(s.GetSchema()); });
+		               [](const CatalogSearchEntry &s) -> Value { return Value(s.GetSchemaName()); });
 		result_val = Value::LIST(LogicalType::VARCHAR, schema_list);
 	}
 	return make_uniq<CurrentSchemasBindData>(std::move(result_val));
@@ -93,10 +93,8 @@ void InSearchPathFunction(DataChunk &input, ExpressionState &state, Vector &resu
 
 // txid_current
 void TransactionIdCurrent(DataChunk &input, ExpressionState &state, Vector &result) {
-	auto &context = state.GetContext();
-	auto &catalog = Catalog::GetCatalog(context, DatabaseManager::GetDefaultDatabase(context));
-	auto &transaction = DuckTransaction::Get(context, catalog);
-	auto val = Value::UBIGINT(transaction.start_time);
+	auto &transaction = MetaTransaction::Get(state.GetContext());
+	auto val = Value::UBIGINT(transaction.global_transaction_id);
 	result.Reference(val, count_t(input.size()));
 }
 
