@@ -439,8 +439,7 @@ private:
 	ValidRowInfo TryRow(CSVState state, idx_t start_pos, idx_t end_pos) const;
 	static constexpr idx_t CONTEXT_SIZE = 4096;
 	//! Reads a context with the state machine and counts its rows, false at an invalid state
-	bool ReplayContext(const string &context, idx_t context_pos, CSVStates &context_states, idx_t &rows,
-	                   bool &rows_valid) const;
+	bool ReplayContext(const string &context, idx_t context_pos, CSVStates &context_states, idx_t &rows) const;
 	//! The states before a buffer position, not set when they are ambiguous
 	CSVStates StatesBefore(idx_t pos) const;
 	//! The position of a quote that opens a value at the range start, else the buffer size
