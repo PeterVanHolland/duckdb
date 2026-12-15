@@ -25,7 +25,7 @@ z
 
 endloop
 
-# with \r\n line ends it starts the second buffer at a buffer size of 10, at 11 the line feed in front of it does
+# with \r\n line ends it starts the second buffer at a buffer size of 10, at 11 the buffer end splits it
 foreach buffer_size 10 11
 
 query I
