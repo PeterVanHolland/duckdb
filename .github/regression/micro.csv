@@ -79,3 +79,4 @@ benchmark/micro/arithmetic/float_division_statistics.benchmark
 benchmark/micro/filter/native_filter_only_column.benchmark
 benchmark/micro/variant/variant_sparse_keys_to_parquet.benchmark
 benchmark/micro/variant/variant_sparse_keys_checkpoint.benchmark
+benchmark/micro/map/set_variable_map_constant.benchmark
