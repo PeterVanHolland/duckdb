@@ -1,0 +1,17 @@
+# name: benchmark/csv/unquoted_escape_count.benchmark
+# description: Count the rows of a file with quoted values and escaped delimiters read with escapes outside of quotes
+# group: [csv]
+
+name CSV Unquoted Escape Count
+group csv
+
+load
+COPY (SELECT encode(string_agg(i::VARCHAR || ';' || CASE WHEN i % 100 < 50 THEN '"' || repeat('x', i % 41) || '"'
+    WHEN i % 100 < 60 THEN repeat('y', i % 41) || chr(92) || ';z' ELSE repeat('v', i % 41) END || chr(13) || chr(10),
+    '' ORDER BY i)) FROM range(5000000) t(i)) TO '${BENCHMARK_DIR}/unquoted_escape.csv' (FORMAT BLOB);
+
+run
+SELECT count(*) FROM read_csv('${BENCHMARK_DIR}/unquoted_escape.csv', auto_detect=false, delim=';', quote='"', escape='\', new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, strict_mode=false);
+
+result I
+5000000

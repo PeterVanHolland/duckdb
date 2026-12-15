@@ -436,8 +436,12 @@ private:
 	CSVStates StatesBefore(idx_t pos) const;
 	//! As above, proven is false when ignored errors leave the states in doubt
 	CSVStates StatesBefore(idx_t pos, bool &proven) const;
-	//! The position of a quote that opens a value at the range start, else the buffer size
-	idx_t OpeningQuotePos() const;
+	//! Whether the first byte of the scan reads differently behind an escape character or inside a delimiter
+	bool StartDependsOnState() const;
+	//! The position of a quote at the range start, else the buffer size
+	idx_t StartQuotePos() const;
+	//! Whether the bytes in front of a quote make it open a value
+	bool OpensValue(idx_t quote_pos) const;
 	bool FirstValueEndsOnQuote(CSVIterator iterator) const;
 
 	StringValueResult result;
