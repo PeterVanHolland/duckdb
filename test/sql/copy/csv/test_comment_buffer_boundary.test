@@ -325,3 +325,42 @@ d	e
 endloop
 
 endloop
+
+# the same with carriage return and line feed
+loop buffer_size 9 27
+
+query II
+SELECT * FROM read_csv('{DATA_DIR}/csv/buffer_boundary/skip_comment_crlf.csv', auto_detect=false, delim=';',
+    comment='#', quote='', escape='', new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'},
+    max_line_size=9, buffer_size={buffer_size}, parallel=false, skip=2)
+----
+b	c
+d	e
+
+endloop
+
+# skip counts a line with a comment behind a delimiter
+loop buffer_size 8 23
+
+query II
+SELECT * FROM read_csv('{DATA_DIR}/csv/buffer_boundary/skip_comment_after_delimiter.csv', auto_detect=false,
+    delim=';', comment='#', quote='', escape='', new_line='\n', header=false,
+    columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, max_line_size=8, buffer_size={buffer_size}, parallel=false, skip=2)
+----
+b	c
+d	e
+
+endloop
+
+# a comment line of each kind in front of the header, only the second is a line to skip
+loop buffer_size 8 31
+
+query II
+SELECT * FROM read_csv('{DATA_DIR}/csv/buffer_boundary/skip_comment_header.csv', auto_detect=false, delim=';',
+    comment='#', quote='', escape='', new_line='\n', header=true, columns={'a': 'VARCHAR', 'b': 'VARCHAR'},
+    max_line_size=8, buffer_size={buffer_size}, parallel=false, skip=1)
+----
+b	c
+d	e
+
+endloop
