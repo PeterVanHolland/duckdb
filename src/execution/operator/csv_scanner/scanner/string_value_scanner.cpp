@@ -1476,10 +1476,17 @@ void StringValueScanner::ProcessOverBufferValue() {
 			}
 		} else {
 			idx_t pre_carry_pos = iterator.pos.buffer_pos;
+			// the line in front ended at the end of the previous buffer, with or without the line feed of its \r\n
+			const bool line_complete = states.IsState(CSVState::RECORD_SEPARATOR) ||
+			                           result.last_position.buffer_pos > previous_buffer_handle->actual_size;
 			while (iterator.pos.buffer_pos < cur_buffer_handle->actual_size &&
 			       (buffer_handle_ptr[iterator.pos.buffer_pos] == '\n' ||
 			        buffer_handle_ptr[iterator.pos.buffer_pos] == '\r')) {
 				if (buffer_handle_ptr[iterator.pos.buffer_pos] == '\r') {
+					if (line_complete && states.IsState(CSVState::RECORD_SEPARATOR)) {
+						// this carriage return starts an empty line, the scan below reads it
+						break;
+					}
 					if (result.last_position.buffer_pos <= previous_buffer_handle->actual_size) {
 						// we add the value
 						result.AddValue(result, previous_buffer_handle->actual_size);
@@ -1517,13 +1524,8 @@ void StringValueScanner::ProcessOverBufferValue() {
 	for (; iterator.pos.buffer_pos < cur_buffer_handle->actual_size; iterator.pos.buffer_pos++) {
 		state_machine->Transition(states, buffer_handle_ptr[iterator.pos.buffer_pos]);
 		if (states.EmptyLine()) {
-			if (state_machine->dialect_options.num_cols == 1) {
-				break;
-			}
-			if (result.cur_col_id == 0) {
-				result.StartLineAfterEmptyLine();
-			}
-			continue;
+			// the regular scan reads the lines behind an empty line
+			break;
 		}
 		if (states.NewRow() || states.NewValue()) {
 			break;
@@ -1544,11 +1546,23 @@ void StringValueScanner::ProcessOverBufferValue() {
 		}
 		j++;
 	}
+	if (states.EmptyLine() && state_machine->dialect_options.num_cols != 1 && result.cur_col_id == 0 &&
+	    !result.comment) {
+		// an empty line of a file with several columns holds no value and ends no row
+		result.EmptyLine(result, iterator.pos.buffer_pos);
+		iterator.pos.buffer_pos++;
+		lines_read++;
+		return;
+	}
 	if (cur_buffer_handle->is_last_buffer && iterator.pos.buffer_pos >= cur_buffer_handle->actual_size &&
 	    states.IsQuotedCurrent() && state_machine->dialect_options.state_machine_options.strict_mode.GetValue()) {
 		// the file ended inside a quoted value: record that before the value itself is added
 		result.current_errors.Insert(UNTERMINATED_QUOTES, result.cur_col_id, result.chunk_col_id, result.last_position);
 	}
+	// With a single column, a record separator read right after a state reset is an empty line only when it does not
+	// end an open row or comment
+	const bool single_column_empty_line = states.EmptyLine() && state_machine->dialect_options.num_cols == 1;
+	const bool empty_line = single_column_empty_line && result.cur_col_id == 0 && !result.comment;
 	bool skip_value = false;
 	if (result.projecting_columns) {
 		if (result.cur_col_id < result.number_of_columns && !result.projected_columns[result.cur_col_id]) {
@@ -1638,8 +1652,10 @@ void StringValueScanner::ProcessOverBufferValue() {
 				}
 			}
 		}
-		if (states.EmptyLine() && state_machine->dialect_options.num_cols == 1) {
-			result.EmptyLine(result, iterator.pos.buffer_pos);
+		if (single_column_empty_line) {
+			if (empty_line) {
+				result.EmptyLine(result, iterator.pos.buffer_pos);
+			}
 		} else if (!states.IsNotSet() && (!result.comment || !value.Empty())) {
 			idx_t value_size = value.GetSize();
 			if (!removed_extra_delimiter_bytes) {
@@ -1651,18 +1667,18 @@ void StringValueScanner::ProcessOverBufferValue() {
 			}
 			result.AddValueToVector(value.GetData(), value_size, true);
 		}
-	} else {
-		if (states.EmptyLine() && state_machine->dialect_options.num_cols == 1) {
-			result.EmptyLine(result, iterator.pos.buffer_pos);
-		}
+	} else if (empty_line) {
+		result.EmptyLine(result, iterator.pos.buffer_pos);
 	}
 
 	if (states.NewRow() && !states.IsNotSet()) {
 		if (result.IsCommentSet(result)) {
 			result.UnsetComment(result, iterator.pos.buffer_pos);
-		} else {
+		} else if (!empty_line) {
 			result.AddRowInternal();
 		}
+		lines_read++;
+	} else if (states.EmptyLine()) {
 		lines_read++;
 	}
 
