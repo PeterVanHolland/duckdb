@@ -3,6 +3,7 @@
 #include "core_functions/scalar/generic_functions.hpp"
 #include "duckdb/common/algorithm.hpp"
 #include "duckdb/common/smaller_binary.hpp"
+#include "duckdb/common/types/sql_value_map.hpp"
 #include "duckdb/common/types/vector.hpp"
 #include "duckdb/common/vector/flat_vector.hpp"
 #include "duckdb/common/vector/list_vector.hpp"
@@ -62,7 +63,7 @@ struct HistogramBinState {
 			bin_boundaries->push_back(OP::template ExtractValue<T>(bin_child_data, bin_list.offset + i, aggr_input));
 		}
 		// sort the bin boundaries
-		std::sort(bin_boundaries->begin(), bin_boundaries->end());
+		std::sort(bin_boundaries->begin(), bin_boundaries->end(), SQLValueLessThan<T>());
 		// ensure there are no duplicate bin boundaries
 		for (idx_t i = 1; i < bin_boundaries->size(); i++) {
 			if (Equals::Operation((*bin_boundaries)[i - 1], (*bin_boundaries)[i])) {
@@ -99,7 +100,11 @@ struct HistogramBinFunction {
 			*target.counts = *source.counts;
 		} else {
 			// both source and target have bin boundaries
-			if (*target.bin_boundaries != *source.bin_boundaries) {
+			auto &target_bins = *target.bin_boundaries;
+			auto &source_bins = *source.bin_boundaries;
+			if (target_bins.size() != source_bins.size() ||
+			    !std::equal(target_bins.begin(), target_bins.end(), source_bins.begin(),
+			                SQLValueEquality<typename STATE::TYPE>())) {
 				throw NotImplementedException(
 				    "Histogram - cannot combine histograms with different bin boundaries. "
 				    "Bin boundaries must be the same for all histograms within the same group");
@@ -120,7 +125,7 @@ struct HistogramRange {
 
 	template <class T>
 	static idx_t GetBin(T value, const unsafe_vector<T> &bin_boundaries) {
-		auto entry = std::lower_bound(bin_boundaries.begin(), bin_boundaries.end(), value);
+		auto entry = std::lower_bound(bin_boundaries.begin(), bin_boundaries.end(), value, SQLValueLessThan<T>());
 		return UnsafeNumericCast<idx_t>(entry - bin_boundaries.begin());
 	}
 };
@@ -130,8 +135,8 @@ struct HistogramExact {
 
 	template <class T>
 	static idx_t GetBin(T value, const unsafe_vector<T> &bin_boundaries) {
-		auto entry = std::lower_bound(bin_boundaries.begin(), bin_boundaries.end(), value);
-		if (entry == bin_boundaries.end() || !(*entry == value)) {
+		auto entry = std::lower_bound(bin_boundaries.begin(), bin_boundaries.end(), value, SQLValueLessThan<T>());
+		if (entry == bin_boundaries.end() || !SQLValueEquality<T>()(*entry, value)) {
 			// entry not found - return last bucket
 			return bin_boundaries.size();
 		}
@@ -318,7 +323,16 @@ void HistogramBinFinalizeFunction(Vector &state_vector, AggregateFinalizeInputDa
 		if (state.counts->back() > 0 && supports_other_bucket) {
 			// add overflow bucket ("others")
 			// set bin boundary to NULL for overflow bucket
-			keys.SetValue(current_offset, OtherBucketValue(keys.GetType()));
+			auto other_value = OtherBucketValue(keys.GetType());
+			for (idx_t bin_idx = list_entry.offset; bin_idx < current_offset; bin_idx++) {
+				if (Value::NotDistinctFrom(keys.GetValue(bin_idx), other_value)) {
+					throw InvalidInputException(
+					    "Histogram bin %s collides with the key of the \"other values\" bucket, "
+					    "which has entries - use a different bin value",
+					    other_value.ToSQLString());
+				}
+			}
+			keys.SetValue(current_offset, other_value);
 			count_entries[current_offset] = state.counts->back();
 			current_offset++;
 		}
@@ -392,7 +406,8 @@ unique_ptr<FunctionData> HistogramBinBindFunction(BindAggregateFunctionInput &in
 		}
 	}
 
-	function.ReplaceImplementation(GetHistogramBinFunction<HIST>(arguments[0]->GetReturnType()));
+	// the template signature resolved both parameters to the deduced bin type
+	function.ReplaceImplementation(GetHistogramBinFunction<HIST>(function.GetArguments()[0]));
 	return nullptr;
 }
 
@@ -402,8 +417,8 @@ AggregateFunction HistogramFun::BinnedHistogramFunction() {
 	AggregateFunction function("histogram", {}, LogicalTypeId::MAP, nullptr, nullptr, nullptr, nullptr, nullptr,
 	                           nullptr, HistogramBinBindFunction<HistogramRange>, nullptr);
 	function.GetSignature()
-	    .AddParameter("arg", LogicalType::ANY)
-	    .AddParameter("bins", LogicalType::LIST(LogicalType::ANY));
+	    .AddParameter("arg", LogicalType::TEMPLATE("T"))
+	    .AddParameter("bins", LogicalType::LIST(LogicalType::TEMPLATE("T")));
 	return function;
 }
 
@@ -411,8 +426,8 @@ AggregateFunction HistogramExactFun::GetFunction() {
 	AggregateFunction function("histogram_exact", {}, LogicalTypeId::MAP, nullptr, nullptr, nullptr, nullptr, nullptr,
 	                           nullptr, HistogramBinBindFunction<HistogramExact>, nullptr);
 	function.GetSignature()
-	    .AddParameter("arg", LogicalType::ANY)
-	    .AddParameter("bins", LogicalType::LIST(LogicalType::ANY));
+	    .AddParameter("arg", LogicalType::TEMPLATE("T"))
+	    .AddParameter("bins", LogicalType::LIST(LogicalType::TEMPLATE("T")));
 	return function;
 }
 

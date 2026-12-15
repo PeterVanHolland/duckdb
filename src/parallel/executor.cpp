@@ -26,6 +26,10 @@
 #include <algorithm>
 #include <chrono>
 
+#ifdef __EMSCRIPTEN_PTHREADS__
+#include <emscripten/threading.h>
+#endif
+
 namespace duckdb {
 
 Executor::Executor(ClientContext &context) : context(context), executor_tasks(0), blocked_thread_time(0) {
@@ -56,6 +60,9 @@ struct ScheduleEventData {
 	const vector<shared_ptr<MetaPipeline>> &meta_pipelines;
 	vector<shared_ptr<Event>> &events;
 	bool initial_schedule;
+	//! The schedule ResolveExternalInputs validated, reused so the runtime-filter edges the analysis saw are
+	//! exactly the edges that run (nullptr when nothing needed resolution or for reschedules).
+	unique_ptr<PipelineSchedule> resolved_schedule;
 };
 
 static shared_ptr<Event> CreatePipelineScheduleEvent(const PipelineScheduleStage &stage, bool initial_schedule) {
@@ -84,9 +91,22 @@ void Executor::ScheduleEventsInternal(ScheduleEventData &event_data) {
 	auto &events = event_data.events;
 	D_ASSERT(events.empty());
 
-	auto schedule = BuildPipelineSchedule(event_data.meta_pipelines);
-	if (schedule->HasCycle()) {
+	auto schedule = std::move(event_data.resolved_schedule);
+	const bool reused_resolved_schedule = schedule != nullptr;
+	if (!schedule) {
+		schedule = BuildPipelineSchedule(event_data.meta_pipelines);
+	}
+	if (schedule->HasCycle(PipelineScheduleGraph::SCHEDULED)) {
 		throw InternalException("Cyclic dependency in pipeline schedule");
+	}
+	if (event_data.initial_schedule && recursive_ctes.empty()) {
+		if (reused_resolved_schedule) {
+			// The reused schedule already carries the runtime-filter edges the liveness analysis validated,
+			// so only the stale filters need clearing.
+			ClearRuntimeFilters(*schedule);
+		} else {
+			ScheduleRuntimeFilters(*schedule);
+		}
 	}
 	events.reserve(schedule->stages.size());
 	for (auto &stage : schedule->stages) {
@@ -115,8 +135,10 @@ void Executor::ScheduleEventsInternal(ScheduleEventData &event_data) {
 	}
 }
 
-void Executor::ScheduleEvents(const vector<shared_ptr<MetaPipeline>> &meta_pipelines) {
+void Executor::ScheduleEvents(const vector<shared_ptr<MetaPipeline>> &meta_pipelines,
+                              unique_ptr<PipelineSchedule> resolved_schedule) {
 	ScheduleEventData event_data(meta_pipelines, events, true);
+	event_data.resolved_schedule = std::move(resolved_schedule);
 	ScheduleEventsInternal(event_data);
 }
 
@@ -256,7 +278,9 @@ void Executor::InitializeInternal(PhysicalOperator &plan) {
 		// Resolve graph-dependent input modes after every pipeline and dependency has been constructed.
 		vector<shared_ptr<MetaPipeline>> to_schedule;
 		root_pipeline->GetMetaPipelines(to_schedule, true, true);
-		state.ResolveExternalInputs(to_schedule);
+		// Model the runtime-filter ordering edges under the same condition ScheduleRuntimeFilters uses below:
+		// this is the initial schedule, so only recursive CTEs disable them.
+		auto resolved_schedule = state.ResolveExternalInputs(to_schedule, recursive_ctes.empty());
 
 		profiler->Initialize(plan);
 		root_pipeline->Ready();
@@ -276,10 +300,15 @@ void Executor::InitializeInternal(PhysicalOperator &plan) {
 
 		// collect all pipelines from the root pipelines (recursively) for the progress bar and verify them
 		root_pipeline->GetPipelines(pipelines, true);
+		for (auto &pipeline : pipelines) {
+			for (auto &op : pipeline->GetOperators()) {
+				stateful_operators.push_back(op);
+			}
+		}
 
 		// finally, verify and schedule
 		VerifyPipelines();
-		ScheduleEvents(to_schedule);
+		ScheduleEvents(to_schedule, std::move(resolved_schedule));
 	}
 }
 
@@ -298,6 +327,12 @@ void Executor::CancelTasks() {
 		to_be_rescheduled_tasks.clear();
 	}
 	to_destroy.clear();
+	// Running tasks only stop at an interrupt check, so the client stays interrupted until they are drained
+	bool interrupted = false;
+	if (!ExecutionIsFinished()) {
+		auto expected = ClientInterruptState::NOT_INTERRUPTED;
+		interrupted = context.interrupt_state.compare_exchange_strong(expected, ClientInterruptState::INTERRUPTED);
+	}
 	// Drain all tasks first — they hold references to pipelines/events/states,
 	// so those must stay alive until all tasks have completed
 #ifndef DUCKDB_NO_THREADS
@@ -325,6 +360,12 @@ void Executor::CancelTasks() {
 		WorkOnTasks();
 	}
 #endif
+	// A failing task also interrupted the client to stop the others
+	if (interrupted || HasError()) {
+		// A commit that completed in the meantime suppresses interrupts, which must stay in place
+		auto expected = ClientInterruptState::INTERRUPTED;
+		context.interrupt_state.compare_exchange_strong(expected, ClientInterruptState::NOT_INTERRUPTED);
+	}
 	// Now safe to destroy pipelines, events and states — no tasks reference them
 	lock_guard<mutex> elock(executor_lock);
 	for (auto &rec_cte_ref : recursive_ctes) {
@@ -335,6 +376,12 @@ void Executor::CancelTasks() {
 	root_pipelines.clear();
 	to_be_rescheduled_tasks.clear();
 	events.clear();
+	// source states can reference the sink and operator states, so release those after the pipelines
+	for (auto &op : stateful_operators) {
+		op.get().op_state.reset();
+		op.get().sink_state.reset();
+	}
+	stateful_operators.clear();
 }
 
 bool Executor::WorkOnTasks() {
@@ -452,6 +499,10 @@ QueryResultState Executor::ExecuteTask() {
 			TaskScheduler::GetScheduler(context).GetTaskFromProducer(*producer, task);
 		}
 		if (!task && !HasError()) {
+#ifdef __EMSCRIPTEN_PTHREADS__
+			// A positive sleep services the dlopen queue while another worker owns the task.
+			emscripten_thread_sleep(1);
+#endif
 			return IdleState();
 		}
 		if (task) {
@@ -545,6 +596,7 @@ void Executor::Reset() {
 	cancelled = false;
 	root_executor.reset();
 	root_pipelines.clear();
+	stateful_operators.clear();
 	root_pipeline_idx = 0;
 	completed_pipelines = 0;
 	total_pipelines = 0;
@@ -643,6 +695,11 @@ idx_t Executor::GetPipelinesProgress(ProgressData &progress) { // LCOV_EXCL_STAR
 	progress.total = 0;
 	idx_t count_invalid = 0;
 	for (auto &pipeline : pipelines) {
+		if (pipeline->GetSource()->type == PhysicalOperatorType::RESULT_COLLECTOR) {
+			// this pipeline only holds the result collector as the root of the plan: it never runs, so including it
+			// would add a row that never completes to the total
+			continue;
+		}
 		ProgressData p;
 		if (!pipeline->GetProgress(p)) {
 			count_invalid++;

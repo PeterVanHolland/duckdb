@@ -244,12 +244,18 @@ unique_ptr<IndexScanState> ART::TryInitializeScan(const Expression &expr, const 
 			return nullptr;
 		}
 
+		// A NULL bound matches no rows.
+		if (lower_bound.Cast<BoundConstantExpression>().GetValue().IsNull() ||
+		    upper_bound.Cast<BoundConstantExpression>().GetValue().IsNull()) {
+			return nullptr;
+		}
+
 		auto lower_inclusive = BoundBetweenExpression::LowerInclusive(between);
 		auto upper_inclusive = BoundBetweenExpression::UpperInclusive(between);
 		low_value = lower_bound.Cast<BoundConstantExpression>().GetValue();
 		low_comparison_type =
 		    lower_inclusive ? ExpressionType::COMPARE_GREATERTHANOREQUALTO : ExpressionType::COMPARE_GREATERTHAN;
-		high_value = (upper_bound.Cast<BoundConstantExpression>()).GetValue();
+		high_value = upper_bound.Cast<BoundConstantExpression>().GetValue();
 		high_comparison_type =
 		    upper_inclusive ? ExpressionType::COMPARE_LESSTHANOREQUALTO : ExpressionType::COMPARE_LESSTHAN;
 	}
@@ -617,14 +623,8 @@ ErrorData ART::InsertKeys(ArenaAllocator &arena, unsafe_vector<ARTKey> &keys, un
 
 ErrorData ART::Append(IndexLock &l, DataChunk &chunk, Vector &row_ids) {
 	l.AssertHeld(*this);
-	// Execute all column expressions before inserting the data chunk.
-	DataChunk expr_chunk;
-	expr_chunk.Initialize(Allocator::DefaultAllocator(), logical_types);
-	ExecuteExpressions(chunk, expr_chunk);
-
-	// Now insert the data chunk.
 	IndexAppendInfo info;
-	return Insert(l, expr_chunk, row_ids, info);
+	return Append(l, chunk, row_ids, info);
 }
 
 ErrorData ART::Append(IndexLock &l, DataChunk &chunk, Vector &row_ids, IndexAppendInfo &info) {
@@ -632,7 +632,12 @@ ErrorData ART::Append(IndexLock &l, DataChunk &chunk, Vector &row_ids, IndexAppe
 	// Execute all column expressions before inserting the data chunk.
 	DataChunk expr_chunk;
 	expr_chunk.Initialize(Allocator::DefaultAllocator(), logical_types);
-	ExecuteExpressions(chunk, expr_chunk);
+	try {
+		ExecuteExpressions(chunk, expr_chunk);
+	} catch (std::exception &ex) {
+		// nothing was inserted yet: return the error instead of throwing
+		return ErrorData(ex);
+	}
 
 	// Now insert the data chunk.
 	return Insert(l, expr_chunk, row_ids, info);
@@ -655,6 +660,15 @@ void ART::ResetStorage(IndexLock &index_lock) {
 	index_lock.AssertHeld(*this);
 	for (auto &allocator : *allocators) {
 		allocator->Reset();
+	}
+	tree.Clear();
+}
+
+void ART::DisownStorage(IndexLock &index_lock) {
+	index_lock.AssertHeld(*this);
+	D_ASSERT(owns_data);
+	for (auto &allocator : *allocators) {
+		allocator->DisownBuffers();
 	}
 	tree.Clear();
 }
@@ -1501,9 +1515,11 @@ void ART::Verify(IndexLock &l) {
 }
 
 void ART::VerifyInternal() {
+#ifdef D_ASSERT_IS_ENABLED
 	if (tree.HasMetadata()) {
 		tree.Verify(*this);
 	}
+#endif
 }
 
 void ART::VerifyAllocations(IndexLock &l) {

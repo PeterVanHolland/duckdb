@@ -614,6 +614,33 @@ static void CreateRawValues(yyjson_mut_doc *doc, yyjson_mut_val *vals[], const V
 	}
 }
 
+// DECIMAL(w, s) with w == s has no digits before the decimal point, so its VARCHAR form has no leading zero
+// (e.g., ".5" or "-.5"). That is not a valid JSON number, so we add the zero before inserting it as a raw value.
+static void CreateRawDecimalValues(yyjson_mut_doc *doc, yyjson_mut_val *vals[], const Vector &value_v, idx_t count) {
+	const auto values = value_v.Values<string_t>();
+	string buffer;
+	for (idx_t i = 0; i < count; i++) {
+		const auto entry = values[i];
+		if (!entry.IsValid()) {
+			vals[i] = yyjson_mut_null(doc);
+			continue;
+		}
+		const auto &str = entry.GetValue();
+		const auto data = str.GetData();
+		const auto size = str.GetSize();
+		const idx_t point_pos = (size > 0 && data[0] == '-') ? 1 : 0;
+		if (point_pos < size && data[point_pos] == '.') {
+			buffer.assign(data, point_pos);
+			buffer += '0';
+			buffer.append(data + point_pos, size - point_pos);
+			vals[i] = yyjson_mut_rawncpy(doc, buffer.c_str(), buffer.size());
+		} else {
+			vals[i] = yyjson_mut_rawncpy(doc, data, size);
+		}
+		D_ASSERT(vals[i] != nullptr);
+	}
+}
+
 static void CreateValuesStruct(const StructNames &names, yyjson_mut_doc *doc, yyjson_mut_val *vals[], Vector &value_v,
                                idx_t count, const JSONCopyFormatOptions &options) {
 	// Structs become values, therefore we initialize vals to JSON values
@@ -1057,7 +1084,11 @@ static void CreateValues(const StructNames &names, yyjson_mut_doc *doc, yyjson_m
 		if (DecimalType::GetWidth(type) > 15) {
 			Vector string_vector(LogicalTypeId::VARCHAR, count);
 			VectorOperations::DefaultCast(value_v, string_vector, count);
-			CreateRawValues(doc, vals, string_vector, count);
+			if (DecimalType::GetWidth(type) == DecimalType::GetScale(type)) {
+				CreateRawDecimalValues(doc, vals, string_vector, count);
+			} else {
+				CreateRawValues(doc, vals, string_vector, count);
+			}
 		} else {
 			Vector double_vector(LogicalType::DOUBLE, count);
 			VectorOperations::DefaultCast(value_v, double_vector, count);
@@ -1338,7 +1369,8 @@ static optional_idx FindGeoJSONColumn(const child_list_t<LogicalType> &child_typ
 	                      option_name, name, StringUtil::Join(available, ", "));
 }
 
-static unique_ptr<FunctionData> JSONCopyToGeoJSONBind(BindScalarFunctionInput &input) {
+template <class INPUT>
+static unique_ptr<FunctionData> JSONCopyToGeoJSONBind(INPUT &input) {
 	auto &bound_function = input.GetBoundFunction();
 	auto &arguments = input.GetArguments();
 	if (arguments.size() != 6) {
@@ -1504,6 +1536,7 @@ ScalarFunctionSet JSONFunctions::GetArrayFunction() {
 	fun.GetSignature().AddArgs("args", LogicalType::ANY);
 	fun.SetResolveTypesCallback(JSONCreateResolveTypes<JSONArrayBind<ResolveScalarFunctionTypesInput>>);
 	fun.SetNullHandling(FunctionNullHandling::SPECIAL_HANDLING);
+	fun.SetFallible();
 	return ScalarFunctionSet(fun);
 }
 
@@ -1512,6 +1545,7 @@ ScalarFunctionSet JSONFunctions::GetToJSONFunction() {
 	                   JSONFunctionLocalState::Init);
 	fun.GetSignature().AddArgs("args", LogicalType::ANY);
 	fun.SetResolveTypesCallback(JSONCreateResolveTypes<ToJSONBind<ResolveScalarFunctionTypesInput>>);
+	fun.SetFallible();
 	return ScalarFunctionSet(fun);
 }
 
@@ -1534,14 +1568,15 @@ ScalarFunction JSONFunctions::GetJSONCopyToGeoJSONFunction() {
 	ScalarFunction fun(JSON_COPY_TO_GEOJSON_INTERNAL_NAME,
 	                   {LogicalType::ANY, LogicalType::VARCHAR, LogicalType::VARCHAR, LogicalType::VARCHAR,
 	                    LogicalType::VARCHAR, LogicalType::BOOLEAN},
-	                   LogicalType::JSON(), JSONCopyToGeoJSONFunction, JSONCopyToGeoJSONBind, nullptr,
-	                   JSONFunctionLocalState::Init);
+	                   LogicalType::JSON(), JSONCopyToGeoJSONFunction, JSONCopyToGeoJSONBind<BindScalarFunctionInput>,
+	                   nullptr, JSONFunctionLocalState::Init);
 	fun.GetSignature().GetParameter(0).SetName("value");
 	fun.GetSignature().GetParameter(1).SetName("date_format");
 	fun.GetSignature().GetParameter(2).SetName("timestamp_format");
 	fun.GetSignature().GetParameter(3).SetName("geometry_column");
 	fun.GetSignature().GetParameter(4).SetName("id_column");
 	fun.GetSignature().GetParameter(5).SetName("write_bbox");
+	fun.SetResolveTypesCallback(JSONCreateResolveTypes<JSONCopyToGeoJSONBind<ResolveScalarFunctionTypesInput>>);
 	fun.SetNullHandling(FunctionNullHandling::SPECIAL_HANDLING);
 	fun.SetFallible();
 	return fun;
@@ -1552,6 +1587,7 @@ ScalarFunctionSet JSONFunctions::GetArrayToJSONFunction() {
 	                   ArrayToJSONBind<BindScalarFunctionInput>, nullptr, JSONFunctionLocalState::Init);
 	fun.GetSignature().AddArgs("args", LogicalType::ANY);
 	fun.SetResolveTypesCallback(JSONCreateResolveTypes<ArrayToJSONBind<ResolveScalarFunctionTypesInput>>);
+	fun.SetFallible();
 	return ScalarFunctionSet(fun);
 }
 
@@ -1560,6 +1596,7 @@ ScalarFunctionSet JSONFunctions::GetRowToJSONFunction() {
 	                   nullptr, JSONFunctionLocalState::Init);
 	fun.GetSignature().AddArgs("args", LogicalType::ANY);
 	fun.SetResolveTypesCallback(JSONCreateResolveTypes<RowToJSONBind<ResolveScalarFunctionTypesInput>>);
+	fun.SetFallible();
 	return ScalarFunctionSet(fun);
 }
 

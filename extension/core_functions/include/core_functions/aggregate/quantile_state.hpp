@@ -260,7 +260,7 @@ struct WindowQuantileState {
 				throw InternalException(idx_err.message());
 			}
 		} else {
-			throw InternalException("No accelerator for scalar QUANTILE");
+			InternalException::Throw("No accelerator for scalar QUANTILE");
 		}
 	}
 
@@ -354,7 +354,7 @@ inline Value QuantileNeg(const Value &v) {
 		case PhysicalType::INT128:
 			return Value::DECIMAL(QuantileNeg<hugeint_t>(integral), width, scale);
 		default:
-			throw InternalException("Unknown DECIMAL type");
+			InternalException::Throw("Unknown DECIMAL type");
 		}
 	}
 	default:
@@ -385,7 +385,7 @@ template <class STATE, class STATE_FIELD = StateListType<StateInputType<0>>>
 AggregateStateLayout QuantileStateLayout(AggregateLayoutInput &input) {
 	auto &function = input.function;
 	AggregateStateLayout layout;
-	if (function.GetReturnType().IsAggregateState()) {
+	if (function.ReturnsExportedState()) {
 		// the function has been modified for state export (see ExportAggregateFunction::SetStateExport) -
 		// its return type IS the state type already
 		layout.type = function.GetReturnType();

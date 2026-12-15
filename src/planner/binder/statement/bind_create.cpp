@@ -175,14 +175,19 @@ void Binder::SearchSchema(CreateInfo &info) {
 		// no catalog and no schema given: use the search path default for both
 		auto &default_entry = search_path->GetDefault();
 		catalog = default_entry.GetCatalog();
-		schema_path.push_back(default_entry.GetSchema());
+		schema_path = default_entry.GetSchemaPath();
 	} else if (schema_path.empty()) {
 		// a catalog was given but no schema: use the catalog's default schema
-		auto default_schema = search_path->GetDefaultSchema(context, catalog);
-		if (!default_schema) {
-			throw BinderException("Catalog %s has no default schema - specify a schema explicitly", catalog);
+		auto entries = search_path->GetEntriesForCatalog(catalog);
+		if (catalog != TEMP_CATALOG && !entries.empty()) {
+			schema_path = entries[0].GetSchemaPath();
+		} else {
+			auto default_schema = search_path->GetDefaultSchema(context, catalog);
+			if (!default_schema) {
+				throw BinderException("Catalog %s has no default schema - specify a schema explicitly", catalog);
+			}
+			schema_path.push_back(*default_schema);
 		}
-		schema_path.push_back(*default_schema);
 	} else if (IsInvalidCatalog(catalog)) {
 		// a schema was given but no catalog: resolve the catalog that holds it
 		catalog = search_path->ResolveCatalog(schema_path[0]);
@@ -263,7 +268,9 @@ QualifiedName Binder::BindTableName(CatalogEntryRetriever &retriever, const Qual
 		EntryLookupInfo schema_lookup(CatalogType::SCHEMA_ENTRY, QualifiedName(schema_path[0]));
 		auto schema = Catalog::GetSchema(retriever, schema_lookup, OnEntryNotFound::RETURN_NULL);
 		if (schema) {
-			catalog = schema->ParentCatalog().GetName();
+			catalog = schema->ParentCatalog().IsTemporaryCatalog()
+			              ? retriever.GetSearchPath().ResolveCatalog(schema_path[0])
+			              : schema->ParentCatalog().GetName();
 		} else {
 			catalog = DatabaseManager::GetDefaultDatabase(retriever.GetContext());
 		}
@@ -294,6 +301,7 @@ void Binder::BindCreateSchema(CreateSchemaInfo &info) {
 	info.SetQualifiedName(ResolveCatalog(context, info.GetQualifiedName()));
 
 	auto &resolved_catalog = Catalog::GetCatalog(context, info.SchemaCatalog());
+	resolved_catalog.CheckNestedSchemaSupport(info.GetQualifiedName(), CatalogType::SCHEMA_ENTRY);
 	auto supports_create_schema = resolved_catalog.SupportsCreateSchema(info);
 	if (supports_create_schema.HasError()) {
 		supports_create_schema.Throw();
@@ -337,7 +345,7 @@ void Binder::SetCatalogLookupCallback(catalog_entry_callback_t callback) {
 }
 
 void Binder::BindView(ClientContext &context, const SelectStatement &stmt, const Identifier &catalog_name,
-                      const Identifier &schema_name, optional_ptr<LogicalDependencyList> dependencies,
+                      const vector<Identifier> &schema_path, optional_ptr<LogicalDependencyList> dependencies,
                       const vector<Identifier> &aliases, vector<LogicalType> &result_types,
                       vector<Identifier> &result_names) {
 	auto view_binder = Binder::CreateBinder(context);
@@ -354,7 +362,7 @@ void Binder::BindView(ClientContext &context, const SelectStatement &stmt, const
 	}
 	view_binder->SetCanContainNulls(true);
 
-	auto view_search_path = view_binder->GetSearchPath(catalog, schema_name, true);
+	auto view_search_path = view_binder->GetSearchPath(catalog, schema_path, true);
 	view_binder->entry_retriever.SetSearchPath(std::move(view_search_path));
 
 	auto copy = stmt.Copy();
@@ -396,8 +404,8 @@ void Binder::BindCreateViewInfo(CreateViewInfo &base) {
 	if (Settings::Get<EnableViewDependenciesSetting>(context)) {
 		dependencies = base.dependencies;
 	}
-	BindView(context, *base.query, base.GetQualifiedName().Catalog(), base.GetQualifiedName().Schema(), dependencies,
-	         base.aliases, base.types, base.names);
+	BindView(context, *base.query, base.GetQualifiedName().Catalog(), base.GetQualifiedName().SchemaPath(),
+	         dependencies, base.aliases, base.types, base.names);
 }
 
 SchemaCatalogEntry &Binder::BindCreateFunctionInfo(CreateInfo &info) {

@@ -18,9 +18,12 @@ namespace duckdb {
 //===--------------------------------------------------------------------===//
 class TableFunctionMultiFileGlobalState : public GlobalTableFunctionState {
 public:
-	//! The operator the files are scanned for, and how many files that scan reads
+	explicit TableFunctionMultiFileGlobalState(const MultiFileList &file_list_p) : file_list(file_list_p) {
+	}
+
+	//! The operator and file list of the scan
 	optional_ptr<const PhysicalOperator> op;
-	idx_t file_count = 1;
+	const MultiFileList &file_list;
 	//! What the wrapped function has reported for the files of this scan - collected whenever a file may have
 	//! counted more, so that a reader can be released without losing what it counted.
 	//! "scanned" is handed over and cleared on every report - the profiler sums what each thread reports, so a
@@ -110,6 +113,7 @@ void TableFunctionFileReader::BindFunction(ClientContext &context, const TableFu
 	names.clear();
 	types.clear();
 	bind_data = function.bind(context, bind_input, types, names);
+	name_index.Build(names);
 	// a function can describe what it bound in more detail than its names and types - e.g. with the field ids of its
 	// columns, and options that describe the file, which are exposed as the metadata of the reader of the file
 	optional<BindInfo> bind_info;
@@ -137,6 +141,7 @@ void TableFunctionFileReader::BindFunction(ClientContext &context, const TableFu
 	} else {
 		columns = MultiFileColumnDefinition::ColumnsFromNamesAndTypes(names, types);
 	}
+	column_name_index.Build(columns);
 	metadata.clear();
 	if (bind_info) {
 		// the options are kept unordered - sort them, so the same file always has the same metadata
@@ -163,18 +168,18 @@ unique_ptr<BaseStatistics> TableFunctionUnionData::GetStatistics(ClientContext &
 	if (!statistics || !bind_data) {
 		return nullptr;
 	}
-	for (idx_t col_idx = 0; col_idx < names.size(); col_idx++) {
-		if (Identifier(names[col_idx]) == name) {
-			return statistics(context, bind_data.get(), col_idx);
-		}
+	auto col_idx = FindColumn(name);
+	if (!col_idx.IsValid()) {
+		return nullptr;
 	}
-	return nullptr;
+	return statistics(context, bind_data.get(), col_idx.GetIndex());
 }
 
 shared_ptr<BaseUnionData> TableFunctionFileReader::GetUnionData(idx_t file_idx) {
 	auto result = make_shared_ptr<TableFunctionUnionData>(file);
 	result->names = IdentifiersToStrings(names);
 	result->types = types;
+	result->column_name_index.Build(result->names);
 	result->cardinality = cardinality;
 	result->bind_data = bind_data;
 	result->statistics = function.statistics;
@@ -189,12 +194,12 @@ unique_ptr<BaseStatistics> TableFunctionFileReader::GetStatistics(ClientContext 
 	if (!function.statistics || !bind_data) {
 		return nullptr;
 	}
-	for (idx_t col_idx = 0; col_idx < names.size(); col_idx++) {
-		if (names[col_idx] == name) {
-			return function.statistics(context, bind_data.get(), col_idx);
-		}
+	auto col_idx = name_index.Find(name);
+	if (!col_idx.IsValid()) {
+		return nullptr;
 	}
-	return nullptr;
+	D_ASSERT(names[col_idx.GetIndex()] == name);
+	return function.statistics(context, bind_data.get(), col_idx.GetIndex());
 }
 
 unique_ptr<BaseStatistics> TableFunctionFileReader::GetVirtualColumnStatistics(ClientContext &context,
@@ -257,7 +262,7 @@ TableFunctionInitInput TableFunctionFileReader::GetInitInput(TableFunctionFileIn
 		file_input.filter_global_indices = filter_global_indices;
 	}
 	file_input.file_index = file_list_idx;
-	file_input.file_count = scan_file_count;
+	file_input.file_list = scan_file_list;
 	if (!cast_map.empty()) {
 		file_input.cast_map = cast_map;
 	}
@@ -278,7 +283,7 @@ optional_idx TableFunctionFileReader::MaxThreads(ClientContext &context, GlobalT
 void TableFunctionFileReader::SetScanState(GlobalTableFunctionState &gstate) {
 	auto &scan_state = gstate.Cast<TableFunctionMultiFileGlobalState>();
 	scan_op = scan_state.op;
-	scan_file_count = scan_state.file_count;
+	scan_file_list = scan_state.file_list;
 }
 
 void TableFunctionFileReader::InitializeFunctionState(ClientContext &context) {
@@ -375,9 +380,10 @@ AsyncResult TableFunctionFileReader::Scan(ClientContext &context, GlobalTableFun
 	input.async_result = AsyncResultType::IMPLICIT;
 	input.results_execution_mode = AsyncResultsExecutionMode::SYNCHRONOUS;
 	function.function(context, input, chunk);
-	if (!lstate.batch_metrics_collected) {
-		// the first scan of a batch can count what it scans (Parquet counts a row group then), and the file may
-		// already have been finished - collect it, as ScheduleIO does
+	if (!lstate.batch_metrics_collected || chunk.size() == 0) {
+		// the file may already have been finished while this batch was scanned, so what the scan counted is collected
+		// here - once the first scan of the batch has run (Parquet counts a row group then), and again when the batch
+		// ends (a function that counts as it reads, like CSV, counts until then)
 		CollectMetrics(context, gstate);
 		lstate.batch_metrics_collected = true;
 	}
@@ -590,6 +596,12 @@ void TableFunctionMultiFileWrapper::GetVirtualColumns(ClientContext &context, Mu
 	}
 }
 
+void TableFunctionMultiFileWrapper::ReadFilesForStatistics(ClientContext &context, MultiFileBindData &bind_data) {
+	auto &data = bind_data.bind_data->Cast<TableFunctionMultiFileData>();
+	bind_data.multi_file_reader->ReadFilesForStatistics(context, *bind_data.file_list, bind_data, data.options,
+	                                                    bind_data.file_options);
+}
+
 void TableFunctionMultiFileWrapper::FinalizeBindData(MultiFileBindData &multi_file_data) {
 	auto &data = multi_file_data.bind_data->Cast<TableFunctionMultiFileData>();
 	if (multi_file_data.initial_reader) {
@@ -649,9 +661,8 @@ void TableFunctionMultiFileWrapper::BindReader(ClientContext &context, vector<Lo
 unique_ptr<GlobalTableFunctionState>
 TableFunctionMultiFileWrapper::InitializeGlobalState(ClientContext &, MultiFileBindData &,
                                                      MultiFileGlobalState &global_state) {
-	auto result = make_uniq<TableFunctionMultiFileGlobalState>();
+	auto result = make_uniq<TableFunctionMultiFileGlobalState>(global_state.file_list);
 	result->op = global_state.op;
-	result->file_count = global_state.file_list.GetTotalFileCount();
 	return std::move(result);
 }
 
@@ -715,14 +726,44 @@ shared_ptr<BaseFileReader> TableFunctionMultiFileWrapper::CreateReader(ClientCon
 	return std::move(result);
 }
 
+//! The bytes a row is taken to have when a scan's row count is estimated from the sizes of its files alone: the
+//! floor the parquet reader puts under the ratio it measures in an opened file. A deliberate overestimate of the rows,
+//! the same for every format this wrapper serves - a read_csv or read_json row is typically much wider - since
+//! estimating too many rows is safer than estimating none.
+static constexpr idx_t MIN_ESTIMATED_BYTES_PER_ROW = 10;
+
+//! The row count the caller gives for the whole scan, read_parquet's explicit_cardinality (0 means not given). Looked
+//! up by name, by convention: read_parquet is the only wrapped function that declares it
+static optional_idx ExplicitCardinality(const TableFunctionMultiFileData &data) {
+	auto entry = data.options.named_parameters.find(Identifier("explicit_cardinality"));
+	if (entry == data.options.named_parameters.end() || entry->second.IsNull()) {
+		return optional_idx();
+	}
+	auto cardinality = entry->second.DefaultCastAs(LogicalType::UBIGINT).GetValue<uint64_t>();
+	if (cardinality == 0) {
+		return optional_idx();
+	}
+	return optional_idx(cardinality);
+}
+
 unique_ptr<NodeStatistics> TableFunctionMultiFileWrapper::GetCardinality(ClientContext &context,
                                                                          const MultiFileBindData &bind_data,
                                                                          idx_t file_count) {
 	auto &data = bind_data.bind_data->Cast<TableFunctionMultiFileData>();
-	if (!data.cardinality.IsValid()) {
-		return nullptr;
+	auto explicit_cardinality = ExplicitCardinality(data);
+	if (explicit_cardinality.IsValid()) {
+		return make_uniq<NodeStatistics>(explicit_cardinality.GetIndex());
 	}
-	return make_uniq<NodeStatistics>(data.cardinality.GetIndex() * file_count);
+	if (data.cardinality.IsValid()) {
+		return make_uniq<NodeStatistics>(data.cardinality.GetIndex() * file_count);
+	}
+	// no file was opened at bind (e.g. because the schema was given): estimate from the sizes of the files, when
+	// the file list carries them (a local glob, or a list of {filename, file_size} structs)
+	auto rows_per_file = bind_data.file_list->EstimateRowsPerFile(MIN_ESTIMATED_BYTES_PER_ROW);
+	if (rows_per_file.IsValid()) {
+		return make_uniq<NodeStatistics>(rows_per_file.GetIndex() * file_count);
+	}
+	return nullptr;
 }
 
 //===--------------------------------------------------------------------===//
@@ -789,6 +830,13 @@ static void TableFunctionMultiFileGetMetrics(TableFunctionGetMetricsInput &input
 				continue;
 			}
 			reader_data->reader->Cast<TableFunctionFileReader>().CollectMetrics(input.context, scan_state);
+		}
+	}
+	if (input.local_state) {
+		// a batch this thread stopped short, e.g. at a LIMIT, can have counted more for a file that is already finished
+		auto &local = input.local_state->Cast<MultiFileLocalState>();
+		if (local.job && local.job->reader) {
+			local.job->reader->Cast<TableFunctionFileReader>().CollectMetrics(input.context, scan_state);
 		}
 	}
 	lock_guard<mutex> metrics_guard(scan_state.metrics_lock);

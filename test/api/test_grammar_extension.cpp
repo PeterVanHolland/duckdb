@@ -944,6 +944,36 @@ static void ActivateGrammarExtensionTestSyntax(Connection &con) {
 	REQUIRE_NO_FAIL(*con.Query("SET active_grammar_extensions = ['extension_test_value', 'extension_test_atom']"));
 }
 
+TEST_CASE("Grammar changes expose their flags and whether they depend on code", "[api][grammar_extension]") {
+	auto cursor = [](const PEGExpression &) {
+		return true;
+	};
+	auto matcher = [](const PEGKeywordHelper &) {
+		return make_uniq<GrammarExtensionTestMatcher>();
+	};
+
+	// changes that are data: their type, rule name and definition describe them
+	auto add_rule =
+	    GrammarChange::AddRule("GrammarExtensionTestValue <- 'WRONG'", StartGrammarExtensionTestValueTransform, true);
+	REQUIRE_FALSE(add_rule.HasCode());
+	REQUIRE(add_rule.SuppressSuggestions());
+	REQUIRE_FALSE(add_rule.Collapsible());
+	auto set_transform = GrammarChange::SetTransformProcess("GrammarExtensionTestValue",
+	                                                        StartGrammarExtensionTestValueTransform, true, false);
+	REQUIRE_FALSE(set_transform.HasCode());
+	REQUIRE(set_transform.Collapsible());
+	REQUIRE_FALSE(set_transform.SuppressSuggestions());
+	REQUIRE_FALSE(GrammarChange::AddChoice("UnreservedKeyword", "'ANSWER'").HasCode());
+	REQUIRE_FALSE(GrammarChange::PrependChoice("UnreservedKeyword", "'ANSWER'").HasCode());
+
+	// changes that depend on a function
+	REQUIRE(GrammarChange::AddChoice("UnreservedKeyword", "'ANSWER'", cursor).HasCode());
+	REQUIRE(GrammarChange::PrependChoice("SelectAtom", "GrammarExtensionTestAtom", cursor).HasCode());
+	REQUIRE(GrammarChange::RemoveChoice("SelectAtom", cursor).HasCode());
+	REQUIRE(GrammarChange::ReplaceChoice("SelectAtom", "GrammarExtensionTestAtom", cursor).HasCode());
+	REQUIRE(GrammarChange::AddTerminalRuleOverride("GrammarExtensionTestValue", matcher).HasCode());
+}
+
 TEST_CASE("Literal caches respect active grammar extensions", "[api][grammar_extension]") {
 	DuckDB db(nullptr);
 	Connection con(db);
@@ -1015,6 +1045,60 @@ TEST_CASE("add_grammar_extension appends to the active grammar extensions", "[ap
 	REQUIRE_NO_FAIL(*con.Query("CALL remove_grammar_extension('extension_test_value')"));
 	REQUIRE(CompiledGrammar::Get(*con.context) == base);
 	result = con.Query("SELECT count(*) FROM duckdb_grammar_extensions() WHERE active");
+	REQUIRE_NO_FAIL(*result);
+	REQUIRE(result->Collection().GetValue(0, 0) == Value::BIGINT(0));
+}
+
+TEST_CASE("duckdb_grammar_changes lists the changes of the active grammar extensions", "[api][grammar_extension]") {
+	DuckDB db(nullptr);
+	RegisterGrammarExtensionTestSyntax(*db.instance);
+	Connection con(db);
+
+	// no active grammar extension, no changes
+	auto result = con.Query("SELECT count(*) FROM duckdb_grammar_changes()");
+	REQUIRE_NO_FAIL(*result);
+	REQUIRE(result->Collection().GetValue(0, 0) == Value::BIGINT(0));
+
+	// the changes come in the order they are applied: by extension as activated, then by position
+	ActivateGrammarExtensionTestSyntax(con);
+	result = con.Query("SELECT extension, position, type, rule_name, definition, collapsible, suppress_suggestions, "
+	                   "has_code FROM duckdb_grammar_changes() ORDER BY extension DESC, position");
+	REQUIRE_NO_FAIL(*result);
+	REQUIRE(result->RowCount() == 5);
+	struct ExpectedChange {
+		const char *extension;
+		int64_t position;
+		const char *type;
+		const char *rule_name;
+		const char *definition;
+		bool has_code;
+	};
+	// the definitions of a change are data, a change that depends on a function (a cursor lookup or a matcher) is
+	// flagged: a client that parses on its own cannot rebuild it
+	ExpectedChange expected[] = {
+	    {"extension_test_value", 0, "ADD_RULE", "GrammarExtensionTestValue", "GrammarExtensionTestValue <- 'WRONG'",
+	     false},
+	    {"extension_test_value", 1, "ADD_CHOICE", "UnreservedKeyword", "'ANSWER'", false},
+	    {"extension_test_value", 2, "ADD_TERMINAL_RULE_OVERRIDE", "GrammarExtensionTestValue", "", true},
+	    {"extension_test_atom", 0, "ADD_RULE", "GrammarExtensionTestAtom",
+	     "GrammarExtensionTestAtom <- GrammarExtensionTestValue", false},
+	    {"extension_test_atom", 1, "PREPEND_CHOICE", "SelectAtom", "GrammarExtensionTestAtom", true},
+	};
+	for (idx_t row = 0; row < 5; row++) {
+		auto &change = expected[row];
+		REQUIRE(result->Collection().GetValue(0, row) == Value(change.extension));
+		REQUIRE(result->Collection().GetValue(1, row) == Value::BIGINT(change.position));
+		REQUIRE(result->Collection().GetValue(2, row) == Value(change.type));
+		REQUIRE(result->Collection().GetValue(3, row) == Value(change.rule_name));
+		REQUIRE(result->Collection().GetValue(4, row) == Value(change.definition));
+		REQUIRE(result->Collection().GetValue(5, row) == Value::BOOLEAN(false));
+		REQUIRE(result->Collection().GetValue(6, row) == Value::BOOLEAN(false));
+		REQUIRE(result->Collection().GetValue(7, row) == Value::BOOLEAN(change.has_code));
+	}
+
+	// an extension that is registered but not active lists nothing
+	REQUIRE_NO_FAIL(*con.Query("CALL remove_grammar_extension('extension_test_atom')"));
+	result = con.Query("SELECT count(*) FROM duckdb_grammar_changes() WHERE extension = 'extension_test_atom'");
 	REQUIRE_NO_FAIL(*result);
 	REQUIRE(result->Collection().GetValue(0, 0) == Value::BIGINT(0));
 }
@@ -1822,10 +1906,9 @@ TEST_CASE("Deep leading list chains retain heap-owned state through exceptions",
 }
 
 static vector<MatcherToken> TokenizeFirstSetTestInput(const CompiledGrammar &grammar, const string &sql) {
-	vector<MatcherToken> tokens;
-	ParserTokenizerBehavior behavior(sql, tokens);
+	ParserTokenizerBehavior behavior(sql);
 	grammar.GetTokenizer().TokenizeInput(behavior);
-	return tokens;
+	return std::move(behavior.tokens);
 }
 
 TEST_CASE("Tokenizer assigns FIRST set token classes", "[api][grammar_extension]") {
@@ -2943,4 +3026,62 @@ TEST_CASE("Packrat cache accepts empty and reversed index ranges", "[api][gramma
 			REQUIRE(entry->token_index_after == value.token_index_after);
 		}
 	}
+}
+
+//! SOURCE_TEXT (<select>) returns the select's text as written, which only the query text itself still contains.
+class SourceTextTransformProcess final : public TransformProcess {
+public:
+	SourceTextTransformProcess(PEGTransformer &transformer_p, ParseResult &parse_result_p)
+	    : transformer(transformer_p), parse_result(parse_result_p) {
+	}
+
+	TransformStep Resume(arena_ptr<TransformResultValue> child_result) override {
+		D_ASSERT(!child_result);
+		auto source = transformer.token_iterator.Source();
+		if (!source) {
+			throw InternalException("SOURCE_TEXT needs the query text");
+		}
+		auto &list = parse_result.Cast<ListParseResult>();
+		auto open = list.GetChild(1).GetOffset().GetIndex() + 1;
+		auto close = list.GetChild(3).GetOffset().GetIndex();
+		auto select_node = make_uniq<SelectNode>();
+		select_node->select_list.push_back(ConstantExpression::String(source->substr(open, close - open)));
+		select_node->from_table = make_uniq<EmptyTableRef>();
+		unique_ptr<SQLStatement> statement = make_uniq<SelectStatement>();
+		statement->Cast<SelectStatement>().node = std::move(select_node);
+		return TransformStep::Complete(transformer.MakeResult<unique_ptr<SQLStatement>>(std::move(statement)));
+	}
+
+private:
+	PEGTransformer &transformer;
+	ParseResult &parse_result;
+};
+
+class SourceTextGrammarExtension final : public GrammarExtension {
+public:
+	SourceTextGrammarExtension() : GrammarExtension("source_text", "SOURCE_TEXT (<select>)") {
+	}
+
+	vector<GrammarChange> GetChanges() const override {
+		vector<GrammarChange> changes;
+		changes.push_back(GrammarChange::AddRule(
+		    "SourceTextStatement <- 'SOURCE_TEXT' '(' SelectStatementInternal ')'",
+		    [](PEGTransformer &transformer, ParseResult &parse_result) -> arena_ptr<TransformProcess> {
+			    return transformer.MakeProcess<SourceTextTransformProcess>(transformer, parse_result);
+		    }));
+		changes.push_back(GrammarChange::PrependChoice("Statement", "SourceTextStatement"));
+		return changes;
+	}
+};
+
+TEST_CASE("Grammar extension transforms can read the query text", "[api][grammar_extension]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	GrammarExtension::Register(*db.instance, make_shared_ptr<SourceTextGrammarExtension>());
+	REQUIRE_NO_FAIL(*con.Query("SET active_grammar_extensions = ['source_text']"));
+
+	const string body = "SELECT 42 /* kept */\n-- also kept\n";
+	auto result = con.Query("/* leading */ SOURCE_TEXT (" + body + ")");
+	REQUIRE_NO_FAIL(*result);
+	REQUIRE(result->Collection().GetValue(0, 0) == Value(body));
 }

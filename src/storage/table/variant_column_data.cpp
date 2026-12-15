@@ -350,12 +350,14 @@ void VariantColumnData::Skip(ColumnScanState &state, idx_t count) {
 
 void VariantColumnData::InitializeAppend(ColumnAppendState &state) {
 	ColumnAppendState validity_append;
+	validity_append.transient = state.transient;
 	validity->InitializeAppend(validity_append);
 	state.child_appends.push_back(std::move(validity_append));
 
 	for (idx_t i = 0; i < sub_columns.size(); i++) {
 		auto &sub_column = sub_columns[i];
 		ColumnAppendState child_append;
+		child_append.transient = state.transient;
 		sub_column->InitializeAppend(child_append);
 		state.child_appends.push_back(std::move(child_append));
 	}
@@ -552,6 +554,10 @@ struct VariantColumnCheckpointState : public ColumnCheckpointState {
 	vector<unique_ptr<ColumnCheckpointState>> child_states;
 
 public:
+	bool IsShredded() const {
+		return child_states.size() == 2;
+	}
+
 	shared_ptr<ColumnData> CreateEmptyColumnData() override {
 		return make_shared_ptr<VariantColumnData>(original_column.GetBlockManager(), original_column.GetTableInfo(),
 		                                          original_column.column_index, original_column.type,
@@ -577,15 +583,17 @@ public:
 		D_ASSERT(global_stats);
 		global_stats->Merge(*validity_state->GetStatistics());
 		VariantStats::SetUnshreddedStats(*global_stats, child_states[0]->GetStatistics());
-		if (child_states.size() == 2) {
+		if (IsShredded()) {
 			VariantStats::SetShreddedStats(*global_stats, child_states[1]->GetStatistics());
+		} else {
+			VariantStats::MarkAsNotShredded(*global_stats);
 		}
 		return std::move(global_stats);
 	}
 
 	PersistentColumnData ToPersistentData() override {
 		PersistentColumnData data(original_column.type);
-		if (child_states.size() == 2) {
+		if (IsShredded()) {
 			//! Use the type of the column data we used to create the Checkpoint
 			//! This will either be a pointer to shredded_data[1] if we decided to shred
 			//! Or to the existing shredded column data if we didn't decide to reshred
@@ -751,9 +759,8 @@ unique_ptr<ColumnCheckpointState> VariantColumnData::Checkpoint(const RowGroup &
 
 	LogicalType shredded_type;
 	if (should_shred) {
-		if (config.options.force_variant_shredding.id() != LogicalTypeId::INVALID) {
-			shredded_type = config.options.force_variant_shredding;
-		} else {
+		shredded_type = config.GetForceVariantShredding();
+		if (shredded_type.id() == LogicalTypeId::INVALID) {
 			shredded_type = GetShreddedType();
 		}
 		D_ASSERT(shredded_type.id() == LogicalTypeId::STRUCT);
@@ -851,6 +858,7 @@ void VariantColumnData::InitializeColumn(PersistentColumnData &column_data, Base
 	} else {
 		auto &unshredded_stats = VariantStats::GetUnshreddedStats(target_stats);
 		sub_columns[0]->InitializeColumn(column_data.child_columns[1], unshredded_stats);
+		VariantStats::MarkAsNotShredded(target_stats);
 	}
 	this->count = validity->count.load();
 }

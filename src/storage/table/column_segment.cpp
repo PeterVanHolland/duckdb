@@ -41,7 +41,14 @@ unique_ptr<ColumnSegment> ColumnSegment::CreatePersistentSegment(DatabaseInstanc
 	shared_ptr<BlockHandle> block;
 
 	auto &type = statistics.GetType();
-	auto function = config.GetCompressionFunction(compression_type, type.InternalType());
+	// the compression type is read from the file - it might not exist (for the type of this column)
+	auto compression_function = config.TryGetCompressionFunction(compression_type, type.InternalType());
+	if (!compression_function) {
+		throw DataCorruptionException(
+		    "Persistent segment has compression type %llu, which does not exist for physical type %s",
+		    static_cast<idx_t>(compression_type), EnumUtil::ToString(type.InternalType()));
+	}
+	reference<const CompressionFunction> function(*compression_function);
 	if (block_id == INVALID_BLOCK && !function.get().supports_null_block) {
 		throw DataCorruptionException("Persistent %s segment is missing its data block",
 		                              CompressionTypeToString(compression_type));
@@ -59,11 +66,16 @@ unique_ptr<ColumnSegment> ColumnSegment::CreatePersistentSegment(DatabaseInstanc
 unique_ptr<ColumnSegment> ColumnSegment::CreateTransientSegment(DatabaseInstance &db,
                                                                 const CompressionFunction &function,
                                                                 const LogicalType &type, const idx_t segment_size,
-                                                                BlockManager &block_manager) {
+                                                                BlockManager &block_manager, bool zero_initialize) {
 	// Allocate a buffer for the uncompressed segment.
 	auto &buffer_manager = BufferManager::GetBufferManager(db);
 	D_ASSERT(&buffer_manager == &block_manager.buffer_manager);
 	auto block = buffer_manager.RegisterTransientMemory(segment_size, block_manager);
+	// we want to zero initialize segments that end up on disk
+	if (zero_initialize) {
+		auto handle = buffer_manager.Pin(block);
+		memset(handle.GetDataMutable(), 0, segment_size);
+	}
 
 	return make_uniq<ColumnSegment>(db, std::move(block), ColumnSegmentType::TRANSIENT, 0U, function,
 	                                BaseStatistics::CreateEmpty(type), INVALID_BLOCK, 0U, segment_size);

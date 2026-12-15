@@ -607,6 +607,7 @@ void SingleFileBlockManager::CreateNewDatabase(QueryContext context) {
 	h1.block_alloc_size = GetBlockAllocSize();
 	h1.vector_size = STANDARD_VECTOR_SIZE;
 	h1.storage_compatibility = options.storage_version;
+	header_buffer.Clear();
 	SerializeHeaderStructure<DatabaseHeader>(h1, header_buffer.GetDataMutable());
 	ChecksumAndWrite(context, header_buffer, Storage::FILE_HEADER_SIZE);
 
@@ -620,6 +621,7 @@ void SingleFileBlockManager::CreateNewDatabase(QueryContext context) {
 	h2.block_alloc_size = GetBlockAllocSize();
 	h2.vector_size = STANDARD_VECTOR_SIZE;
 	h2.storage_compatibility = options.storage_version;
+	header_buffer.Clear();
 	SerializeHeaderStructure<DatabaseHeader>(h2, header_buffer.GetDataMutable());
 	ChecksumAndWrite(context, header_buffer, Storage::FILE_HEADER_SIZE * 2ULL);
 
@@ -833,7 +835,10 @@ void SingleFileBlockManager::Initialize(const DatabaseHeader &header, const opti
 	free_list_id = header.free_list;
 	meta_block = header.meta_block;
 	iteration_count = header.iteration;
-	max_block = NumericCast<block_id_t>(header.block_count);
+	if (header.block_count > static_cast<uint64_t>(NumericLimits<block_id_t>::Maximum())) {
+		throw DataCorruptionException("Corrupt database file: invalid block count %llu", header.block_count);
+	}
+	max_block = UnsafeNumericCast<block_id_t>(header.block_count);
 	if (options.storage_version != StorageVersion::INVALID) {
 		// storage version specified explicitly - use requested storage version
 		auto requested_compat_version = options.storage_version;
@@ -1166,7 +1171,13 @@ unique_ptr<Block> SingleFileBlockManager::CreateBlock(block_id_t block_id, FileB
 }
 
 idx_t SingleFileBlockManager::GetBlockLocation(block_id_t block_id) const {
-	return BLOCK_START + NumericCast<idx_t>(block_id) * GetBlockAllocSize();
+	const auto block_index = NumericCast<idx_t>(block_id);
+	const auto block_alloc_size = GetBlockAllocSize();
+	// block ids are read from the file: the location of a block (and its end) must not wrap around
+	if (block_index >= (NumericLimits<idx_t>::Maximum() - BLOCK_START) / block_alloc_size) {
+		throw DataCorruptionException("Corrupt database file: block id %lld is out of range", block_id);
+	}
+	return BLOCK_START + block_index * block_alloc_size;
 }
 
 void SingleFileBlockManager::ReadBlock(data_ptr_t internal_buffer, uint64_t block_size, bool skip_block_header) const {
