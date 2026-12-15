@@ -394,3 +394,41 @@ abcdefghijy	NULL
 b	c
 
 endloop
+
+# the sniffer counts the lines in front of the header as skip does
+loop buffer_size 16 46
+
+query II
+SELECT * FROM read_csv('{DATA_DIR}/csv/buffer_boundary/notes_comment.csv', delim=';', comment='#', quote='',
+    escape='', new_line='\n', buffer_size={buffer_size}, parallel=false)
+----
+1	2
+3	4
+
+query II
+SELECT * FROM read_csv('{DATA_DIR}/csv/buffer_boundary/notes_comment_two_byte_delimiter.csv', delim='||',
+    comment='#', quote='', escape='', new_line='\n', buffer_size={buffer_size}, parallel=false)
+----
+1	2
+3	4
+
+endloop
+
+# the same with carriage return and line feed
+loop buffer_size 17 52
+
+query II
+SELECT * FROM read_csv('{DATA_DIR}/csv/buffer_boundary/notes_comment_crlf.csv', delim=';', comment='#', quote='',
+    escape='', new_line='\r\n', buffer_size={buffer_size}, parallel=false)
+----
+1	2
+3	4
+
+query II
+SELECT * FROM read_csv('{DATA_DIR}/csv/buffer_boundary/notes_comment_two_byte_delimiter_crlf.csv', delim='||',
+    comment='#', quote='', escape='', new_line='\r\n', buffer_size={buffer_size}, parallel=false)
+----
+1	2
+3	4
+
+endloop
