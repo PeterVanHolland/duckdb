@@ -1,0 +1,494 @@
+# name: test/sql/copy/csv/test_parallel_start_behind_escape.test
+# description: A parallel scan that starts at an escaped character
+# group: [csv]
+
+statement ok
+SET threads=4
+
+# the line 1234;x\ ends with byte 4095, the \r\n behind it belongs to the value
+statement ok
+COPY (SELECT encode(repeat('1234;7' || chr(13) || chr(10), 510) || '12345;7' || chr(13) || chr(10) || '1234;x' ||
+chr(92) || chr(13) || chr(10) || '5' || chr(13) || chr(10) || '5;6' || chr(13) || chr(10)))
+TO '{TEST_DIR}/escaped_line_break.csv' (FORMAT BLOB);
+
+# one scan, a scan that starts at byte 4096 as the start of a buffer, and one inside a buffer
+foreach sizes parallel=false buffer_size=4096 buffer_size=16384,max_line_size=4096
+
+query II
+SELECT count(*), count(*) FILTER (length(b) = 4) FROM read_csv('{TEST_DIR}/escaped_line_break.csv',
+auto_detect=false, delim=';', quote='', escape='\', new_line='\r\n', header=false,
+columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, strict_mode=false, {sizes})
+----
+513	1
+
+# the same with a quote character that the file does not use
+query II
+SELECT count(*), count(*) FILTER (length(b) = 4) FROM read_csv('{TEST_DIR}/escaped_line_break.csv',
+auto_detect=false, delim=';', quote='"', escape='\', new_line='\r\n', header=false,
+columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, strict_mode=false, {sizes})
+----
+513	1
+
+endloop
+
+# a file that is read buffer by buffer in order
+query II
+SELECT count(*), count(*) FILTER (length(b) = 4) FROM read_csv('{TEST_DIR}/escaped_line_break.csv',
+auto_detect=false, delim=';', quote='', escape='\', new_line='\r\n', header=false,
+columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, strict_mode=false, buffer_size=4096, encoding='latin-1')
+----
+513	1
+
+# more rows behind the scan, with a quote character and with a comment character that the file does not use
+statement ok
+COPY (SELECT encode(repeat('1234;7' || chr(13) || chr(10), 510) || '12345;7' || chr(13) || chr(10) || '1234;x' ||
+chr(92) || chr(13) || chr(10) || '5' || chr(13) || chr(10) || repeat('5;6' || chr(13) || chr(10), 1001)))
+TO '{TEST_DIR}/escaped_line_break_more_rows.csv' (FORMAT BLOB);
+
+foreach sizes buffer_size=4096 buffer_size=16384,max_line_size=4096 buffer_size=4096,encoding='latin-1'
+
+query II
+SELECT count(*), count(*) FILTER (length(b) = 4) FROM read_csv('{TEST_DIR}/escaped_line_break_more_rows.csv',
+auto_detect=false, delim=';', quote='"', escape='\', new_line='\r\n', header=false,
+columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, strict_mode=false, {sizes})
+----
+1513	1
+
+query II
+SELECT count(*), count(*) FILTER (length(b) = 4) FROM read_csv('{TEST_DIR}/escaped_line_break_more_rows.csv',
+auto_detect=false, delim=';', quote='', escape='\', comment='#', new_line='\r\n', header=false,
+columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, strict_mode=false, {sizes})
+----
+1513	1
+
+endloop
+
+# a quoted value in the row in front, and a value with two escaped line breaks
+statement ok
+COPY (SELECT encode(repeat('1234;7' || chr(13) || chr(10), 510) || '12345;7' || chr(13) || chr(10) || '"1";xx' ||
+chr(92) || chr(13) || chr(10) || '5' || chr(13) || chr(10) || '5;6' || chr(13) || chr(10)))
+TO '{TEST_DIR}/escaped_line_break_behind_quoted_value.csv' (FORMAT BLOB);
+
+statement ok
+COPY (SELECT encode(repeat('1234;7' || chr(13) || chr(10), 510) || '1234;x' || chr(92) || chr(13) || chr(10) ||
+'123456' || chr(92) || chr(13) || chr(10) || '5' || chr(13) || chr(10) || '5;6' || chr(13) || chr(10)))
+TO '{TEST_DIR}/escaped_line_breaks.csv' (FORMAT BLOB);
+
+# a quote behind the first escaped line break of the value is data
+statement ok
+COPY (SELECT encode(repeat('1234;7' || chr(13) || chr(10), 510) || '1234;x' || chr(92) || chr(13) || chr(10) ||
+'"abcde' || chr(92) || chr(13) || chr(10) || '5' || chr(13) || chr(10) || '5;6' || chr(13) || chr(10)))
+TO '{TEST_DIR}/escaped_line_breaks_around_quote.csv' (FORMAT BLOB);
+
+# a quote behind the scan, the line behind the second escaped line break looks like a row
+statement ok
+COPY (SELECT encode(repeat('1234;7' || chr(13) || chr(10), 510) || '12345;7' || chr(13) || chr(10) || 'xxxxxx' ||
+chr(92) || chr(13) || chr(10) || 'ab"cd' || chr(92) || chr(13) || chr(10) || 'e;f' || chr(13) || chr(10) || '5;6' ||
+chr(13) || chr(10))) TO '{TEST_DIR}/escaped_line_break_in_front_of_quote.csv' (FORMAT BLOB);
+
+foreach sizes buffer_size=4096 buffer_size=16384,max_line_size=4096 buffer_size=4096,encoding='latin-1'
+
+query II
+SELECT count(*), count(*) FILTER (length(a) = 16) FROM read_csv(
+'{TEST_DIR}/escaped_line_break_in_front_of_quote.csv', auto_detect=false, delim=';', quote='"', escape='\',
+new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, strict_mode=false, {sizes})
+----
+513	1
+
+query II
+SELECT count(*), count(*) FILTER (length(b) = 12) FROM read_csv('{TEST_DIR}/escaped_line_breaks_around_quote.csv',
+auto_detect=false, delim=';', quote='"', escape='\', new_line='\r\n', header=false,
+columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, strict_mode=false, {sizes})
+----
+512	1
+
+query II
+SELECT count(*), count(*) FILTER (length(b) = 5) FROM read_csv(
+'{TEST_DIR}/escaped_line_break_behind_quoted_value.csv', auto_detect=false, delim=';', quote='"', escape='\',
+new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, strict_mode=false, {sizes})
+----
+513	1
+
+query II
+SELECT count(*), count(*) FILTER (length(b) = 12) FROM read_csv('{TEST_DIR}/escaped_line_breaks.csv',
+auto_detect=false, delim=';', quote='', escape='\', new_line='\r\n', header=false,
+columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, strict_mode=false, {sizes})
+----
+512	1
+
+endloop
+
+# the same with line feeds
+statement ok
+COPY (SELECT encode(repeat('12345;7' || chr(10), 511) || '12345;x' || chr(92) || chr(10) || '5' || chr(10) ||
+'5;6' || chr(10))) TO '{TEST_DIR}/escaped_line_feed.csv' (FORMAT BLOB);
+
+foreach sizes buffer_size=4096 buffer_size=16384,max_line_size=4096
+
+query II
+SELECT count(*), count(*) FILTER (length(b) = 3) FROM read_csv('{TEST_DIR}/escaped_line_feed.csv',
+auto_detect=false, delim=';', quote='', escape='\', new_line='\n', header=false,
+columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, strict_mode=false, {sizes})
+----
+513	1
+
+endloop
+
+# the rest of the row looks like a row, in the first column of two and in a file with one column
+statement ok
+COPY (SELECT encode(repeat('1234;7' || chr(13) || chr(10), 510) || '12345;7' || chr(13) || chr(10) || 'xxxxxx' ||
+chr(92) || chr(13) || chr(10) || '5;6' || chr(13) || chr(10) || '5;6' || chr(13) || chr(10)))
+TO '{TEST_DIR}/escaped_line_break_first_column.csv' (FORMAT BLOB);
+
+statement ok
+COPY (SELECT encode(repeat('123456' || chr(13) || chr(10), 511) || '1234567' || chr(92) || chr(13) || chr(10) ||
+'5' || chr(13) || chr(10) || '6' || chr(13) || chr(10))) TO '{TEST_DIR}/escaped_line_break_one_column.csv'
+(FORMAT BLOB);
+
+foreach sizes buffer_size=4096 buffer_size=16384,max_line_size=4096
+
+query II
+SELECT count(*), count(*) FILTER (length(a) = 9) FROM read_csv('{TEST_DIR}/escaped_line_break_first_column.csv',
+auto_detect=false, delim=';', quote='', escape='\', new_line='\r\n', header=false,
+columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, strict_mode=false, {sizes})
+----
+513	1
+
+query II
+SELECT count(*), count(*) FILTER (length(a) = 10) FROM read_csv('{TEST_DIR}/escaped_line_break_one_column.csv',
+auto_detect=false, delim=';', quote='', escape='\', new_line='\r\n', header=false, columns={'a': 'VARCHAR'},
+strict_mode=false, {sizes})
+----
+513	1
+
+endloop
+
+# an escaped escape character escapes nothing, the line break behind it ends the row
+statement ok
+COPY (SELECT encode(repeat('1234;7' || chr(13) || chr(10), 510) || '12345;7' || chr(13) || chr(10) || '123;x' ||
+chr(92) || chr(92) || chr(13) || chr(10) || '5;6' || chr(13) || chr(10))) TO '{TEST_DIR}/escaped_escape.csv'
+(FORMAT BLOB);
+
+foreach sizes buffer_size=4096 buffer_size=16384,max_line_size=4096
+
+query II
+SELECT count(*), count(*) FILTER (b = 'x\') FROM read_csv('{TEST_DIR}/escaped_escape.csv', auto_detect=false,
+delim=';', quote='', escape='\', new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'},
+strict_mode=false, {sizes})
+----
+513	1
+
+endloop
+
+# the scan starts between two escape characters, the second one is escaped and escapes nothing
+statement ok
+COPY (SELECT encode(repeat('1234;7' || chr(13) || chr(10), 510) || '12345;7' || chr(13) || chr(10) || '1234;x' ||
+chr(92) || chr(92) || chr(13) || chr(10) || '5;6' || chr(13) || chr(10))) TO '{TEST_DIR}/escape_pair_split.csv'
+(FORMAT BLOB);
+
+# with a third escape character the line break belongs to the value
+statement ok
+COPY (SELECT encode(repeat('1234;7' || chr(13) || chr(10), 510) || '12345;7' || chr(13) || chr(10) || '1234;x' ||
+chr(92) || chr(92) || chr(92) || chr(13) || chr(10) || '5' || chr(13) || chr(10) || '5;6' || chr(13) || chr(10)))
+TO '{TEST_DIR}/escape_pair_split_line_break.csv' (FORMAT BLOB);
+
+foreach sizes buffer_size=4096 buffer_size=16384,max_line_size=4096 buffer_size=4096,encoding='latin-1'
+
+query II
+SELECT count(*), count(*) FILTER (b = 'x\') FROM read_csv('{TEST_DIR}/escape_pair_split.csv', auto_detect=false,
+delim=';', quote='', escape='\', new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'},
+strict_mode=false, {sizes})
+----
+513	1
+
+query II
+SELECT count(*), count(*) FILTER (length(b) = 5) FROM read_csv('{TEST_DIR}/escape_pair_split_line_break.csv',
+auto_detect=false, delim=';', quote='', escape='\', new_line='\r\n', header=false,
+columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, strict_mode=false, {sizes})
+----
+513	1
+
+endloop
+
+# a line of 70,003 bytes in front of the second buffer
+statement ok
+COPY (SELECT encode(repeat('1234;7' || chr(13) || chr(10), 7633) || '1;7' || chr(13) || chr(10) || '1;' ||
+repeat('x', 70000) || chr(92) || chr(13) || chr(10) || '5' || chr(13) || chr(10) ||
+repeat('5;6' || chr(13) || chr(10), 3))) TO '{TEST_DIR}/escape_behind_long_line.csv' (FORMAT BLOB);
+
+foreach sizes buffer_size=131072 buffer_size=131072,encoding='latin-1'
+
+query II
+SELECT count(*), count(*) FILTER (length(b) = 70003) FROM read_csv('{TEST_DIR}/escape_behind_long_line.csv',
+auto_detect=false, delim=';', quote='', escape='\', new_line='\r\n', header=false,
+columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, strict_mode=false, {sizes})
+----
+7638	1
+
+endloop
+
+# a quoted value more than the size of a line in front of the scan is closed
+statement ok
+COPY (SELECT encode('"12";7' || chr(13) || chr(10) || repeat('1234;7' || chr(13) || chr(10), 1533) || '12345;7' ||
+chr(13) || chr(10) || '1234;x' || chr(92) || chr(13) || chr(10) || '5' || chr(13) || chr(10) ||
+repeat('5;6' || chr(13) || chr(10), 3))) TO '{TEST_DIR}/escaped_line_break_far_behind_quote.csv' (FORMAT BLOB);
+
+query II
+SELECT count(*), count(*) FILTER (length(b) = 4) FROM read_csv('{TEST_DIR}/escaped_line_break_far_behind_quote.csv',
+auto_detect=false, delim=';', quote='"', escape='\', new_line='\r\n', header=false,
+columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, strict_mode=false, buffer_size=16384, max_line_size=4096)
+----
+1539	1
+
+# a scan inside the second buffer, at byte 12288, does not read the first buffer
+statement ok
+COPY (SELECT encode(repeat('1234;7' || chr(13) || chr(10), 1023) || '12345;x' || chr(92) || chr(13) || chr(10) ||
+'5' || chr(13) || chr(10) || '123456789;7' || chr(13) || chr(10) || repeat('1234;7' || chr(13) || chr(10), 512)))
+TO '{TEST_DIR}/escape_at_buffer_end.csv' (FORMAT BLOB);
+
+query II
+SELECT count(*), count(*) FILTER (length(b) = 4) FROM read_csv('{TEST_DIR}/escape_at_buffer_end.csv',
+auto_detect=false, delim=';', quote='', escape='\', new_line='\r\n', header=false,
+columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, strict_mode=false, buffer_size=8192, max_line_size=4096)
+----
+1537	1
+
+# in the strict mode the escape character escapes nothing outside of a quoted value
+statement ok
+COPY (SELECT encode(repeat('1234;7' || chr(13) || chr(10), 510) || '12345;7' || chr(13) || chr(10) || '1234;x' ||
+chr(92) || chr(13) || chr(10) || '5;6' || chr(13) || chr(10) || '5;6' || chr(13) || chr(10)))
+TO '{TEST_DIR}/escape_strict_mode.csv' (FORMAT BLOB);
+
+foreach sizes buffer_size=4096 buffer_size=16384,max_line_size=4096
+
+query II
+SELECT count(*), count(*) FILTER (b = 'x\') FROM read_csv('{TEST_DIR}/escape_strict_mode.csv', auto_detect=false,
+delim=';', quote='"', escape='\', new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, {sizes})
+----
+514	1
+
+endloop
+
+# a delimiter of two bytes, also with its first byte in front of two escape characters
+statement ok
+COPY (SELECT encode(repeat('123||7' || chr(13) || chr(10), 510) || '1234||7' || chr(13) || chr(10) || '123||x' ||
+chr(92) || chr(13) || chr(10) || '5' || chr(13) || chr(10) || '5||6' || chr(13) || chr(10)))
+TO '{TEST_DIR}/escaped_line_break_two_byte_delimiter.csv' (FORMAT BLOB);
+
+statement ok
+COPY (SELECT encode(repeat('123||7' || chr(13) || chr(10), 510) || '1234||7' || chr(13) || chr(10) || '1||x|' ||
+chr(92) || chr(92) || chr(13) || chr(10) || '5' || chr(13) || chr(10) || '5||6' || chr(13) || chr(10)))
+TO '{TEST_DIR}/escaped_line_break_behind_delimiter_byte.csv' (FORMAT BLOB);
+
+foreach sizes buffer_size=4096 buffer_size=16384,max_line_size=4096 buffer_size=4096,encoding='latin-1'
+
+query II
+SELECT count(*), count(*) FILTER (length(b) = 4) FROM read_csv(
+'{TEST_DIR}/escaped_line_break_two_byte_delimiter.csv', auto_detect=false, delim='||', quote='"', escape='\',
+new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, strict_mode=false, {sizes})
+----
+513	1
+
+query II
+SELECT count(*), count(*) FILTER (length(b) = 6) FROM read_csv(
+'{TEST_DIR}/escaped_line_break_behind_delimiter_byte.csv', auto_detect=false, delim='||', quote='', escape='\',
+new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, strict_mode=false, {sizes})
+----
+513	1
+
+endloop
+
+# every row in front ends with two escape characters
+statement ok
+COPY (SELECT encode(repeat('12;7' || chr(92) || chr(92) || chr(13) || chr(10), 510) || '123;7' || chr(92) || chr(92) ||
+chr(13) || chr(10) || '1234;x' || chr(92) || chr(13) || chr(10) || '5' || chr(13) || chr(10) || '5;6' || chr(13) ||
+chr(10))) TO '{TEST_DIR}/escaped_escapes_end_rows.csv' (FORMAT BLOB);
+
+# the two escape characters behind a first byte of the delimiter end no row, the quote behind them is data
+statement ok
+COPY (SELECT encode(repeat('123||7' || chr(13) || chr(10), 510) || '1||b|' || chr(92) || chr(92) || chr(13) ||
+chr(10) || '"cdefg' || chr(92) || chr(13) || chr(10) || '5' || chr(13) || chr(10) || '5||6' || chr(13) || chr(10)))
+TO '{TEST_DIR}/escaped_line_breaks_behind_delimiter_byte.csv' (FORMAT BLOB);
+
+foreach sizes buffer_size=4096 buffer_size=16384,max_line_size=4096 buffer_size=4096,encoding='latin-1'
+
+query II
+SELECT count(*), count(*) FILTER (length(b) = 4) FROM read_csv('{TEST_DIR}/escaped_escapes_end_rows.csv',
+auto_detect=false, delim=';', quote='"', escape='\', new_line='\r\n', header=false,
+columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, strict_mode=false, {sizes})
+----
+513	1
+
+query II
+SELECT count(*), count(*) FILTER (length(b) = 14) FROM read_csv(
+'{TEST_DIR}/escaped_line_breaks_behind_delimiter_byte.csv', auto_detect=false, delim='||', quote='"', escape='\',
+new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, strict_mode=false, {sizes})
+----
+512	1
+
+endloop
+
+# 131 escape characters in front of the scan escape the line break, 130 do not
+statement ok
+COPY (SELECT encode(repeat('1234;7' || chr(13) || chr(10), 494) || '1234567;7' || chr(13) || chr(10) || '1;' ||
+repeat(chr(92), 131) || chr(13) || chr(10) || '5' || chr(13) || chr(10) || '5;6' || chr(13) || chr(10)))
+TO '{TEST_DIR}/escape_run_odd.csv' (FORMAT BLOB);
+
+statement ok
+COPY (SELECT encode(repeat('1234;7' || chr(13) || chr(10), 494) || '12345678;7' || chr(13) || chr(10) || '1;' ||
+repeat(chr(92), 130) || chr(13) || chr(10) || '5;6' || chr(13) || chr(10))) TO '{TEST_DIR}/escape_run_even.csv'
+(FORMAT BLOB);
+
+foreach sizes buffer_size=4096 buffer_size=16384,max_line_size=4096 buffer_size=4096,encoding='latin-1'
+
+query II
+SELECT count(*), count(*) FILTER (length(b) = 68) FROM read_csv('{TEST_DIR}/escape_run_odd.csv', auto_detect=false,
+delim=';', quote='', escape='\', new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'},
+strict_mode=false, {sizes})
+----
+497	1
+
+query II
+SELECT count(*), count(*) FILTER (length(b) = 65) FROM read_csv('{TEST_DIR}/escape_run_even.csv', auto_detect=false,
+delim=';', quote='', escape='\', new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'},
+strict_mode=false, {sizes})
+----
+497	1
+
+endloop
+
+# a line with one value behind the row with the escaped line break is the one that fails
+statement ok
+COPY (SELECT encode(repeat('1234;7' || chr(13) || chr(10), 510) || '12345;7' || chr(13) || chr(10) || '1234;x' ||
+chr(92) || chr(13) || chr(10) || '5' || chr(13) || chr(10) || 'bad' || chr(13) || chr(10) || '5;6' || chr(13) ||
+chr(10))) TO '{TEST_DIR}/short_line_behind_escaped_line_break.csv' (FORMAT BLOB);
+
+foreach sizes buffer_size=4096 buffer_size=16384,max_line_size=4096
+
+statement error
+SELECT count(*) FROM read_csv('{TEST_DIR}/short_line_behind_escaped_line_break.csv', auto_detect=false, delim=';',
+quote='', escape='\', new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, strict_mode=false,
+{sizes})
+----
+Original Line: bad
+
+statement error
+SELECT count(*) FROM read_csv('{TEST_DIR}/short_line_behind_escaped_line_break.csv', auto_detect=false, delim=';',
+quote='"', escape='\', new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, strict_mode=false,
+{sizes})
+----
+Original Line: bad
+
+endloop
+
+# without an escape character in front of the scan, a line with one value keeps its error
+statement ok
+COPY (SELECT encode(repeat('1234;7' || chr(13) || chr(10), 511) || '12345;78' || chr(13) || chr(10) || '5' ||
+chr(13) || chr(10) || '5;6' || chr(13) || chr(10))) TO '{TEST_DIR}/short_line_behind_scan_start.csv' (FORMAT BLOB);
+
+foreach sizes buffer_size=4096 buffer_size=16384,max_line_size=4096 buffer_size=4096,encoding='latin-1'
+
+statement error
+SELECT count(*) FROM read_csv('{TEST_DIR}/short_line_behind_scan_start.csv', auto_detect=false, delim=';',
+quote='', escape='\', new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, strict_mode=false,
+{sizes})
+----
+Expected Number of Columns: 2 Found: 1
+
+endloop
+
+# behind the closing quote of a value the escape character escapes nothing
+statement ok
+COPY (SELECT encode(repeat('1234;7' || chr(13) || chr(10), 510) || '12345;7' || chr(13) || chr(10) || '12;"x"' ||
+chr(92) || chr(13) || chr(10) || '5;6' || chr(13) || chr(10) || '5;6' || chr(13) || chr(10)))
+TO '{TEST_DIR}/escape_behind_closing_quote.csv' (FORMAT BLOB);
+
+# the same at the start of a row
+statement ok
+COPY (SELECT encode(repeat('123456' || chr(13) || chr(10), 511) || '"12345"' || chr(92) || chr(13) || chr(10) || '5' ||
+chr(13) || chr(10) || '6' || chr(13) || chr(10))) TO '{TEST_DIR}/escape_behind_closing_quote_one_column.csv'
+(FORMAT BLOB);
+
+# a quoted value that starts on an earlier line holds the escaped line break and two more lines
+statement ok
+COPY (SELECT encode(repeat('1234;7' || chr(13) || chr(10), 510) || '"ab' || chr(13) || chr(10) || '1234567890' ||
+chr(92) || chr(13) || chr(10) || 'ghi' || chr(13) || chr(10) || 'jkl;2' || chr(13) || chr(10) || 'mno";x' ||
+chr(13) || chr(10) || repeat('5;6' || chr(13) || chr(10), 1000))) TO '{TEST_DIR}/escape_in_open_quoted_value.csv'
+(FORMAT BLOB);
+
+# the same value in the last row of the file
+statement ok
+COPY (SELECT encode(repeat('1234;7' || chr(13) || chr(10), 510) || '"ab' || chr(13) || chr(10) || '1234567890' ||
+chr(92) || chr(13) || chr(10) || 'ghi' || chr(13) || chr(10) || 'jkl;2' || chr(13) || chr(10) || 'mno";x' ||
+chr(13) || chr(10))) TO '{TEST_DIR}/escape_in_open_quoted_value_last_row.csv' (FORMAT BLOB);
+
+# a quoted value without a closing quote runs to the end of the file
+statement ok
+COPY (SELECT encode(repeat('1234;7' || chr(13) || chr(10), 510) || '1;"ab' || chr(13) || chr(10) || '12345678' ||
+chr(92) || chr(13) || chr(10) || 'ghi' || chr(13) || chr(10) || 'jkl;2' || chr(13) || chr(10) || 'mno;x' ||
+chr(13) || chr(10))) TO '{TEST_DIR}/escape_in_quoted_value_without_end.csv' (FORMAT BLOB);
+
+# neither does it behind the first byte of a delimiter of two bytes
+statement ok
+COPY (SELECT encode(repeat('123||7' || chr(13) || chr(10), 510) || '1234||7' || chr(13) || chr(10) || '12||x|' ||
+chr(92) || chr(13) || chr(10) || '5||6' || chr(13) || chr(10) || '5||6' || chr(13) || chr(10)))
+TO '{TEST_DIR}/escape_behind_delimiter_byte.csv' (FORMAT BLOB);
+
+foreach sizes buffer_size=4096 buffer_size=16384,max_line_size=4096 buffer_size=4096,encoding='latin-1'
+
+query II
+SELECT count(*), count(*) FILTER (a = '5') FROM read_csv('{TEST_DIR}/escape_behind_closing_quote.csv',
+auto_detect=false, delim=';', quote='"', escape='\', new_line='\r\n', header=false,
+columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, strict_mode=false, {sizes})
+----
+514	2
+
+query II
+SELECT count(*), count(*) FILTER (a = '5') FROM read_csv('{TEST_DIR}/escape_behind_closing_quote_one_column.csv',
+auto_detect=false, delim=';', quote='"', escape='\', new_line='\r\n', header=false, columns={'a': 'VARCHAR'},
+strict_mode=false, {sizes})
+----
+514	1
+
+query II
+SELECT count(*), count(*) FILTER (b = 'x') FROM read_csv('{TEST_DIR}/escape_in_open_quoted_value.csv',
+auto_detect=false, delim=';', quote='"', escape='\', new_line='\r\n', header=false,
+columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, strict_mode=false, {sizes})
+----
+1511	1
+
+query II
+SELECT count(*), count(*) FILTER (b = 'x') FROM read_csv('{TEST_DIR}/escape_in_open_quoted_value_last_row.csv',
+auto_detect=false, delim=';', quote='"', escape='\', new_line='\r\n', header=false,
+columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, strict_mode=false, {sizes})
+----
+511	1
+
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/escape_in_quoted_value_without_end.csv', auto_detect=false, delim=';',
+quote='"', escape='\', new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, strict_mode=false,
+{sizes})
+----
+511
+
+query II
+SELECT count(*), count(*) FILTER (a = '5') FROM read_csv('{TEST_DIR}/escape_behind_delimiter_byte.csv',
+auto_detect=false, delim='||', quote='', escape='\', new_line='\r\n', header=false,
+columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, strict_mode=false, {sizes})
+----
+514	2
+
+endloop
+
+# a comment ends with the escape character, there it escapes nothing
+statement ok
+COPY (SELECT encode(repeat('1234;7' || chr(13) || chr(10), 510) || '12345;7' || chr(13) || chr(10) || '# abc ' ||
+chr(92) || chr(13) || chr(10) || '5;6' || chr(13) || chr(10) || '5;6' || chr(13) || chr(10)))
+TO '{TEST_DIR}/comment_ends_with_escape.csv' (FORMAT BLOB);
+
+query II
+SELECT count(*), count(*) FILTER (a = '5') FROM read_csv('{TEST_DIR}/comment_ends_with_escape.csv',
+auto_detect=false, delim=';', quote='', escape='\', comment='#', new_line='\r\n', header=false,
+columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, strict_mode=false, buffer_size=16384, max_line_size=4096)
+----
+513	2
