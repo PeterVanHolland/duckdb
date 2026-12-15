@@ -20,7 +20,7 @@ CREATE TABLE t AS SELECT 1 AS i
 statement error
 EXPORT DATABASE '{TEST_DIR}/export_return_stats_json' (FORMAT JSON, RETURN_STATS)
 ----
-RETURN_STATS is not supported for the "JSON" copy format
+RETURN_STATS is not supported for the "json" copy format
 
 statement ok
 COPY (SELECT 1 AS i) TO '{TEST_DIR}/return_stats.json' (FORMAT JSON, RETURN_STATS false)
