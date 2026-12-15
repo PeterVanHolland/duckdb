@@ -464,7 +464,7 @@ unique_ptr<RowGroup> RowGroup::AlterType(RowGroupCollection &new_collection, con
                                          idx_t changed_idx, ExpressionExecutor &executor,
                                          CollectionScanState &scan_state, SegmentNode<RowGroup> &node,
                                          DataChunk &scan_chunk, TransactionData transaction,
-                                         ColumnStatistics &changed_stats) {
+                                         TransactionData altering_transaction, ColumnStatistics &changed_stats) {
 	Verify();
 
 	// construct a new column data for this type
@@ -485,18 +485,44 @@ unique_ptr<RowGroup> RowGroup::AlterType(RowGroupCollection &new_collection, con
 	ScanOptions options(transaction);
 	options.insert_type = InsertedScanType::ALL_ROWS;
 	options.delete_type = DeletedScanType::INCLUDE_ALL_DELETED;
+	// the altering transaction never reads a row that is deleted for it through the new column
+	ScanOptions live_options(altering_transaction);
+	live_options.insert_type = InsertedScanType::ALL_ROWS;
+	SelectionVector live_sel(STANDARD_VECTOR_SIZE);
+	SelectionVector position_sel(STANDARD_VECTOR_SIZE);
+	DataChunk live_chunk;
+	live_chunk.Initialize(Allocator::DefaultAllocator(), append_types);
 	while (true) {
 		// scan the table
 		scan_chunk.Reset();
+		const auto vector_idx = scan_state.vector_index;
 		Scan(options, scan_state, scan_chunk);
-		if (scan_chunk.size() == 0) {
+		const auto count = scan_chunk.size();
+		if (count == 0) {
 			break;
 		}
 		// execute the expression
 		append_chunk.Reset();
-		executor.ExecuteExpression(scan_chunk, append_vector);
-		changed_stats.UpdateDistinctStatistics(append_vector, scan_chunk.size(), hashes);
-		column_data->Append(append_state, append_vector, scan_chunk.size());
+		const auto live_count = GetSelVector(live_options, vector_idx, live_sel, count);
+		if (live_count == count) {
+			executor.ExecuteExpression(scan_chunk, append_vector);
+		} else if (live_count == 0) {
+			ConstantVector::SetNull(append_vector, count_t(count));
+		} else {
+			// only the live rows are converted, the deleted rows refer to the NULL appended behind them
+			live_chunk.Reset();
+			executor.ExecuteExpression(scan_chunk, live_chunk.data[0], live_sel, live_count);
+			append_vector.Append(live_chunk.data[0], live_count);
+			append_vector.Append(Value(target_type));
+			idx_t live_idx = 0;
+			for (idx_t i = 0; i < count; i++) {
+				const bool is_live = live_idx < live_count && live_sel.get_index(live_idx) == i;
+				position_sel.set_index(i, is_live ? live_idx++ : live_count);
+			}
+			append_vector.Slice(position_sel, count);
+		}
+		changed_stats.UpdateDistinctStatistics(append_vector, count, hashes);
+		column_data->Append(append_state, append_vector, count);
 	}
 	column_data->FinalizeAppend(nullptr, append_state);
 
