@@ -2014,8 +2014,9 @@ CSVStates StringValueScanner::StatesBefore(const idx_t pos) const {
 		return unknown_states;
 	}
 	const idx_t max_line_size = state_machine->options.maximum_line_size.GetValue();
+	const bool ignore_errors = state_machine->options.ignore_errors.GetValue();
 	// A row that is ignored can be longer than the maximum line size
-	bool rows_fit_line_size = !state_machine->options.ignore_errors.GetValue();
+	bool rows_fit_line_size = !ignore_errors;
 	for (const idx_t context_size : {CONTEXT_SIZE, max_line_size}) {
 		const idx_t in_buffer = MinValue<idx_t>(pos, context_size);
 		string context;
@@ -2050,10 +2051,15 @@ CSVStates StringValueScanner::StatesBefore(const idx_t pos) const {
 			// A quoted value that stays open over a whole line is too long
 			quoted_valid = false;
 		}
+		const bool states_agree = row_states.states[1] == quoted_states.states[1];
 		if (row_valid != quoted_valid) {
+			// Ignored errors cannot rule out a reading
+			if (ignore_errors && !states_agree) {
+				continue;
+			}
 			return row_valid ? row_states : quoted_states;
 		}
-		if (row_valid && row_states.states[1] == quoted_states.states[1]) {
+		if (row_valid && states_agree) {
 			return row_states;
 		}
 	}
