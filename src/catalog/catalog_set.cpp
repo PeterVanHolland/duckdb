@@ -2,6 +2,8 @@
 #include "duckdb/transaction/transaction_data.hpp"
 
 #include "duckdb/catalog/catalog_entry/duck_table_entry.hpp"
+#include "duckdb/catalog/catalog_entry/scalar_function_catalog_entry.hpp"
+#include "duckdb/catalog/catalog_entry/table_function_catalog_entry.hpp"
 #include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
 #include "duckdb/storage/data_table.hpp"
 #include "duckdb/transaction/local_storage.hpp"
@@ -308,7 +310,84 @@ bool CatalogSet::RenameEntryInternal(CatalogTransaction transaction, CatalogEntr
 	return CreateEntryInternal(transaction, new_name, std::move(renamed_node), read_lock);
 }
 
+//! Copies the entry of a function, the copy shares the overloads
+static unique_ptr<CatalogEntry> CopyFunctionEntry(CatalogEntry &entry) {
+	switch (entry.type) {
+	case CatalogType::SCALAR_FUNCTION_ENTRY:
+		return entry.Cast<ScalarFunctionCatalogEntry>().CopyEntry();
+	case CatalogType::TABLE_FUNCTION_ENTRY:
+		return entry.Cast<TableFunctionCatalogEntry>().CopyEntry();
+	default:
+		throw InternalException("Cannot add function overloads to entry %s of type %s", entry.name,
+		                        CatalogTypeToString(entry.type));
+	}
+}
+
+bool CatalogSet::AlterFunctionWithoutTransaction(CatalogTransaction transaction, const Identifier &name,
+                                                 AlterInfo &alter_info) {
+	// a cleanup can free the entry once the lock is released, and the alter runs code of the extension
+	unique_ptr<CatalogEntry> copy;
+	optional_ptr<CatalogEntry> copied_entry;
+	{
+		lock_guard<mutex> read_lock(catalog_lock);
+		// a change of a connection is a conflict, also once its old version is cleaned up
+		copied_entry = GetEntryInternal(transaction, name);
+		if (!copied_entry) {
+			return false;
+		}
+		if (!alter_info.allow_internal && copied_entry->internal) {
+			throw CatalogException("Cannot alter entry %s because it is an internal system entry", copied_entry->name);
+		}
+		copy = CopyFunctionEntry(*copied_entry);
+		copy->oid = copied_entry->oid;
+	}
+	auto value = copy->AlterEntry(transaction, alter_info);
+	if (!value) {
+		// alter failed, but did not result in an error
+		return true;
+	}
+	value->timestamp = transaction.GetTransactionId();
+	value->set = this;
+	// Preserve the oid across the alter: an altered entry is the same logical object as before
+	value->oid = copy->oid;
+
+	// lock the catalog for writing
+	unique_lock<mutex> write_lock(catalog.GetWriteLock());
+	// lock this catalog set to disallow reading
+	unique_lock<mutex> read_lock(catalog_lock);
+	if (kept_functions.size() == kept_functions.capacity()) {
+		// an entry is kept below, which cannot fail once the new entry is installed
+		kept_functions.reserve(MaxValue<idx_t>(16, kept_functions.size() * 2));
+	}
+	auto entry = GetEntryInternal(transaction, name);
+	if (entry != copied_entry || entry->oid != copy->oid) {
+		// another alter without a transaction came first, a conflict like the change of a connection
+		// the entry that was built is kept: destroying its overloads runs code of the extension
+		kept_functions.push_back(std::move(value));
+		throw TransactionException("Catalog write-write conflict on alter with %s", name);
+	}
+	D_ASSERT(value->name == entry->name);
+	auto new_entry = value.get();
+	map.UpdateEntry(std::move(value));
+	// a binder can hold the entry of a function while an extension is loaded that adds overloads to it
+	kept_functions.push_back(new_entry->TakeChild());
+	// the dependency manager does nothing for an internal entry, which a function of the system catalog is
+	bool check_dependencies = !new_entry->internal;
+	read_lock.unlock();
+	write_lock.unlock();
+
+	if (check_dependencies) {
+		// Check the dependency manager to verify that there are no conflicting dependencies with this alter
+		catalog.GetDependencyManager()->AlterObject(transaction, *entry, *new_entry, alter_info);
+	}
+	return true;
+}
+
 bool CatalogSet::AlterEntry(CatalogTransaction transaction, const Identifier &name, AlterInfo &alter_info) {
+	if (!transaction.transaction &&
+	    (alter_info.type == AlterType::ALTER_SCALAR_FUNCTION || alter_info.type == AlterType::ALTER_TABLE_FUNCTION)) {
+		return AlterFunctionWithoutTransaction(transaction, name, alter_info);
+	}
 	// If the entry does not exist, we error
 	auto entry = GetEntry(transaction, name);
 	if (!entry) {
