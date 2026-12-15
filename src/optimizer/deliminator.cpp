@@ -11,6 +11,7 @@
 #include "duckdb/planner/operator/logical_delim_get.hpp"
 #include "duckdb/planner/operator/logical_filter.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
+#include "duckdb/planner/subquery/delim_join_cte_rewriter.hpp"
 #include "duckdb/planner/table_filter.hpp"
 
 #include <algorithm>
@@ -318,6 +319,8 @@ bool Deliminator::RemoveInequalityJoinWithDelimGet(LogicalComparisonJoin &delim_
 		traced_bindings.emplace_back(colref.Binding());
 	}
 
+	// The operators above the join, each with the DelimGet bindings that its expressions read
+	vector<pair<reference<LogicalOperator>, vector<ColumnBinding>>> traced_operators;
 	// Now we trace down the bindings to the join (for now, we only trace it through a few operators)
 	reference<LogicalOperator> current_op = *delim_join.children[1];
 	while (&current_op.get() != join.get()) {
@@ -337,6 +340,7 @@ bool Deliminator::RemoveInequalityJoinWithDelimGet(LogicalComparisonJoin &delim_
 		default:
 			return false;
 		}
+		traced_operators.emplace_back(current_op, traced_bindings);
 		current_op = *current_op.get().children[0];
 	}
 
@@ -349,6 +353,7 @@ bool Deliminator::RemoveInequalityJoinWithDelimGet(LogicalComparisonJoin &delim_
 		rewritten_conditions.push_back(condition.Copy());
 	}
 
+	vector<idx_t> inequality_conditions;
 	bool found_all = true;
 	for (idx_t cond_idx = 0; cond_idx < rewritten_conditions.size(); cond_idx++) {
 		auto &delim_condition = rewritten_conditions[cond_idx];
@@ -367,6 +372,9 @@ bool Deliminator::RemoveInequalityJoinWithDelimGet(LogicalComparisonJoin &delim_
 				}
 				auto join_comparison = join_condition.GetComparisonType();
 				auto original_join_comparison = join_condition.GetComparisonType(); // Save original for later check
+				if (!IsEqualityJoinCondition(join_condition)) {
+					inequality_conditions.push_back(cond_idx);
+				}
 				if (delim_join.join_type == JoinType::MARK &&
 				    original_join_comparison == ExpressionType::COMPARE_NOTEQUAL) {
 					if (!nullability.IsNotNull(*delim_join.children[0], delim_condition.GetLHS())) {
@@ -417,6 +425,11 @@ bool Deliminator::RemoveInequalityJoinWithDelimGet(LogicalComparisonJoin &delim_
 	}
 
 	if (!found_all) {
+		return false;
+	}
+	// An inequality does not make the DelimGet column equal to the column that replaces it, so nothing but the
+	// DelimJoin condition may read it
+	if (DelimJoinCTERewriter::ReadsDomainColumns(delim_join, traced_operators, inequality_conditions)) {
 		return false;
 	}
 	delim_join.conditions = std::move(rewritten_conditions);
