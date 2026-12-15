@@ -1427,7 +1427,28 @@ string_t StringValueScanner::RemoveEscape(const char *str_ptr, idx_t end, char e
 	return removed_escapes;
 }
 
+static bool InvalidBehindCarriageReturn(const CSVStateMachine &state_machine, const char *buffer, idx_t pos,
+                                        const idx_t size) {
+	CSVStates line_break;
+	line_break.Initialize(CSVState::CARRIAGE_RETURN);
+	// the byte behind the carriage return and the byte behind the line feed that completes the line break
+	for (idx_t i = 0; i < 2 && pos < size; i++, pos++) {
+		state_machine.Transition(line_break, buffer[pos]);
+		if (!line_break.IsState(CSVState::RECORD_SEPARATOR)) {
+			break;
+		}
+	}
+	return line_break.IsInvalid();
+}
+
+static bool InvalidLineFeed(const CSVStateMachine &state_machine, CSVStates states) {
+	state_machine.Transition(states, '\n');
+	return states.IsInvalid();
+}
+
 void StringValueScanner::ProcessOverBufferValue() {
+	// a carriage return that ended the previous buffer has its transition with the first byte of this one
+	const bool carriage_return_pending = states.IsCarriageReturn();
 	// Process first string
 	if (result.last_position.buffer_pos != previous_buffer_handle->actual_size) {
 		states.Initialize();
@@ -1464,10 +1485,19 @@ void StringValueScanner::ProcessOverBufferValue() {
 		}
 		j++;
 	}
+	if (carriage_return_pending &&
+	    InvalidBehindCarriageReturn(*state_machine, buffer_handle_ptr, iterator.pos.buffer_pos,
+	                                cur_buffer_handle->actual_size)) {
+		result.InvalidState(result);
+	}
 	if (over_buffer_string.empty() &&
 	    state_machine->dialect_options.state_machine_options.new_line == NewLineIdentifier::CARRY_ON) {
 		if (!iterator.IsBoundarySet()) {
 			if (buffer_handle_ptr[iterator.pos.buffer_pos] == '\n') {
+				// the line feed is skipped without a transition
+				if (InvalidLineFeed(*state_machine, states)) {
+					result.InvalidState(result);
+				}
 				iterator.pos.buffer_pos++;
 			}
 		} else {
@@ -1496,15 +1526,25 @@ void StringValueScanner::ProcessOverBufferValue() {
 						       (buffer_handle_ptr[iterator.pos.buffer_pos] == '\r' ||
 						        buffer_handle_ptr[iterator.pos.buffer_pos] == '\n')) {
 							state_machine->Transition(states, buffer_handle_ptr[iterator.pos.buffer_pos++]);
+							if (states.IsInvalid()) {
+								result.InvalidState(result);
+							}
 						}
 						return;
 					}
 				} else {
 					if (iterator.pos.buffer_pos + 1 == cur_buffer_handle->actual_size) {
+						// the line feed stays for a scan that starts without the state in front of it
+						if (InvalidLineFeed(*state_machine, states)) {
+							result.InvalidState(result);
+						}
 						return;
 					}
 				}
 				state_machine->Transition(states, buffer_handle_ptr[iterator.pos.buffer_pos]);
+				if (states.IsInvalid()) {
+					result.InvalidState(result);
+				}
 				iterator.pos.buffer_pos++;
 			} // Avoid double-counting when \r\r\n line endings split across buffer boundary: first \r triggers AddRow
 			  // in previous buffer, remaining \r\n is here. Check first consumed char is \r (not \n) to avoid
@@ -2058,6 +2098,12 @@ void StringValueScanner::FinishBoundaryScan(const bool moved) {
 			ProcessExtraRow();
 		} else if (!moved) {
 			ProcessExtraRow();
+		}
+		// the next scan starts without the carriage return that this scan read last
+		if (states.IsCarriageReturn() &&
+		    InvalidBehindCarriageReturn(*state_machine, buffer_handle_ptr, iterator.pos.buffer_pos,
+		                                cur_buffer_handle->actual_size)) {
+			result.InvalidState(result);
 		}
 		if (cur_buffer_handle->is_last_buffer && iterator.pos.buffer_pos >= cur_buffer_handle->actual_size) {
 			// the last buffer has no next buffer to wait for
