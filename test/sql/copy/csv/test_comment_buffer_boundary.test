@@ -364,3 +364,33 @@ b	c
 d	e
 
 endloop
+
+# a comment behind the only value of a padded line
+loop buffer_size 14 25
+
+query II
+SELECT * FROM read_csv('{DATA_DIR}/csv/buffer_boundary/comment_after_single_value.csv', auto_detect=false,
+    delim=';', comment='#', quote='', escape='', new_line='\n', header=false,
+    columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, max_line_size=14, buffer_size={buffer_size}, parallel=false,
+    null_padding=true)
+----
+p	q
+abcdefghijy	NULL
+b	c
+
+endloop
+
+# the same with a delimiter of two bytes
+loop buffer_size 14 27
+
+query II
+SELECT * FROM read_csv('{DATA_DIR}/csv/buffer_boundary/comment_after_single_value_two_byte_delimiter.csv',
+    auto_detect=false, delim='||', comment='#', quote='', escape='', new_line='\n', header=false,
+    columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, max_line_size=14, buffer_size={buffer_size}, parallel=false,
+    null_padding=true)
+----
+p	q
+abcdefghijy	NULL
+b	c
+
+endloop
