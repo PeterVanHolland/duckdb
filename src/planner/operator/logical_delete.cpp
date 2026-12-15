@@ -27,10 +27,17 @@ vector<TableIndex> LogicalDelete::GetTableIndex() const {
 	return vector<TableIndex> {table_index};
 }
 
+virtual_column_map_t LogicalDelete::GetReturnedVirtualColumns() const {
+	if (!table.IsDuckTable()) {
+		return virtual_column_map_t();
+	}
+	return table.GetVirtualColumns();
+}
+
 vector<ColumnBinding> LogicalDelete::GetColumnBindings() {
 	if (return_chunk) {
 		// Include table columns + virtual columns (e.g., rowid)
-		auto virtual_columns = table.GetVirtualColumns();
+		auto virtual_columns = GetReturnedVirtualColumns();
 		return GenerateColumnBindings(table_index, table.GetTypes().size() + virtual_columns.size());
 	}
 	return {ColumnBinding(table_index, ProjectionIndex(0))};
@@ -40,7 +47,7 @@ void LogicalDelete::ResolveTypes() {
 	if (return_chunk) {
 		types = table.GetTypes();
 		// Add virtual columns (e.g., rowid)
-		auto virtual_columns = table.GetVirtualColumns();
+		auto virtual_columns = GetReturnedVirtualColumns();
 		for (auto &entry : virtual_columns) {
 			types.push_back(entry.second.type);
 		}
