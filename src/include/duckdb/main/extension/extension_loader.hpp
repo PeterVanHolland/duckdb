@@ -115,7 +115,10 @@ public:
 	DUCKDB_API optional_ptr<CatalogEntry> TryGetFunction(const Identifier &name);
 	DUCKDB_API optional_ptr<CatalogEntry> TryGetTableFunction(const Identifier &name);
 
-	//! Add a function overload
+	//! Add overloads to a function that exists. A new entry of the function with the overloads replaces its entry,
+	//! so the entry that a statement is binding does not change. A scalar overload with the arguments of an existing
+	//! one takes its place, a table function overload that exists is refused. A function that a transaction of a
+	//! connection created or changed cannot get overloads
 	DUCKDB_API void AddFunctionOverload(ScalarFunction function);
 	DUCKDB_API void AddFunctionOverload(ScalarFunctionSet function);
 	DUCKDB_API void AddFunctionOverload(TableFunctionSet function);
