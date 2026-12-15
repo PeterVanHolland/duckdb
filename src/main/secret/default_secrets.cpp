@@ -15,6 +15,7 @@ vector<SecretType> CreateHTTPSecretFunctions::GetDefaultSecretTypes() {
 	secret_type.name = "http";
 	secret_type.deserializer = KeyValueSecret::Deserialize<KeyValueSecret>;
 	secret_type.default_provider = "config";
+	secret_type.redact_keys = GetRedactedKeys();
 	result.push_back(std::move(secret_type));
 
 	return result;

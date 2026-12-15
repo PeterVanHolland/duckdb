@@ -118,6 +118,8 @@ public:
 	DUCKDB_API void RegisterSecretType(SecretType &type);
 	//! Lookup a SecretType
 	DUCKDB_API SecretType LookupType(const string &type);
+	//! Prints a secret as a string that also redacts the keys of its type
+	DUCKDB_API string ToString(const BaseSecret &secret, SecretDisplayType mode);
 	//! Register a Secret Function i.e. a secret provider for a secret type
 	DUCKDB_API void RegisterSecretFunction(CreateSecretFunction function, OnCreateConflict on_conflict);
 	//! Register a secret by providing a secret manually
@@ -171,6 +173,8 @@ private:
 	SecretType LookupTypeInternal(const Identifier &type);
 	//! Try to lookup a SecretType
 	bool TryLookupTypeInternal(const Identifier &type, SecretType &type_out);
+	//! Try to lookup a SecretType without loading an extension for it
+	bool TryLookupRegisteredTypeInternal(const Identifier &type, SecretType &type_out);
 	//! Register a secret provider
 	void RegisterSecretFunctionInternal(CreateSecretFunction function, OnCreateConflict on_conflict);
 	//! Lookup a CreateSecretFunction
