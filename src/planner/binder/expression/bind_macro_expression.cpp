@@ -194,6 +194,8 @@ void ExpressionBinder::UnfoldMacroExpression(FunctionExpression &function, Scala
 
 	// qualify only the macro parameters with a new empty binder that only knows the macro binding
 	auto dummy_binder = Binder::CreateBinder(context);
+	// the functions of the body are looked up the way the caller looks up its own
+	dummy_binder->EntryRetriever().Inherit(binder.EntryRetriever());
 	dummy_binder->macro_binding = new_macro_binding.get();
 	ExpressionBinder::QualifyColumnNames(*dummy_binder, expr);
 
