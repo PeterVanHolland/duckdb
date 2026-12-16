@@ -2013,7 +2013,6 @@ CSVStates StringValueScanner::StatesBefore(const idx_t pos) const {
 	CSVStates doubted_states = unknown_states;
 	const auto result = [&](const CSVStates &states, const bool certain) {
 		const auto &found = doubted_states.IsNotSet() ? states : doubted_states;
-		// States that are not proven are no states
 		return certain && states.states[1] == found.states[1] ? found : unknown_states;
 	};
 	for (const idx_t context_size : {CONTEXT_SIZE, max_line_size}) {
