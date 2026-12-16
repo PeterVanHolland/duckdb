@@ -211,5 +211,7 @@ private:
 	identifier_set_t local_table_names;
 	//! CTE name to catalog pushdown result, populated as CTEs are analyzed (inner scopes restore on exit)
 	identifier_map_t<CatalogPushdownResult> cte_results;
+	//! Whether a query around the query node being rewritten filters the rows of that node
+	bool rows_filtered = false;
 };
 } // namespace duckdb
