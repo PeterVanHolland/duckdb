@@ -282,11 +282,17 @@ public:
 
 	//! Equivalent to CURRENT_SETTING(key) SQL function.
 	DUCKDB_API SettingLookupResult TryGetCurrentSetting(const Identifier &key, Value &result) const;
-	//! Typed variant, leaves result untouched if not found
+	//! Returns the default value of a setting, a setting without one is not found
+	DUCKDB_API SettingLookupResult TryGetDefaultSetting(const Identifier &key, Value &result) const;
+	//! Typed variant, leaves result untouched if not found. A setting that is NULL is read as its default value,
+	//! unless TYPE is a Value
 	template <class TYPE>
 	SettingLookupResult TryGetCurrentSetting(const Identifier &key, TYPE &result) const {
 		Value output;
 		auto lookup_result = TryGetCurrentSetting(key, output);
+		if (lookup_result && output.IsNull() && !std::is_same<TYPE, Value>::value) {
+			lookup_result = TryGetDefaultSetting(key, output);
+		}
 		if (lookup_result) {
 			result = output.GetValue<TYPE>();
 		}
