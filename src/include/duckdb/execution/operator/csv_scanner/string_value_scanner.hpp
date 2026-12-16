@@ -140,6 +140,15 @@ public:
 		return false;
 	}
 
+	bool HasErrorType(CSVErrorType type, idx_t col_idx) const {
+		for (auto &error : current_errors) {
+			if (type == error.type && col_idx == error.col_idx) {
+				return true;
+			}
+		}
+		return false;
+	}
+
 	bool HandleErrors(StringValueResult &result);
 
 	bool HasError() const {
@@ -430,12 +439,9 @@ private:
 	ValidRowInfo TryRow(CSVState state, idx_t start_pos, idx_t end_pos) const;
 	static constexpr idx_t CONTEXT_SIZE = 4096;
 	//! Reads a context with the state machine and counts its rows, false when it meets an invalid state
-	bool ReplayContext(const string &context, idx_t context_pos, CSVStates &context_states, idx_t &rows,
-	                   bool &rows_valid) const;
+	bool ReplayContext(const string &context, idx_t context_pos, CSVStates &context_states, idx_t &rows) const;
 	//! The states before a buffer position, not set when they are ambiguous
 	CSVStates StatesBefore(idx_t pos) const;
-	//! As above, proven is false when ignored errors leave the states in doubt
-	CSVStates StatesBefore(idx_t pos, bool &proven) const;
 	//! Whether the first byte of the scan reads differently behind an escape character or inside a delimiter
 	bool StartDependsOnState() const;
 	//! The position of a quote at the range start, else the buffer size
