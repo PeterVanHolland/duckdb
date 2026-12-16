@@ -377,16 +377,12 @@ COPY (SELECT (repeat('1234;7' || getvariable('crlf'), 1023) || '123;7' || getvar
     getvariable('crlf') || '3.5";def' || getvariable('crlf') || '8;9' || getvariable('crlf'))::BLOB)
     TO '{TEST_DIR}/range_start_third_buffer.csv' (FORMAT BLOB)
 
-foreach options strict_mode=true ignore_errors=true
-
 query II
 SELECT count(*), count(*) FILTER (a = getvariable('crlf') || '3.5' AND b = 'def')
 FROM read_csv('{TEST_DIR}/range_start_third_buffer.csv', auto_detect=false, delim=';', quote='"', escape='"',
-    new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size=4096, ${options})
+    new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size=4096, strict_mode=true)
 ----
 1026	1
-
-endloop
 
 # the buffer in front of the third buffer starts inside a quoted value, both readings of it hold
 statement ok
