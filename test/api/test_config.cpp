@@ -1,5 +1,8 @@
 #include "catch.hpp"
 #include "test_helpers.hpp"
+#include "duckdb/planner/extension_callback.hpp"
+#include "duckdb/main/extension_manager.hpp"
+#include "duckdb/main/extension_install_info.hpp"
 #include "duckdb/main/http/http_util.hpp"
 #include "duckdb/execution/operator/helper/physical_set.hpp"
 #include "duckdb/common/local_file_system.hpp"
@@ -281,6 +284,496 @@ TEST_CASE("Test warnings_as_errors in the startup config", "[api]") {
 	Connection con(db);
 	auto result = con.Query("SELECT current_setting('warnings_as_errors')");
 	REQUIRE(CHECK_COLUMN(result, 0, {false}));
+}
+
+static idx_t recorded_calls = 0;
+static Value recorded_value;
+static SetScope recorded_scope = SetScope::AUTOMATIC;
+
+static void RecordOption(ClientContext &context, SetScope scope, Value &parameter) {
+	recorded_calls++;
+	recorded_value = parameter;
+	recorded_scope = scope;
+}
+
+static void IncrementOption(ClientContext &context, SetScope scope, Value &parameter) {
+	parameter = Value::UBIGINT(parameter.GetValue<uint64_t>() + 1);
+}
+
+static bool other_option_set = false;
+
+//! Increments the value. The first call also sets the other option with a SET
+static void IncrementAndSetOther(ClientContext &context, Value &parameter, const char *other_name) {
+	parameter = Value::UBIGINT(parameter.GetValue<uint64_t>() + 1);
+	if (other_option_set) {
+		return;
+	}
+	other_option_set = true;
+	ExtensionOption other;
+	if (DBConfig::GetConfig(context).TryGetExtensionOption(Identifier(other_name), other)) {
+		PhysicalSet::SetExtensionVariable(context, other, SetScope::GLOBAL, Value::UBIGINT(5));
+	}
+}
+
+static void IncrementFirstOption(ClientContext &context, SetScope scope, Value &parameter) {
+	IncrementAndSetOther(context, parameter, "my_second_option");
+}
+
+static void IncrementSecondOption(ClientContext &context, SetScope scope, Value &parameter) {
+	IncrementAndSetOther(context, parameter, "my_first_option");
+}
+
+//! Registers another option, as the callback of an extension can do
+static void RegisterLateOption(ClientContext &context, SetScope scope, Value &parameter) {
+	auto &config = DBConfig::GetConfig(context);
+	if (!config.HasExtensionOption("my_late_option")) {
+		config.AddExtensionOption("my_late_option", "An option", LogicalType::UBIGINT, Value::UBIGINT(1));
+	}
+}
+
+static void RefuseNullOption(ClientContext &context, SetScope scope, Value &parameter) {
+	if (parameter.IsNull()) {
+		throw InvalidInputException("my_checked_option setting cannot be NULL");
+	}
+}
+
+static SetScope info_scope = SetScope::AUTOMATIC;
+static bool info_is_reset = true;
+
+//! Refuses values above a limit
+struct LimitedOptionInfo : public ExtensionOptionInfo {
+	void OnSet(ClientContext &context, SetScope scope, Value &parameter, bool is_reset) const override {
+		info_scope = scope;
+		info_is_reset = is_reset;
+		if (!parameter.IsNull() && parameter.GetValue<uint64_t>() > 10) {
+			throw InvalidInputException("my_limited_option cannot be above 10");
+		}
+	}
+};
+
+static idx_t linked_loads = 0;
+
+//! Stands in for an extension of the binary with the name of a known extension: two of its options are in the list
+//! of settings of known extensions, the third is not
+static void LoadLinkedExtension(DuckDB &db) {
+	linked_loads++;
+	auto load_info = ExtensionManager::Get(*db.instance).BeginLoad({"ducklake"});
+	auto &config = DBConfig::GetConfig(*db.instance);
+	config.AddExtensionOption("ducklake_max_retry_count", "An option", LogicalType::UBIGINT, Value::UBIGINT(1),
+	                          RecordOption);
+	config.AddExtensionOption("ducklake_retry_wait_ms", "An option", LogicalType::UBIGINT, Value::UBIGINT(1),
+	                          RecordOption);
+	config.AddExtensionOption("my_unlisted_option", "An option", LogicalType::UBIGINT, Value::UBIGINT(1));
+	ExtensionInstallInfo install_info;
+	install_info.mode = ExtensionInstallMode::STATICALLY_LINKED;
+	load_info->FinishLoad(install_info);
+}
+
+static void FailToLoadLinkedExtension(DuckDB &db) {
+	linked_loads++;
+	throw IOException("this extension cannot be loaded");
+}
+
+//! Loads like LoadLinkedExtension and then writes a known option through the configuration of the instance
+static void LoadLinkedExtensionAndWrite(DuckDB &db) {
+	LoadLinkedExtension(db);
+	DBConfig::GetConfig(*db.instance).SetOptionByName("ducklake_max_retry_count", Value("6"));
+}
+
+//! Only the options of the startup config load the extension
+static void AddLinkedExtension(DBConfig &config, std::function<void(DuckDB &)> load) {
+	LinkedExtension linked;
+	linked.name = "ducklake";
+	linked.load = std::move(load);
+	config.linked_extensions.push_back(std::move(linked));
+	config.options.load_extensions = false;
+	config.SetOptionByName("autoinstall_known_extensions", Value::BOOLEAN(false));
+	linked_loads = 0;
+}
+
+//! A callback that runs when the database is created, before its startup options are set
+static void AddDatabaseCallback(DBConfig &config, std::function<void(DatabaseInstance &)> callback) {
+	LinkedExtension linked;
+	linked.name = "my_database_callback";
+	linked.database_callback = std::move(callback);
+	config.linked_extensions.push_back(std::move(linked));
+	config.options.load_extensions = false;
+}
+
+static void RegisterOptionOfTheCaller(DatabaseInstance &db) {
+	DBConfig::GetConfig(db).AddExtensionOption("ducklake_max_retry_count", "An option", LogicalType::UBIGINT,
+	                                           Value::UBIGINT(1));
+}
+
+static void WriteOptionOfTheCaller(DatabaseInstance &db) {
+	DBConfig::GetConfig(db).SetOptionByName("my_count", Value("5"));
+}
+
+static void CreateOptionWithValue(DatabaseInstance &db) {
+	auto &config = DBConfig::GetConfig(db);
+	config.SetOptionByName("my_callback_option", Value("abc"));
+	config.AddExtensionOption("my_callback_option", "An option", LogicalType::UBIGINT, Value::UBIGINT(1));
+}
+
+static Value StoredValue(DuckDB &db, const char *name) {
+	ExtensionOption option;
+	Value value;
+	if (!db.instance->config.TryGetExtensionOption(Identifier(name), option) ||
+	    !db.instance->config.TryGetCurrentUserSetting(option.setting_index.GetIndex(), value)) {
+		throw InvalidInputException("the option %s has no value", name);
+	}
+	return value;
+}
+
+static idx_t opened_connections = 0;
+
+//! When the first connection is opened it can register an option, or set one
+class StartupCallback : public ExtensionCallback {
+public:
+	StartupCallback(string register_option_p, string set_option_p)
+	    : register_option(std::move(register_option_p)), set_option(std::move(set_option_p)) {
+	}
+
+	void OnConnectionOpened(ClientContext &context) override {
+		opened_connections++;
+		if (done) {
+			return;
+		}
+		done = true;
+		auto &config = DBConfig::GetConfig(context);
+		if (!register_option.empty()) {
+			config.AddExtensionOption(Identifier(register_option), "An option", LogicalType::UBIGINT,
+			                          Value::UBIGINT(1));
+		}
+		ExtensionOption option;
+		if (!set_option.empty() && config.TryGetExtensionOption(Identifier(set_option), option)) {
+			PhysicalSet::SetExtensionVariable(context, option, SetScope::GLOBAL, Value::UBIGINT(5));
+		}
+	}
+
+private:
+	string register_option;
+	string set_option;
+	bool done = false;
+};
+
+TEST_CASE("Test extension options given in the startup config", "[api]") {
+	// a value waits in the config until its option is registered, it is cast when the database is opened
+	{
+		DBConfig config;
+		config.SetOptionByName("my_count", Value("5"));
+		config.SetOptionByName("my_null_count", Value());
+		config.AddExtensionOption("my_count", "An option", LogicalType::UBIGINT, Value::UBIGINT(1));
+		config.AddExtensionOption("my_null_count", "An option", LogicalType::UBIGINT, Value::UBIGINT(1));
+		DuckDB db(nullptr, &config);
+		Connection con(db);
+		auto result = con.Query("SELECT current_setting('my_count'), typeof(current_setting('my_count')), "
+		                        "current_setting('my_null_count') IS NULL, typeof(current_setting('my_null_count'))");
+		REQUIRE(CHECK_COLUMN(result, 0, {Value::UBIGINT(5)}));
+		REQUIRE(CHECK_COLUMN(result, 1, {"UBIGINT"}));
+		REQUIRE(CHECK_COLUMN(result, 2, {true}));
+		REQUIRE(CHECK_COLUMN(result, 3, {"UBIGINT"}));
+		REQUIRE(db.instance->config.options.unrecognized_options.empty());
+	}
+	// a value that cannot be cast fails the open, also when extensions are not loaded automatically
+	for (auto autoload : {true, false}) {
+		DBConfig config;
+		config.SetOptionByName("autoload_known_extensions", Value::BOOLEAN(autoload));
+		config.SetOptionByName("my_count", Value("abc"));
+		config.AddExtensionOption("my_count", "An option", LogicalType::UBIGINT, Value::UBIGINT(1));
+		REQUIRE_THROWS_WITH(DuckDB(nullptr, &config), Catch::Contains("Could not convert string 'abc' to UINT64"));
+	}
+	// the callback of the option gets the cast value, with the scope of the startup config
+	for (auto autoload : {true, false}) {
+		recorded_calls = 0;
+		DBConfig config;
+		config.SetOptionByName("autoload_known_extensions", Value::BOOLEAN(autoload));
+		config.SetOptionByName("my_recorded_option", Value("true"));
+		config.AddExtensionOption("my_recorded_option", "An option", LogicalType::BOOLEAN, Value::BOOLEAN(false),
+		                          RecordOption);
+		DuckDB db(nullptr, &config);
+		REQUIRE(recorded_calls == 1);
+		REQUIRE(recorded_value.type() == LogicalType::BOOLEAN);
+		REQUIRE(recorded_value == Value::BOOLEAN(true));
+		REQUIRE(recorded_scope == SetScope::GLOBAL);
+	}
+	// a value that is given after the registration replaces the waiting one, also one that could not be cast
+	for (auto &first_value : {"5", "abc"}) {
+		recorded_calls = 0;
+		DBConfig config;
+		config.SetOptionByName("my_count", Value(first_value));
+		config.AddExtensionOption("my_count", "An option", LogicalType::UBIGINT, Value::UBIGINT(1), RecordOption);
+		config.SetOptionByName("my_count", Value("6"));
+		DuckDB db(nullptr, &config);
+		Connection con(db);
+		auto result = con.Query("SELECT current_setting('my_count'), typeof(current_setting('my_count'))");
+		REQUIRE(CHECK_COLUMN(result, 0, {Value::UBIGINT(6)}));
+		REQUIRE(CHECK_COLUMN(result, 1, {"UBIGINT"}));
+		REQUIRE(recorded_calls == 1);
+		REQUIRE(recorded_value == Value::UBIGINT(6));
+	}
+	// a waiting value that is reset after the registration is not set
+	{
+		recorded_calls = 0;
+		DBConfig config;
+		config.SetOptionByName("my_count", Value("abc"));
+		config.AddExtensionOption("my_count", "An option", LogicalType::UBIGINT, Value::UBIGINT(1), RecordOption);
+		ExtensionOption option;
+		REQUIRE(config.TryGetExtensionOption(Identifier("my_count"), option));
+		config.ResetOption(option);
+		DuckDB db(nullptr, &config);
+		Connection con(db);
+		auto result = con.Query("SELECT current_setting('my_count')");
+		REQUIRE(CHECK_COLUMN(result, 0, {Value::UBIGINT(1)}));
+		REQUIRE(recorded_calls == 0);
+	}
+	// and no connection is opened for it
+	{
+		opened_connections = 0;
+		DBConfig config;
+		config.options.load_extensions = false;
+		ExtensionCallback::Register(config, make_shared_ptr<StartupCallback>("", ""));
+		config.SetOptionByName("my_count", Value("abc"));
+		config.AddExtensionOption("my_count", "An option", LogicalType::UBIGINT, Value::UBIGINT(1));
+		ExtensionOption option;
+		REQUIRE(config.TryGetExtensionOption(Identifier("my_count"), option));
+		config.ResetOption(option);
+		auto db = DuckDB::CreateEmpty(&config);
+		REQUIRE(opened_connections == 0);
+	}
+	// a callback can refuse the value, also when the option was registered before the value was given
+	for (auto register_first : {false, true}) {
+		DBConfig config;
+		if (!register_first) {
+			config.SetOptionByName("my_checked_option", Value());
+		}
+		config.AddExtensionOption("my_checked_option", "An option", LogicalType::BOOLEAN, Value::BOOLEAN(false),
+		                          RefuseNullOption);
+		if (register_first) {
+			config.SetOptionByName("my_checked_option", Value());
+		}
+		REQUIRE_THROWS_WITH(DuckDB(nullptr, &config), Catch::Contains("my_checked_option setting cannot be NULL"));
+	}
+	for (auto &value : {"7", "11"}) {
+		info_scope = SetScope::AUTOMATIC;
+		info_is_reset = true;
+		DBConfig config;
+		config.SetOptionByName("my_limited_option", Value(value));
+		ExtensionOption option("An option", LogicalType::UBIGINT, nullptr, Value::UBIGINT(1), SetScope::GLOBAL, false,
+		                       false);
+		option.info = make_shared_ptr<LimitedOptionInfo>();
+		config.AddExtensionOption("my_limited_option", std::move(option));
+		if (StringUtil::Equals(value, "11")) {
+			REQUIRE_THROWS_WITH(DuckDB(nullptr, &config), Catch::Contains("my_limited_option cannot be above 10"));
+			continue;
+		}
+		DuckDB db(nullptr, &config);
+		REQUIRE(info_scope == SetScope::GLOBAL);
+		REQUIRE(!info_is_reset);
+	}
+	// an option that can only be set per session cannot be given in the startup config
+	{
+		DBConfig config;
+		config.SetOptionByName("my_session_option", Value("true"));
+		ExtensionOption option("An option", LogicalType::BOOLEAN, nullptr, Value::BOOLEAN(false), SetScope::SESSION,
+		                       false, false);
+		option.supports_global = false;
+		config.AddExtensionOption("my_session_option", std::move(option));
+		REQUIRE_THROWS_WITH(DuckDB(nullptr, &config), Catch::Contains("cannot be set as a global variable"));
+	}
+	// an extension that is loaded for one of its options registers another one and an option that is not in the list
+	// of settings of known extensions: each is set once
+	for (auto &value : {"7", "abc"}) {
+		recorded_calls = 0;
+		DBConfig config;
+		AddLinkedExtension(config, LoadLinkedExtension);
+		config.SetOptionByName("ducklake_max_retry_count", Value("5"));
+		config.SetOptionByName("ducklake_retry_wait_ms", Value("100"));
+		config.SetOptionByName("my_unlisted_option", Value(value));
+		if (StringUtil::Equals(value, "abc")) {
+			REQUIRE_THROWS_WITH(DuckDB(nullptr, &config), Catch::Contains("Could not convert string 'abc' to UINT64"));
+			continue;
+		}
+		DuckDB db(nullptr, &config);
+		REQUIRE(linked_loads == 1);
+		REQUIRE(db.ExtensionIsLoaded("ducklake"));
+		REQUIRE(recorded_calls == 2);
+		REQUIRE(StoredValue(db, "ducklake_max_retry_count").type() == LogicalType::UBIGINT);
+		REQUIRE(StoredValue(db, "ducklake_max_retry_count") == Value::UBIGINT(5));
+		REQUIRE(StoredValue(db, "ducklake_retry_wait_ms").type() == LogicalType::UBIGINT);
+		REQUIRE(StoredValue(db, "ducklake_retry_wait_ms") == Value::UBIGINT(100));
+		REQUIRE(StoredValue(db, "my_unlisted_option").type() == LogicalType::UBIGINT);
+		REQUIRE(StoredValue(db, "my_unlisted_option") == Value::UBIGINT(7));
+	}
+	// the loop that loads the extensions sets the waiting value, also when the extension has written another one
+	{
+		DBConfig config;
+		AddLinkedExtension(config, LoadLinkedExtensionAndWrite);
+		config.SetOptionByName("ducklake_max_retry_count", Value("abc"));
+		REQUIRE_THROWS_WITH(DuckDB(nullptr, &config), Catch::Contains("Could not convert string 'abc' to UINT64"));
+	}
+	// an option with the name of a setting of a known extension does not need that extension once it is registered
+	{
+		DBConfig config;
+		AddLinkedExtension(config, LoadLinkedExtension);
+		config.SetOptionByName("ducklake_max_retry_count", Value("5"));
+		config.AddExtensionOption("ducklake_max_retry_count", "An option", LogicalType::UBIGINT, Value::UBIGINT(1));
+		DuckDB db(nullptr, &config);
+		REQUIRE(linked_loads == 0);
+		REQUIRE(StoredValue(db, "ducklake_max_retry_count").type() == LogicalType::UBIGINT);
+		REQUIRE(StoredValue(db, "ducklake_max_retry_count") == Value::UBIGINT(5));
+	}
+	// a waiting option of a known extension that cannot be loaded names that extension, as before
+	{
+		DBConfig config;
+		AddLinkedExtension(config, FailToLoadLinkedExtension);
+		config.SetOptionByName("ducklake_max_retry_count", Value("5"));
+		REQUIRE_THROWS_WITH(DuckDB(nullptr, &config), Catch::Contains("ducklake extension needs to be loaded"));
+		REQUIRE(linked_loads == 1);
+	}
+	// also when a callback of the startup registers it before the extensions are loaded
+	for (auto &value : {"5", "abc"}) {
+		DBConfig config;
+		AddLinkedExtension(config, FailToLoadLinkedExtension);
+		AddDatabaseCallback(config, RegisterOptionOfTheCaller);
+		config.SetOptionByName("ducklake_max_retry_count", Value(value));
+		if (StringUtil::Equals(value, "abc")) {
+			REQUIRE_THROWS_WITH(DuckDB(nullptr, &config), Catch::Contains("Could not convert string 'abc' to UINT64"));
+			continue;
+		}
+		DuckDB db(nullptr, &config);
+		REQUIRE(linked_loads == 0);
+		REQUIRE(StoredValue(db, "ducklake_max_retry_count").type() == LogicalType::UBIGINT);
+		REQUIRE(StoredValue(db, "ducklake_max_retry_count") == Value::UBIGINT(5));
+	}
+	// without automatic loading it is not recognized, also when the open has another option to set
+	{
+		DBConfig config;
+		AddLinkedExtension(config, LoadLinkedExtension);
+		config.SetOptionByName("autoload_known_extensions", Value::BOOLEAN(false));
+		config.SetOptionByName("my_count", Value("5"));
+		config.SetOptionByName("ducklake_max_retry_count", Value("5"));
+		config.AddExtensionOption("my_count", "An option", LogicalType::UBIGINT, Value::UBIGINT(1));
+		REQUIRE_THROWS_WITH(DuckDB(nullptr, &config), Catch::Contains("options were not recognized"));
+		REQUIRE(linked_loads == 0);
+	}
+	// ... unless a callback of the connection registers it
+	{
+		DBConfig config;
+		AddLinkedExtension(config, LoadLinkedExtension);
+		ExtensionCallback::Register(config, make_shared_ptr<StartupCallback>("ducklake_max_retry_count", ""));
+		config.SetOptionByName("autoload_known_extensions", Value::BOOLEAN(false));
+		config.SetOptionByName("my_count", Value("5"));
+		config.SetOptionByName("ducklake_max_retry_count", Value("5"));
+		config.AddExtensionOption("my_count", "An option", LogicalType::UBIGINT, Value::UBIGINT(1));
+		DuckDB db(nullptr, &config);
+		REQUIRE(linked_loads == 0);
+		REQUIRE(StoredValue(db, "ducklake_max_retry_count").type() == LogicalType::UBIGINT);
+		REQUIRE(StoredValue(db, "ducklake_max_retry_count") == Value::UBIGINT(5));
+	}
+	// a value that a callback of the startup creates is not a value of the caller: it is stored as that callback stored
+	// it, and no connection is opened for it
+	{
+		opened_connections = 0;
+		DBConfig config;
+		AddDatabaseCallback(config, CreateOptionWithValue);
+		ExtensionCallback::Register(config, make_shared_ptr<StartupCallback>("", ""));
+		auto db = DuckDB::CreateEmpty(&config);
+		REQUIRE(opened_connections == 0);
+		REQUIRE(StoredValue(*db, "my_callback_option") == Value("abc"));
+	}
+	// ... also when a value of the caller opens the connection
+	{
+		DBConfig config;
+		AddDatabaseCallback(config, CreateOptionWithValue);
+		config.SetOptionByName("my_count", Value("5"));
+		config.AddExtensionOption("my_count", "An option", LogicalType::UBIGINT, Value::UBIGINT(1));
+		DuckDB db(nullptr, &config);
+		REQUIRE(StoredValue(db, "my_count") == Value::UBIGINT(5));
+		REQUIRE(StoredValue(db, "my_callback_option").type() == LogicalType::VARCHAR);
+		REQUIRE(StoredValue(db, "my_callback_option") == Value("abc"));
+	}
+	// a value that such a callback writes for an option of the caller stands as it wrote it
+	{
+		DBConfig config;
+		AddDatabaseCallback(config, WriteOptionOfTheCaller);
+		config.SetOptionByName("my_count", Value("1"));
+		config.AddExtensionOption("my_count", "An option", LogicalType::UBIGINT, Value::UBIGINT(1), IncrementOption);
+		auto db = DuckDB::CreateEmpty(&config);
+		REQUIRE(StoredValue(*db, "my_count") == Value::UBIGINT(5));
+	}
+	// a database without a main database sets the values of the caller as well
+	for (auto &value : {"5", "abc"}) {
+		DBConfig config;
+		config.options.load_extensions = false;
+		config.SetOptionByName("my_count", Value(value));
+		config.AddExtensionOption("my_count", "An option", LogicalType::UBIGINT, Value::UBIGINT(1));
+		if (StringUtil::Equals(value, "abc")) {
+			REQUIRE_THROWS_WITH(DuckDB::CreateEmpty(&config),
+			                    Catch::Contains("Could not convert string 'abc' to UINT64"));
+			continue;
+		}
+		auto db = DuckDB::CreateEmpty(&config);
+		REQUIRE(StoredValue(*db, "my_count").type() == LogicalType::UBIGINT);
+		REQUIRE(StoredValue(*db, "my_count") == Value::UBIGINT(5));
+	}
+	// an option that nothing registers is still refused
+	{
+		DBConfig config;
+		config.SetOptionByName("my_missing_option", Value("5"));
+		REQUIRE_THROWS_WITH(DuckDB(nullptr, &config), Catch::Contains("my_missing_option"));
+	}
+	// the callbacks of the connection that is opened for the waiting options can register one of them
+	{
+		DBConfig config;
+		ExtensionCallback::Register(config, make_shared_ptr<StartupCallback>("my_opened_option", ""));
+		config.SetOptionByName("my_opened_option", Value("abc"));
+		REQUIRE_THROWS_WITH(DuckDB(nullptr, &config), Catch::Contains("Could not convert string 'abc' to UINT64"));
+	}
+	// an option that such a callback sets with a SET is not set a second time
+	{
+		DBConfig config;
+		ExtensionCallback::Register(config, make_shared_ptr<StartupCallback>("", "my_count"));
+		config.SetOptionByName("my_count", Value("1"));
+		config.AddExtensionOption("my_count", "An option", LogicalType::UBIGINT, Value::UBIGINT(1), IncrementOption);
+		DuckDB db(nullptr, &config);
+		Connection con(db);
+		auto result = con.Query("SELECT current_setting('my_count')");
+		REQUIRE(CHECK_COLUMN(result, 0, {Value::UBIGINT(6)}));
+	}
+	// nor an option that the callback of another option sets while the waiting values are set
+	{
+		other_option_set = false;
+		DBConfig config;
+		config.SetOptionByName("my_first_option", Value("1"));
+		config.SetOptionByName("my_second_option", Value("1"));
+		config.AddExtensionOption("my_first_option", "An option", LogicalType::UBIGINT, Value::UBIGINT(1),
+		                          IncrementFirstOption);
+		config.AddExtensionOption("my_second_option", "An option", LogicalType::UBIGINT, Value::UBIGINT(1),
+		                          IncrementSecondOption);
+		DuckDB db(nullptr, &config);
+		// the option that had its turn first is 1 + 1, the other was set to 5 + 1 by that callback
+		auto first = StoredValue(db, "my_first_option").GetValue<uint64_t>();
+		auto second = StoredValue(db, "my_second_option").GetValue<uint64_t>();
+		REQUIRE(first + second == 8);
+		REQUIRE((first == 2 || first == 6));
+	}
+	// the callback of an option can register another option whose value waits
+	for (auto &value : {"7", "abc"}) {
+		DBConfig config;
+		config.options.load_extensions = false;
+		config.SetOptionByName("my_trigger_option", Value("true"));
+		config.SetOptionByName("my_late_option", Value(value));
+		config.AddExtensionOption("my_trigger_option", "An option", LogicalType::BOOLEAN, Value::BOOLEAN(false),
+		                          RegisterLateOption);
+		if (StringUtil::Equals(value, "abc")) {
+			REQUIRE_THROWS_WITH(DuckDB(nullptr, &config), Catch::Contains("Could not convert string 'abc' to UINT64"));
+			continue;
+		}
+		DuckDB db(nullptr, &config);
+		REQUIRE(StoredValue(db, "my_late_option").type() == LogicalType::UBIGINT);
+		REQUIRE(StoredValue(db, "my_late_option") == Value::UBIGINT(7));
+	}
 }
 
 TEST_CASE("Test deprecated extension options warn when set", "[api]") {
