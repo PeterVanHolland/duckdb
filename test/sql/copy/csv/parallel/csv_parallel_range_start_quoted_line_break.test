@@ -19,7 +19,7 @@ foreach options strict_mode=true strict_mode=false ignore_errors=true store_reje
 query II
 SELECT count(*), count(*) FILTER (a = '5' || getvariable('crlf') || '5' AND b = '6')
 FROM read_csv('{TEST_DIR}/range_start_opening_quote.csv', auto_detect=false, delim=';', quote='"', escape='"',
-    new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size=4096, ${options})
+    new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size=4096, {options})
 ----
 514	1
 
@@ -37,12 +37,12 @@ FROM read_csv('{TEST_DIR}/range_start_opening_quote.csv', auto_detect=false, del
 foreach head chr(34)||chr(34)||'5' chr(32)||'5'
 
 statement ok
-COPY (SELECT (repeat('1234;7' || getvariable('crlf'), 512) || '"' || ${head} || getvariable('crlf') || '5";6' ||
+COPY (SELECT (repeat('1234;7' || getvariable('crlf'), 512) || '"' || {head} || getvariable('crlf') || '5";6' ||
     getvariable('crlf') || '8;9' || getvariable('crlf'))::BLOB) TO '{TEST_DIR}/range_start_value_head.csv'
     (FORMAT BLOB)
 
 query II
-SELECT count(*), count(*) FILTER (a = replace(${head}, '""', '"') || getvariable('crlf') || '5' AND b = '6')
+SELECT count(*), count(*) FILTER (a = replace({head}, '""', '"') || getvariable('crlf') || '5' AND b = '6')
 FROM read_csv('{TEST_DIR}/range_start_value_head.csv', auto_detect=false, delim=';', quote='"', escape='"',
     new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size=4096)
 ----
@@ -60,7 +60,7 @@ foreach options strict_mode=true strict_mode=false ignore_errors=true
 query II
 SELECT count(*), count(*) FILTER (a = '5' || chr(10) || '5' AND b = '6')
 FROM read_csv('{TEST_DIR}/range_start_opening_quote_lf.csv', auto_detect=false, delim=';', quote='"', escape='"',
-    new_line='\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size=4096, ${options})
+    new_line='\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size=4096, {options})
 ----
 514	1
 
@@ -71,15 +71,15 @@ foreach value 5 5\r\n5
 
 statement ok
 COPY (SELECT (repeat('1234;7' || getvariable('crlf'), 511) || '12345;7' || getvariable('crlf') || '"5' ||
-    getvariable('crlf') || replace('${value}', '\r\n', getvariable('crlf')) || '";6' || getvariable('crlf') || '8;9' ||
+    getvariable('crlf') || replace('{value}', '\r\n', getvariable('crlf')) || '";6' || getvariable('crlf') || '8;9' ||
     getvariable('crlf'))::BLOB) TO '{TEST_DIR}/range_start_split_line_break.csv' (FORMAT BLOB)
 
 foreach options strict_mode=true strict_mode=false
 
 query II
-SELECT count(*), count(*) FILTER (a = '5' || getvariable('crlf') || replace('${value}', '\r\n', getvariable('crlf')))
+SELECT count(*), count(*) FILTER (a = '5' || getvariable('crlf') || replace('{value}', '\r\n', getvariable('crlf')))
 FROM read_csv('{TEST_DIR}/range_start_split_line_break.csv', auto_detect=false, delim=';', quote='"', escape='"',
-    new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size=4096, ${options})
+    new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size=4096, {options})
 ----
 514	1
 
@@ -98,7 +98,7 @@ foreach sizes buffer_size=4096 buffer_size=16384,max_line_size=4096
 query II
 SELECT count(*), count(*) FILTER (a = '5' || getvariable('crlf') || '5' AND b = '6')
 FROM read_csv('{TEST_DIR}/range_start_space_quote.csv', auto_detect=false, delim=';', quote='"', escape='"',
-    new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, ${sizes})
+    new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, {sizes})
 ----
 514	1
 
@@ -149,7 +149,7 @@ foreach options strict_mode=true strict_mode=false ignore_errors=true store_reje
 query II
 SELECT count(*), count(*) FILTER (a = getvariable('crlf') || '3.5' AND b = 'def')
 FROM read_csv('{TEST_DIR}/range_start_in_quoted_value.csv', auto_detect=false, delim=';', quote='"', escape='"',
-    new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size=4096, ${options})
+    new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size=4096, {options})
 ----
 514	1
 
@@ -186,7 +186,7 @@ foreach options strict_mode=true strict_mode=false ignore_errors=true
 query II
 SELECT count(*), count(*) FILTER (a = '15.6"' AND b = 'Laptop')
 FROM read_csv('{TEST_DIR}/range_start_trailing_quote.csv', auto_detect=false, delim=';', quote='"', escape='"',
-    new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size=4096, ${options})
+    new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size=4096, {options})
 ----
 700	700
 
@@ -228,7 +228,7 @@ foreach sizes buffer_size=4096 buffer_size=16384,max_line_size=4096
 query II
 SELECT count(*), count(*) FILTER (a = '15.6"' AND b = 'Laptop')
 FROM read_csv('{TEST_DIR}/range_start_single_trailing_quote.csv', auto_detect=false, delim=';', quote='"',
-    escape='"', new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, ${sizes})
+    escape='"', new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, {sizes})
 ----
 514	1
 
@@ -256,7 +256,7 @@ foreach sizes buffer_size=4096 buffer_size=16384,max_line_size=4096
 query II
 SELECT count(*), count(*) FILTER (a = '15.6"' AND b = 'Laptop')
 FROM read_csv('{TEST_DIR}/range_start_quote_in_unquoted_value.csv', auto_detect=false, delim=';', quote='"',
-    escape='"', new_line='\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, ${sizes})
+    escape='"', new_line='\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, {sizes})
 ----
 587	1
 
@@ -278,7 +278,7 @@ FROM read_csv('{TEST_DIR}/range_start_quote_in_unquoted_value.csv.gz', auto_dete
 foreach behind_quote chr(10) chr(32)||chr(10)
 
 statement ok
-COPY (SELECT (repeat('1234;7' || chr(10), 583) || '12345;7' || chr(10) || '12;"abc"' || ${behind_quote} || 'w";x y' ||
+COPY (SELECT (repeat('1234;7' || chr(10), 583) || '12345;7' || chr(10) || '12;"abc"' || {behind_quote} || 'w";x y' ||
     chr(10) || '8;9' || chr(10))::BLOB) TO '{TEST_DIR}/range_start_closing_quote.csv' (FORMAT BLOB)
 
 query II
@@ -295,7 +295,7 @@ foreach behind_quote ';1' chr(32)||';1'
 
 statement ok
 COPY (SELECT (repeat('1234;7' || getvariable('crlf'), 1423) || '"' || repeat('x', 4992) || getvariable('crlf') ||
-    'abcd;"' || ${behind_quote} || getvariable('crlf') || 'w";x y' || getvariable('crlf') || '8;9' ||
+    'abcd;"' || {behind_quote} || getvariable('crlf') || 'w";x y' || getvariable('crlf') || '8;9' ||
     getvariable('crlf'))::BLOB) TO '{TEST_DIR}/range_start_closing_quote_delimiter.csv' (FORMAT BLOB)
 
 query II
@@ -357,7 +357,7 @@ foreach options strict_mode=true ignore_errors=true store_rejects=true
 query II
 SELECT count(*), count(*) FILTER (a = '12345"y' || getvariable('crlf') || 'w' AND b = '6')
 FROM read_csv('{TEST_DIR}/range_start_escaped_quote.csv', auto_detect=false, delim=';', quote='"', escape='\',
-    new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size=4096, ${options})
+    new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size=4096, {options})
 ----
 513	1
 
@@ -428,11 +428,11 @@ FROM read_csv('{TEST_DIR}/range_start_three_lines.csv', auto_detect=false, delim
 foreach head getvariable('crlf') ';5'||getvariable('crlf')
 
 statement ok
-COPY (SELECT (repeat('1234;7' || getvariable('crlf'), 512) || '"' || ${head} || '5";6' || getvariable('crlf') ||
+COPY (SELECT (repeat('1234;7' || getvariable('crlf'), 512) || '"' || {head} || '5";6' || getvariable('crlf') ||
     '8;9' || getvariable('crlf'))::BLOB) TO '{TEST_DIR}/range_start_value_head_break.csv' (FORMAT BLOB)
 
 query II
-SELECT count(*), count(*) FILTER (a = ${head} || '5' AND b = '6')
+SELECT count(*), count(*) FILTER (a = {head} || '5' AND b = '6')
 FROM read_csv('{TEST_DIR}/range_start_value_head_break.csv', auto_detect=false, delim=';', quote='"', escape='"',
     new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size=4096)
 ----
@@ -450,7 +450,7 @@ foreach options strict_mode=true ignore_errors=true
 query II
 SELECT count(*), count(*) FILTER (a = 'a' || chr(10) || 'b;c' || chr(10) || 'd' AND b = '6')
 FROM read_csv('{TEST_DIR}/range_start_row_in_value.csv', auto_detect=false, delim=';', quote='"', escape='"',
-    new_line='\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size=4096, ${options})
+    new_line='\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size=4096, {options})
 ----
 514	1
 
@@ -460,14 +460,14 @@ endloop
 foreach sizes 4092;16384 8188;32768
 
 statement ok
-COPY (SELECT ('"' || repeat('x', split_part('${sizes}', ';', 1)::INTEGER) || chr(10) || 'a;";1' || chr(10) ||
+COPY (SELECT ('"' || repeat('x', split_part('{sizes}', ';', 1)::INTEGER) || chr(10) || 'a;";1' || chr(10) ||
     'w";x y' || chr(10) || '8;9' || chr(10))::BLOB) TO '{TEST_DIR}/range_start_oversized_row.csv' (FORMAT BLOB)
 
 query II
 SELECT count(*), count(*) FILTER (a = 'w"' AND b = 'x y')
 FROM read_csv('{TEST_DIR}/range_start_oversized_row.csv', auto_detect=false, delim=';', quote='"', escape='"',
     new_line='\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, max_line_size=4096, ignore_errors=true,
-    buffer_size=split_part('${sizes}', ';', 2)::INTEGER)
+    buffer_size=split_part('{sizes}', ';', 2)::INTEGER)
 ----
 2	1
 
