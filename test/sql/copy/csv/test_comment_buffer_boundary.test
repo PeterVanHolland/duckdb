@@ -432,3 +432,41 @@ SELECT * FROM read_csv('{DATA_DIR}/csv/buffer_boundary/notes_comment_two_byte_de
 3	4
 
 endloop
+
+# the note with the comment directly in front of the header
+loop buffer_size 16 40
+
+query II
+SELECT * FROM read_csv('{DATA_DIR}/csv/buffer_boundary/notes_comment_last.csv', delim=';', comment='#', quote='',
+    escape='', new_line='\n', buffer_size={buffer_size}, parallel=false)
+----
+1	2
+3	4
+
+query II
+SELECT * FROM read_csv('{DATA_DIR}/csv/buffer_boundary/notes_comment_last_two_byte_delimiter.csv', delim='||',
+    comment='#', quote='', escape='', new_line='\n', buffer_size={buffer_size}, parallel=false)
+----
+1	2
+3	4
+
+endloop
+
+# the same with carriage return and line feed
+loop buffer_size 17 45
+
+query II
+SELECT * FROM read_csv('{DATA_DIR}/csv/buffer_boundary/notes_comment_last_crlf.csv', delim=';', comment='#',
+    quote='', escape='', new_line='\r\n', buffer_size={buffer_size}, parallel=false)
+----
+1	2
+3	4
+
+query II
+SELECT * FROM read_csv('{DATA_DIR}/csv/buffer_boundary/notes_comment_last_two_byte_delimiter_crlf.csv', delim='||',
+    comment='#', quote='', escape='', new_line='\r\n', buffer_size={buffer_size}, parallel=false)
+----
+1	2
+3	4
+
+endloop
