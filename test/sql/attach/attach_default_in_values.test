@@ -96,6 +96,26 @@ SELECT * FROM db1.typed ORDER BY i
 1	2	1	21.00
 2	7	11	1.00
 
+# a macro of a WITH clause with the name of the table's macro is not the default
+statement ok
+WITH MACRO f(x) AS x + 5000 INSERT INTO db1.t VALUES (20, DEFAULT, DEFAULT, f(1)::VARCHAR)
+
+statement ok
+WITH MACRO inner_m(x) AS x + 7000
+INSERT INTO db1.t VALUES (21, DEFAULT, DEFAULT, inner_m(1)::VARCHAR) ON CONFLICT DO NOTHING
+
+statement ok
+WITH MACRO f(x) AS x + 5000
+MERGE INTO db1.t USING (SELECT 22 AS i) src ON (t.i = src.i)
+WHEN NOT MATCHED THEN INSERT VALUES (src.i, DEFAULT, DEFAULT, f(1)::VARCHAR)
+
+query IIT
+SELECT i, j, s FROM db1.t WHERE i >= 20 ORDER BY i
+----
+20	2	5001
+21	2	7001
+22	2	5001
+
 # DEFAULT stays an error where no column gives it a meaning
 statement error
 SELECT * FROM (VALUES (DEFAULT))
