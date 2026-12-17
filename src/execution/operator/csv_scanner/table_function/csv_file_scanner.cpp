@@ -198,7 +198,10 @@ double CSVFileScan::GetProgressInFile(ClientContext &context) {
 		    ProgressData {MinValue<double>(decompressed_fraction, 1.0) * parsed_fraction, 1.0, false});
 		return progress.done * 100.0;
 	}
-	return static_cast<double>(bytes_read.load(std::memory_order_relaxed)) / static_cast<double>(file_size) * 100.0;
+	// a scanner can advance one byte past the end of the file
+	return MinValue<double>(
+	           static_cast<double>(bytes_read.load(std::memory_order_relaxed)) / static_cast<double>(file_size), 1.0) *
+	       100.0;
 }
 
 } // namespace duckdb

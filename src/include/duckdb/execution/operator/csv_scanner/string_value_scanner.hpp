@@ -397,6 +397,8 @@ private:
 	void FinishBoundaryScan(bool moved);
 	//! Processes buffers until the chunk is full or the file ends
 	void ProcessRemainingBuffers();
+	//! Updates the progress of the file scan
+	void CountBytesRead();
 
 	//! -------- Functions used to figure out where lines start ---------!//
 	//! Main function, sets the correct start
