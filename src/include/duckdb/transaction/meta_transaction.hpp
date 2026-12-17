@@ -118,6 +118,9 @@ public:
 		return all_transactions;
 	}
 	optional_ptr<AttachedDatabase> GetReferencedDatabase(const Identifier &name);
+	//! The one database with an entry here whose current name is `name`, unless the transaction detached it or uses
+	//! `attached`. The caller holds the lock of the database manager, which protects the names
+	optional_ptr<AttachedDatabase> GetRenamedDatabase(const Identifier &name, optional_ptr<AttachedDatabase> attached);
 	shared_ptr<AttachedDatabase> GetReferencedDatabaseOwning(const Identifier &name);
 	AttachedDatabase &UseDatabase(shared_ptr<AttachedDatabase> &database);
 	void DetachDatabase(AttachedDatabase &database);
@@ -157,6 +160,8 @@ private:
 	bool rollback_vote = false;
 	//! The identifier the transaction was exported under
 	string share_id;
+	//! The oids of the databases that this transaction detached or replaced itself.
+	unordered_set<idx_t> detached_databases;
 	//! Secrets that only live for the duration of this transaction.
 	unique_ptr<SecretStorage> transaction_secret_storage;
 };
