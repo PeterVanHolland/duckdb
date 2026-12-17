@@ -1,0 +1,766 @@
+# name: test/sql/attach/attach_alias_stays_in_transaction.test
+# description: A transaction keeps its database under the alias that another connection gave it and then replaced
+# group: [attach]
+
+statement ok
+ATTACH '{TEST_DIR}/alias_stays_other.db' AS other
+
+statement ok
+CREATE TABLE other.t AS SELECT 7 AS i
+
+statement ok
+DETACH other
+
+statement ok
+ATTACH '{TEST_DIR}/alias_stays_first.db' AS spare
+
+statement ok
+CREATE TABLE spare.t AS SELECT 1 AS i
+
+statement ok
+CREATE VIEW spare.v AS SELECT i FROM t
+
+statement ok con1
+BEGIN
+
+query I con1
+SELECT i FROM spare.t
+----
+1
+
+statement ok con2
+ALTER DATABASE spare SET ALIAS TO lake2
+
+query I con1
+SELECT i FROM lake2.t
+----
+1
+
+# another connection replaces the alias: the transaction stays on the database it uses
+statement ok con2
+ATTACH OR REPLACE '{TEST_DIR}/alias_stays_other.db' AS lake2
+
+query I con1
+SELECT i FROM lake2.t
+----
+1
+
+# the view finds its table through the alias of its database
+query I con1
+SELECT i FROM spare.v
+----
+1
+
+statement ok con1
+INSERT INTO lake2.t VALUES (100)
+
+query I con1
+SELECT i FROM spare.t ORDER BY i
+----
+1
+100
+
+statement ok con1
+COMMIT
+
+# a new transaction finds the replacement, which did not get the row
+query I con1
+SELECT i FROM lake2.t
+----
+7
+
+statement ok
+ATTACH '{TEST_DIR}/alias_stays_first.db' AS first_again
+
+query I
+SELECT i FROM first_again.t ORDER BY i
+----
+1
+100
+
+# the same when the alias is detached and attached again
+statement ok con1
+BEGIN
+
+query I con1
+SELECT count(*) FROM first_again.t
+----
+2
+
+statement ok con2
+ALTER DATABASE first_again SET ALIAS TO detached
+
+query I con1
+SELECT count(*) FROM detached.t
+----
+2
+
+statement ok con2
+DETACH detached
+
+statement ok con2
+ATTACH '{TEST_DIR}/alias_stays_third.db' AS detached
+
+statement ok con2
+CREATE TABLE detached.t AS SELECT 8 AS i
+
+query I con1
+SELECT count(*) FROM detached.t
+----
+2
+
+statement ok con1
+COMMIT
+
+query I con1
+SELECT i FROM detached.t
+----
+8
+
+# a write under the first name after the alias was replaced: DuckDB looks the database of the table up under its alias
+statement ok
+ATTACH '{TEST_DIR}/alias_stays_first.db' AS written
+
+statement ok con1
+BEGIN
+
+query I con1
+SELECT count(*) FROM written.t
+----
+2
+
+statement ok con2
+ALTER DATABASE written SET ALIAS TO written2
+
+statement ok con2
+ATTACH OR REPLACE '{TEST_DIR}/alias_stays_fourth.db' AS written2
+
+statement ok con2
+CREATE TABLE written2.t AS SELECT 9 AS i
+
+statement ok con1
+INSERT INTO written.t VALUES (200)
+
+query I con1
+SELECT i FROM written2.t ORDER BY i
+----
+1
+100
+200
+
+statement ok con1
+COMMIT
+
+query I con1
+SELECT i FROM written2.t
+----
+9
+
+# a transaction that renames and replaces a database itself reads the replacement
+statement ok
+ATTACH '{TEST_DIR}/alias_stays_fifth.db' AS own
+
+statement ok
+CREATE TABLE own.t AS SELECT 5 AS i
+
+statement ok
+ATTACH '{TEST_DIR}/alias_stays_sixth.db' AS sixth
+
+statement ok
+CREATE TABLE sixth.t AS SELECT 6 AS i
+
+statement ok
+DETACH sixth
+
+statement ok con1
+BEGIN
+
+query I con1
+SELECT i FROM own.t
+----
+5
+
+statement ok con1
+ALTER DATABASE own SET ALIAS TO own2
+
+query I con1
+SELECT i FROM own2.t
+----
+5
+
+statement ok con1
+ATTACH OR REPLACE '{TEST_DIR}/alias_stays_sixth.db' AS own2
+
+query I con1
+SELECT i FROM own2.t
+----
+6
+
+statement ok con1
+COMMIT
+
+# an alias that moves on to another database of the transaction means that database
+statement ok
+ATTACH ':memory:' AS a
+
+statement ok
+CREATE TABLE a.t AS SELECT 1 AS i
+
+statement ok
+ATTACH ':memory:' AS b
+
+statement ok
+CREATE TABLE b.t AS SELECT 7 AS i
+
+statement ok
+CREATE VIEW b.v AS SELECT i FROM t
+
+statement ok con1
+BEGIN
+
+query I con1
+SELECT i FROM a.t
+----
+1
+
+query I con1
+SELECT i FROM b.t
+----
+7
+
+statement ok con2
+ALTER DATABASE a SET ALIAS TO mid
+
+query I con1
+SELECT i FROM mid.t
+----
+1
+
+statement ok con2
+ALTER DATABASE mid SET ALIAS TO a_now
+
+statement ok con2
+ALTER DATABASE b SET ALIAS TO mid
+
+query I con1
+SELECT i FROM b.v
+----
+7
+
+statement ok con1
+INSERT INTO b.t VALUES (70)
+
+statement ok con1
+COMMIT
+
+query I con1
+SELECT i FROM mid.t ORDER BY i
+----
+7
+70
+
+# two databases of the transaction with the same name: the one that is attached under it
+statement ok
+ATTACH ':memory:' AS c
+
+statement ok
+CREATE TABLE c.t AS SELECT 3 AS i
+
+statement ok
+ATTACH ':memory:' AS d
+
+statement ok
+CREATE TABLE d.t AS SELECT 4 AS i
+
+statement ok con1
+BEGIN
+
+query I con1
+SELECT i FROM c.t
+----
+3
+
+query I con1
+SELECT i FROM d.t
+----
+4
+
+statement ok con2
+ALTER DATABASE c SET ALIAS TO shared
+
+statement ok con2
+DETACH shared
+
+statement ok con2
+ALTER DATABASE d SET ALIAS TO shared
+
+query I con1
+SELECT i FROM shared.t
+----
+4
+
+statement ok con2
+ATTACH OR REPLACE '{TEST_DIR}/alias_stays_seventh.db' AS shared
+
+statement ok con2
+CREATE TABLE shared.t AS SELECT 9 AS i
+
+query I con1
+SELECT i FROM shared.t
+----
+9
+
+statement ok con1
+COMMIT
+
+# a database that the transaction detaches itself is gone for it
+statement ok
+ATTACH ':memory:' AS dropped
+
+statement ok
+CREATE TABLE dropped.t AS SELECT 1 AS i
+
+statement ok con1
+BEGIN
+
+query I con1
+SELECT i FROM dropped.t
+----
+1
+
+statement ok con1
+DETACH dropped
+
+statement error con1
+SELECT i FROM dropped.t
+----
+does not exist
+
+statement ok con1
+ROLLBACK
+
+
+# also when another connection renamed it first: the name then means what is attached under it
+statement ok
+ATTACH ':memory:' AS renamed_first
+
+statement ok
+CREATE TABLE renamed_first.t AS SELECT 1 AS i
+
+statement ok con1
+BEGIN
+
+query I con1
+SELECT i FROM renamed_first.t
+----
+1
+
+statement ok con2
+ALTER DATABASE renamed_first SET ALIAS TO renamed_then
+
+statement ok con1
+DETACH renamed_then
+
+statement ok con2
+ATTACH ':memory:' AS renamed_then
+
+statement ok con2
+CREATE TABLE renamed_then.t AS SELECT 7 AS i
+
+query I con1
+SELECT i FROM renamed_then.t
+----
+7
+
+statement ok con1
+ROLLBACK
+
+# and a database that the transaction renamed and replaced itself is gone with its replacement
+statement ok
+ATTACH '{TEST_DIR}/alias_stays_eighth.db' AS mine
+
+statement ok
+CREATE TABLE mine.t AS SELECT 5 AS i
+
+statement ok
+ATTACH '{TEST_DIR}/alias_stays_eleventh.db' AS eleventh
+
+statement ok
+CREATE TABLE eleventh.t AS SELECT 6 AS i
+
+statement ok
+DETACH eleventh
+
+statement ok con1
+BEGIN
+
+query I con1
+SELECT i FROM mine.t
+----
+5
+
+statement ok con1
+ALTER DATABASE mine SET ALIAS TO mine2
+
+statement ok con1
+ATTACH OR REPLACE '{TEST_DIR}/alias_stays_eleventh.db' AS mine2
+
+query I con1
+SELECT i FROM mine2.t
+----
+6
+
+statement ok con1
+DETACH mine2
+
+statement error con1
+SELECT i FROM mine2.t
+----
+does not exist
+
+statement ok con1
+ROLLBACK
+
+# a listing before the replacement makes no difference
+statement ok
+ATTACH '{TEST_DIR}/alias_stays_ninth.db' AS listed
+
+statement ok
+CREATE TABLE listed.t AS SELECT 2 AS i
+
+statement ok con1
+BEGIN
+
+query I con1
+SELECT i FROM listed.t
+----
+2
+
+statement ok con2
+ALTER DATABASE listed SET ALIAS TO listed2
+
+query I con1
+SELECT count(*) FROM duckdb_tables() WHERE database_name = 'listed2'
+----
+1
+
+statement ok con2
+ATTACH OR REPLACE '{TEST_DIR}/alias_stays_tenth.db' AS listed2
+
+statement ok con2
+CREATE TABLE listed2.t AS SELECT 8 AS i
+
+query I con1
+SELECT i FROM listed2.t
+----
+2
+
+statement ok con1
+COMMIT
+
+# a prepared statement is bound again when its database is only found under a name that another connection gave it
+statement ok
+ATTACH ':memory:' AS prep
+
+statement ok
+CREATE TABLE prep.t AS SELECT 1 AS i
+
+statement ok con1
+BEGIN
+
+query I con1
+SELECT i FROM prep.t
+----
+1
+
+statement ok con2
+ALTER DATABASE prep SET ALIAS TO prep_moved
+
+statement ok con1
+PREPARE p AS INSERT INTO prep.t VALUES (100)
+
+statement ok con1
+COMMIT
+
+statement ok con2
+ALTER DATABASE prep_moved SET ALIAS TO prep_held
+
+statement ok con2
+ATTACH ':memory:' AS prep
+
+statement ok con2
+CREATE TABLE prep.t AS SELECT 7 AS i
+
+statement ok con1
+BEGIN
+
+query I con1
+SELECT i FROM prep_held.t
+----
+1
+
+query I con1
+SELECT i FROM prep.t
+----
+7
+
+statement ok con2
+ALTER DATABASE prep_held SET ALIAS TO prep_moved
+
+statement ok con2
+DETACH prep_moved
+
+statement ok con2
+ATTACH ':memory:' AS prep_moved
+
+statement ok con2
+CREATE TABLE prep_moved.t AS SELECT 9 AS i
+
+statement ok con1
+EXECUTE p
+
+query I con1
+SELECT i FROM prep.t ORDER BY i
+----
+7
+100
+
+query I con1
+SELECT i FROM prep_held.t ORDER BY i
+----
+1
+
+statement ok con1
+COMMIT
+
+# a prepared write under the new name stays on the database of the transaction after the name is replaced
+statement ok
+ATTACH ':memory:' AS kept
+
+statement ok
+CREATE TABLE kept.t AS SELECT 1 AS i
+
+statement ok con1
+BEGIN
+
+query I con1
+SELECT i FROM kept.t
+----
+1
+
+statement ok con2
+ALTER DATABASE kept SET ALIAS TO kept2
+
+statement ok con1
+PREPARE q AS INSERT INTO kept2.t VALUES (100)
+
+statement ok con2
+DETACH kept2
+
+statement ok con2
+ATTACH ':memory:' AS kept2
+
+statement ok con2
+CREATE TABLE kept2.t AS SELECT 7 AS i
+
+statement ok con1
+EXECUTE q
+
+query I con1
+SELECT i FROM kept2.t ORDER BY i
+----
+1
+100
+
+query I con1
+SELECT i FROM kept.t ORDER BY i
+----
+1
+100
+
+statement ok con1
+COMMIT
+
+query I con1
+SELECT i FROM kept2.t
+----
+7
+
+# and it runs when the name is only detached
+statement ok
+ATTACH ':memory:' AS gone
+
+statement ok
+CREATE TABLE gone.t AS SELECT 1 AS i
+
+statement ok con1
+BEGIN
+
+query I con1
+SELECT i FROM gone.t
+----
+1
+
+statement ok con2
+ALTER DATABASE gone SET ALIAS TO gone2
+
+statement ok con1
+PREPARE u AS INSERT INTO gone2.t VALUES (100)
+
+statement ok con2
+DETACH gone2
+
+statement ok con1
+EXECUTE u
+
+query I con1
+SELECT i FROM gone.t ORDER BY i
+----
+1
+100
+
+statement ok con1
+COMMIT
+
+# a plan whose database is attached under the recorded name again runs as it is, the transaction keeps another one
+statement ok
+ATTACH ':memory:' AS pa
+
+statement ok
+CREATE TABLE pa.t AS SELECT 1 AS i
+
+statement ok
+ATTACH ':memory:' AS pb
+
+statement ok
+CREATE MACRO pb.main.f() AS 7
+
+statement ok con1
+BEGIN
+
+query I con1
+SELECT pb.main.f()
+----
+7
+
+statement ok con2
+ALTER DATABASE pb SET ALIAS TO pmoved
+
+statement ok con1
+PREPARE r AS SELECT pb.main.f()
+
+statement ok con1
+COMMIT
+
+statement ok con2
+ALTER DATABASE pmoved SET ALIAS TO pparked
+
+statement ok con1
+BEGIN
+
+query I con1
+SELECT i FROM pa.t
+----
+1
+
+statement ok con2
+ALTER DATABASE pa SET ALIAS TO pmoved
+
+statement ok con2
+DETACH pmoved
+
+statement ok con2
+ALTER DATABASE pparked SET ALIAS TO pmoved
+
+query I con1
+EXECUTE r
+----
+7
+
+statement ok con1
+ROLLBACK
+
+# and a plan whose database the transaction uses under another name, attached under the recorded name
+statement ok con2
+ALTER DATABASE pmoved SET ALIAS TO pparked
+
+statement ok con1
+BEGIN
+
+query I con1
+SELECT pparked.main.f()
+----
+7
+
+statement ok con2
+ALTER DATABASE pparked SET ALIAS TO pmoved
+
+query I con1
+EXECUTE r
+----
+7
+
+statement ok con1
+ROLLBACK
+
+# a cached write into a database of the transaction that has no entry any more and is attached under the recorded name
+statement ok
+ATTACH ':memory:' AS wa
+
+statement ok
+CREATE TABLE wa.t AS SELECT 1 AS i
+
+statement ok
+ATTACH ':memory:' AS wb
+
+statement ok
+CREATE TABLE wb.t AS SELECT 7 AS i
+
+statement ok con1
+BEGIN
+
+query I con1
+SELECT i FROM wa.t
+----
+1
+
+query I con1
+SELECT i FROM wb.t
+----
+7
+
+statement ok con2
+ALTER DATABASE wb SET ALIAS TO wsaved
+
+statement ok con1
+PREPARE w AS INSERT INTO wb.t VALUES (100)
+
+statement ok con2
+ATTACH ':memory:' AS wb
+
+statement ok con1
+DETACH wb
+
+statement ok con2
+ALTER DATABASE wsaved SET ALIAS TO wparked
+
+statement ok con2
+ALTER DATABASE wa SET ALIAS TO wsaved
+
+statement ok con2
+DETACH wsaved
+
+statement ok con2
+ALTER DATABASE wparked SET ALIAS TO wsaved
+
+statement ok con1
+EXECUTE w
+
+statement ok con1
+COMMIT
+
+query I con1
+SELECT i FROM wsaved.t ORDER BY i
+----
+7
+100
