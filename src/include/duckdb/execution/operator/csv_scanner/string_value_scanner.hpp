@@ -218,6 +218,8 @@ public:
 	CSVIterator &iterator;
 	//! Line position of the current line
 	FullLinePosition current_line_position;
+	//! The bytes between the last line break of a chunk and the start of the next chunk, part of its first line
+	idx_t line_size_before_chunk = 0;
 	//! Used for CSV line reconstruction on flushed errors
 	unordered_map<idx_t, FullLinePosition> line_positions_per_row;
 	bool added_last_line = false;
