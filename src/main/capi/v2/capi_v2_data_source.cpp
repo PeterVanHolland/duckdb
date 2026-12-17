@@ -362,10 +362,10 @@ static auto CV2TableScanColumns(const CV2DataSourceBindData &bind_data, const Ta
 //! The filters of the query that apply to a single column of the scan, as the position of the column among the scan's
 //! columns and the predicate on it. A filter the engine applies speculatively is handed out as the predicate it
 //! applies.
-static auto CV2TableFilters(const TableFunctionInitInput &input) -> vector<pair<idx_t, Expression *>> {
+static auto CV2TableFilters(const TableFunctionInitInput &input) -> vector<pair<idx_t, const Expression *>> {
 	//! The predicate behind a filter that is applied speculatively, which wraps it
-	auto unwrap = [](Expression &expression) -> Expression & {
-		reference<Expression> current(expression);
+	auto unwrap = [](const Expression &expression) -> const Expression & {
+		reference<const Expression> current(expression);
 		while (current.get().GetExpressionClass() == ExpressionClass::BOUND_FUNCTION) {
 			auto &function = current.get().Cast<BoundFunctionExpression>();
 			if (!function.BindInfo()) {
@@ -382,7 +382,7 @@ static auto CV2TableFilters(const TableFunctionInitInput &input) -> vector<pair<
 		}
 		return current.get();
 	};
-	vector<pair<idx_t, Expression *>> result;
+	vector<pair<idx_t, const Expression *>> result;
 	if (!input.filters) {
 		return result;
 	}
@@ -404,7 +404,7 @@ static auto CV2TableOfferFilters(ClientContext &context, const CV2DataSourceBind
 	auto filters = CV2TableFilters(input);
 	if (file_input.expression_map) {
 		// the predicate on a converted column is written against the converted values, not those of the file
-		vector<pair<idx_t, Expression *>> on_file_columns;
+		vector<pair<idx_t, const Expression *>> on_file_columns;
 		for (auto &entry : filters) {
 			if (file_input.expression_map->find(ProjectionIndex(entry.first)) == file_input.expression_map->end()) {
 				on_file_columns.push_back(entry);
