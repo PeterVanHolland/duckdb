@@ -14,6 +14,8 @@
 #include "duckdb/planner/operator/logical_get.hpp"
 #include "duckdb/planner/operator/logical_projection.hpp"
 #include "duckdb/planner/expression_iterator.hpp"
+#include "duckdb/storage/data_table.hpp"
+#include "duckdb/storage/table/data_table_info.hpp"
 
 namespace duckdb {
 
@@ -95,7 +97,7 @@ bool RelationProperties::IsDistinctOnProjectedKeys(LogicalOperator &op, column_b
 			if (!cte_scope || ref.is_recurring || !visited_ctes.insert(*current).second) {
 				return false;
 			}
-			auto definition = cte_scope->Find(ref.cte_index);
+			auto definition = cte_scope->Find(ref);
 			if (!definition) {
 				return false;
 			}
@@ -220,6 +222,23 @@ const vector<column_binding_set_t> &RelationProperties::GetUniqueSets(LogicalOpe
 	return result;
 }
 
+//! Whether the key was added to the table by a transaction that has not committed, i.e., by the transaction that
+//! plans this query. The rows that it wrote to the table before it added the key are only verified against the key
+//! when it commits, so the key does not hold yet.
+static bool KeyIsAddedByRunningTransaction(TableCatalogEntry &table, const UniqueConstraint &unique) {
+	const transaction_t table_timestamp = table.timestamp;
+	if (table_timestamp < TRANSACTION_ID_START) {
+		// this version of the table is committed
+		return false;
+	}
+	for (auto entry : table.GetStorage().GetDataTableInfo()->GetIndexes().BuiltIndexEntries()) {
+		if (entry->GetIndexOid() == unique.GetBackingIndexOid()) {
+			return entry->GetBuildTransaction() == table_timestamp;
+		}
+	}
+	return false;
+}
+
 vector<column_binding_set_t> RelationProperties::ComputeScanUniqueSets(LogicalGet &get) {
 	// the PRIMARY KEY / UNIQUE NOT NULL constraints of a scanned table, if all of their columns are scanned
 	vector<column_binding_set_t> result;
@@ -249,7 +268,7 @@ vector<column_binding_set_t> RelationProperties::ComputeScanUniqueSets(LogicalGe
 			continue;
 		}
 		auto &unique = constraint->Cast<UniqueConstraint>();
-		if (unique.IsDeferred()) {
+		if (unique.IsDeferred() || KeyIsAddedByRunningTransaction(*table, unique)) {
 			continue;
 		}
 		auto &names = unique.GetColumnNames();
@@ -343,7 +362,7 @@ vector<column_binding_set_t> RelationProperties::ComputeCTEUniqueSets(LogicalCTE
 	if (!cte_scope || cte_ref.is_recurring) {
 		return {};
 	}
-	auto definition = cte_scope->Find(cte_ref.cte_index);
+	auto definition = cte_scope->Find(cte_ref);
 	if (!definition) {
 		return {};
 	}
