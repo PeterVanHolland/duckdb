@@ -131,9 +131,9 @@ public:
 		current_errors.back().error_message = std::move(error_message);
 	}
 
-	bool HasErrorType(CSVErrorType type) const {
+	bool HasErrorType(CSVErrorType type, optional_idx col_idx = optional_idx()) const {
 		for (auto &error : current_errors) {
-			if (type == error.type) {
+			if (type == error.type && (!col_idx.IsValid() || col_idx.GetIndex() == error.col_idx)) {
 				return true;
 			}
 		}
