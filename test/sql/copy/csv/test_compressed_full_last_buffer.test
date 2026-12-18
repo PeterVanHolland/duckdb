@@ -1,0 +1,52 @@
+# name: test/sql/copy/csv/test_compressed_full_last_buffer.test
+# description: A compressed CSV file that fills its last buffer exactly is read like the plain file
+# group: [csv]
+
+# 26 bytes fill two buffers of 13 bytes, the last row has no line break
+statement ok
+SET VARIABLE open_rows = ('aa;bbb' || chr(10) || 'cc;dd' || chr(10) || 'ee;fff' || chr(10) || 'gg;hhh')::BLOB
+
+statement ok
+COPY (SELECT getvariable('open_rows')) TO '{TEST_DIR}/full_buffer_plain.csv' (FORMAT BLOB)
+
+statement ok
+COPY (SELECT system.compression.gzip_compress(getvariable('open_rows'))) TO '{TEST_DIR}/full_buffer_gzip.csv.gz' (FORMAT BLOB, COMPRESSION none)
+
+# two gzip members, the second one holds the second buffer
+statement ok
+COPY (SELECT system.compression.gzip_compress(getvariable('open_rows')[1:13]) || system.compression.gzip_compress(getvariable('open_rows')[14:26])) TO '{TEST_DIR}/full_buffer_members.csv.gz' (FORMAT BLOB, COMPRESSION none)
+
+# a zstd frame that stores its size, and one that does not
+statement ok
+COPY (SELECT system.compression.zstd_compress(getvariable('open_rows'))) TO '{TEST_DIR}/full_buffer_sized.csv.zst' (FORMAT BLOB, COMPRESSION none)
+
+statement ok
+COPY (SELECT from_hex('28b52ffd0458d1000061613b6262620a63633b64640a65653b6666660a67673b6868689fce69c4')) TO '{TEST_DIR}/full_buffer_unsized.csv.zst' (FORMAT BLOB, COMPRESSION none)
+
+statement ok
+SET threads=4
+
+foreach file full_buffer_plain.csv full_buffer_gzip.csv.gz full_buffer_members.csv.gz full_buffer_sized.csv.zst full_buffer_unsized.csv.zst
+
+foreach parallel true false
+
+query II
+SELECT * FROM read_csv('{TEST_DIR}/{file}', auto_detect=false, delim=';', quote='', escape='', new_line='\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, max_line_size=10, buffer_size=13, parallel={parallel}) ORDER BY a
+----
+aa	bbb
+cc	dd
+ee	fff
+gg	hhh
+
+endloop
+
+endloop
+
+# the error of a last row with too many columns is reported
+statement ok
+COPY (SELECT system.compression.gzip_compress(('aa;bbb' || chr(10) || 'cc;dd' || chr(10) || 'ee;fff' || chr(10) || 'gg;h;h')::BLOB)) TO '{TEST_DIR}/full_buffer_columns.csv.gz' (FORMAT BLOB, COMPRESSION none)
+
+statement error
+SELECT * FROM read_csv('{TEST_DIR}/full_buffer_columns.csv.gz', auto_detect=false, delim=';', quote='', escape='', new_line='\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, max_line_size=10, buffer_size=13, parallel=true)
+----
+Expected Number of Columns: 2 Found: 3

@@ -5,11 +5,15 @@
 #include "duckdb/common/base_file_system.hpp"
 #include "duckdb/common/compression/compressed_file_reader.hpp"
 #include "duckdb/common/no_destructor.hpp"
+#include "duckdb/common/vector/vector_iterator.hpp"
+#include "duckdb/common/vector/vector_writer.hpp"
+#include "duckdb/execution/expression_executor_state.hpp"
 #include "duckdb/execution/operator/csv_scanner/csv_buffer_manager.hpp"
 #include "duckdb/execution/operator/csv_scanner/csv_reader_options.hpp"
 #include "duckdb/function/file_compression_function.hpp"
 #include "duckdb/parallel/async_result.hpp"
 #include "duckdb/parser/parsed_data/create_scalar_function_info.hpp"
+#include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "duckdb/storage/buffer_manager.hpp"
 #include "test_helpers.hpp"
 
@@ -159,14 +163,90 @@ void ReturnNothing(DataChunk &, ExpressionState &, Vector &) {
 	throw InternalException("the function is never bound");
 }
 
+//! A codec that only has the given streaming decompress function
+void RegisterStreamDecompress(DuckDB &db, const string &codec, ScalarFunction function) {
+	function.GetProperties().SetProperty(FileCompressionFunction::CODEC_PROPERTY, Value(codec));
+	ScalarFunctionSet set(function.name);
+	set.AddFunction(std::move(function));
+	RegisterFunctionSet(db, std::move(set));
+}
+
 //! A streaming decompress function with the wrong return type, so that its decoders cannot be created
 void RegisterUnbindableDecompress(DuckDB &db, const string &codec) {
 	const Identifier name(FileCompressionFunction::DecompressName(codec));
-	ScalarFunction function(name, FileCompressionFunction::StreamArguments(), LogicalType::BLOB, ReturnNothing);
-	function.GetProperties().SetProperty(FileCompressionFunction::CODEC_PROPERTY, Value(codec));
-	ScalarFunctionSet set(name);
-	set.AddFunction(std::move(function));
-	RegisterFunctionSet(db, std::move(set));
+	RegisterStreamDecompress(
+	    db, codec, ScalarFunction(name, FileCompressionFunction::StreamArguments(), LogicalType::BLOB, ReturnNothing));
+}
+
+//! The input a stream function took in and did not hand out yet
+struct BufferedInput : public FunctionLocalState {
+	string bytes;
+	idx_t offset = 0;
+};
+
+unique_ptr<FunctionLocalState> InitBufferedInput(ExpressionState &, const BoundFunctionExpression &,
+                                                 optional_ptr<const FunctionData>) {
+	return make_uniq<BufferedInput>();
+}
+
+//! Takes in all of its input at once, and reports the end of the stream with the last bytes it hands out
+void DecompressBuffered(DataChunk &args, ExpressionState &state, Vector &result) {
+	auto &buffered = ExecuteFunctionState::GetFunctionState(state)->Cast<BufferedInput>();
+	auto inputs = args.data[0].Values<string_t>();
+	auto is_first_values = args.data[1].Values<bool>();
+	auto is_last_values = args.data[2].Values<bool>();
+	auto max_output_values = args.data[3].Values<uint64_t>();
+	auto writer = FlatVector::Writer<VectorStructType<string_t, uint64_t, bool>>(result, args.size());
+	for (auto entry : inputs) {
+		if (is_first_values[entry.GetIndex()].GetValue()) {
+			buffered.bytes.clear();
+			buffered.offset = 0;
+		}
+		auto input = entry.GetValue();
+		buffered.bytes.append(input.GetData(), input.GetSize());
+		const idx_t capacity = max_output_values[entry.GetIndex()].GetValue();
+		const auto size = MinValue<idx_t>(buffered.bytes.size() - buffered.offset, capacity);
+		writer.WriteValue([&](auto &decompressed_writer, auto &consumed_writer, auto &finished_writer) {
+			decompressed_writer.WriteValue(
+			    string_t(buffered.bytes.data() + buffered.offset, UnsafeNumericCast<uint32_t>(size)));
+			buffered.offset += size;
+			consumed_writer.WriteValue(NumericCast<uint64_t>(input.GetSize()));
+			finished_writer.WriteValue(is_last_values[entry.GetIndex()].GetValue() &&
+			                           buffered.offset == buffered.bytes.size());
+		});
+	}
+}
+
+static constexpr idx_t STALL_OFFSET = 1ULL << 17;
+
+//! Passes on STALL_OFFSET bytes of its input, then makes no progress and never reports the end of the stream
+void DecompressStalling(DataChunk &args, ExpressionState &state, Vector &result) {
+	auto &passed = ExecuteFunctionState::GetFunctionState(state)->Cast<BufferedInput>().offset;
+	auto inputs = args.data[0].Values<string_t>();
+	auto max_output_values = args.data[3].Values<uint64_t>();
+	auto writer = FlatVector::Writer<VectorStructType<string_t, uint64_t, bool>>(result, args.size());
+	for (auto entry : inputs) {
+		auto input = entry.GetValue();
+		const idx_t capacity = max_output_values[entry.GetIndex()].GetValue();
+		const auto size = MinValue<idx_t>(MinValue<idx_t>(input.GetSize(), capacity), STALL_OFFSET - passed);
+		writer.WriteValue([&](auto &decompressed_writer, auto &consumed_writer, auto &finished_writer) {
+			decompressed_writer.WriteValue(string_t(input.GetData(), UnsafeNumericCast<uint32_t>(size)));
+			passed += size;
+			consumed_writer.WriteValue(NumericCast<uint64_t>(size));
+			finished_writer.WriteValue(false);
+		});
+	}
+}
+
+//! A codec whose streaming decompress function keeps its state in a BufferedInput
+void RegisterStatefulDecompress(DuckDB &db, const string &codec, scalar_function_t decompress) {
+	const Identifier name(FileCompressionFunction::DecompressName(codec));
+	ScalarFunction function(name, FileCompressionFunction::StreamArguments(),
+	                        FileCompressionFunction::StreamResultType(), std::move(decompress));
+	function.SetInitStateCallback(InitBufferedInput);
+	function.SetVolatile();
+	function.SetRequiresOrderedExecution(true);
+	RegisterStreamDecompress(db, codec, std::move(function));
 }
 
 enum class CallOutcome { RETURNED, PARKED, THREW, TIMED_OUT };
@@ -206,6 +286,29 @@ CallResult DecodeBounded(shared_ptr<CompressedFileReader> reader, idx_t block_id
 		return reader->TryDecode(block_idx, data_ptr_cast(&(*buffer)[0]),
 		                         with_interrupt_state ? &interrupt_state : nullptr, size);
 	});
+}
+
+//! Decode a block without an interrupt state and append its bytes
+void DecodeAndAppend(const shared_ptr<CompressedFileReader> &reader, idx_t block_idx, string &decoded) {
+	auto buffer = make_shared_ptr<string>(reader->BlockSize(), '\0');
+	auto size = make_shared_ptr<idx_t>(0);
+	auto result = RunBounded([reader, buffer, size, block_idx]() {
+		return reader->TryDecode(block_idx, data_ptr_cast(&(*buffer)[0]), nullptr, *size);
+	});
+	INFO("block " << block_idx << ", outcome " << static_cast<int>(result.outcome) << ": " << result.error);
+	REQUIRE(result.outcome == CallOutcome::RETURNED);
+	decoded.append(buffer->data(), *size);
+}
+
+//! Pseudorandom bytes, so that data read from the wrong place shows
+string PseudoRandomBytes(idx_t size) {
+	string data(size, '\0');
+	uint32_t state = 12345;
+	for (auto &c : data) {
+		state = state * 1103515245 + 12345;
+		c = static_cast<char>(state >> 24);
+	}
+	return data;
 }
 
 void RequireThrows(const CallResult &result, const string &message) {
@@ -308,13 +411,7 @@ static void EvictEverything(DuckDB &db) {
 TEST_CASE("CompressedFileReader: input that the buffer manager destroyed is read again", "[api]") {
 	static constexpr idx_t CHUNK_SIZE = 1ULL << 18;
 	static constexpr idx_t BLOCK_SIZE = 4 * TEST_FRAME_SIZE;
-	// bytes that differ at every offset, so that data read from the wrong place shows
-	string data(4 * CHUNK_SIZE, '\0');
-	uint32_t state = 12345;
-	for (auto &c : data) {
-		state = state * 1103515245 + 12345;
-		c = static_cast<char>(state >> 24);
-	}
+	const auto data = PseudoRandomBytes(4 * CHUNK_SIZE);
 	// a stream without frames is decoded in order, a stream of frames with known sizes in pieces
 	for (bool with_frames : {false, true}) {
 		DuckDB db(nullptr);
@@ -330,18 +427,65 @@ TEST_CASE("CompressedFileReader: input that the buffer manager destroyed is read
 		string decoded;
 		for (idx_t block_idx = 0; block_idx <= data.size() / BLOCK_SIZE; block_idx++) {
 			EvictEverything(db);
-			auto buffer = make_shared_ptr<string>(BLOCK_SIZE, '\0');
-			auto size = make_shared_ptr<idx_t>(0);
-			auto result = RunBounded([reader, buffer, size, block_idx]() {
-				return reader->TryDecode(block_idx, data_ptr_cast(&(*buffer)[0]), nullptr, *size);
-			});
-			INFO("block " << block_idx << ", outcome " << static_cast<int>(result.outcome) << ": " << result.error);
-			REQUIRE(result.outcome == CallOutcome::RETURNED);
-			decoded.append(buffer->data(), *size);
+			DecodeAndAppend(reader, block_idx, decoded);
 		}
 		REQUIRE(decoded == data);
 		// each chunk was read once, and again for the blocks decoded after it was destroyed
 		REQUIRE(fs.reads > data.size() / CHUNK_SIZE);
+	}
+}
+
+TEST_CASE("CompressedFileReader: a full block that ends the stream is known as the last block", "[api]") {
+	static constexpr idx_t CHUNK_SIZE = 1ULL << 18;
+	// every second block ends with a chunk of the file
+	static constexpr idx_t BLOCK_SIZE = CHUNK_SIZE / 2;
+	// a stream decoded in order, one whose frames end with its last full frame, and one whose decoder holds back output
+	for (const string codec : {"test_identity", "test_identity_frames", "test_buffered"}) {
+		DuckDB db(nullptr);
+		Connection con(db);
+		if (codec == "test_buffered") {
+			RegisterStatefulDecompress(db, codec, DecompressBuffered);
+		} else {
+			RegisterCodec(db, codec, codec == "test_identity_frames", true);
+		}
+		con.BeginTransaction();
+		// the stream ends with a block, one byte after a block and inside a block
+		for (idx_t size : {4 * BLOCK_SIZE, 4 * BLOCK_SIZE + 1, 3 * BLOCK_SIZE + 100, BLOCK_SIZE}) {
+			INFO("codec " << codec << ", size " << size);
+			const auto data = PseudoRandomBytes(size);
+			FailingReadFileSystem fs(data, NumericLimits<idx_t>::Maximum());
+			auto reader = make_shared_ptr<CompressedFileReader>(*con.context, fs.Open(), codec, BLOCK_SIZE);
+			const idx_t block_count = (size + BLOCK_SIZE - 1) / BLOCK_SIZE;
+			// a reset drops the byte that was decoded past the first block
+			string first_block;
+			DecodeAndAppend(reader, 0, first_block);
+			reader->Reset();
+			for (idx_t round = 0; round < 2; round++) {
+				string decoded;
+				for (idx_t block_idx = 0; block_idx <= block_count; block_idx++) {
+					DecodeAndAppend(reader, block_idx, decoded);
+					auto extent = reader->GetBlockExtent(block_idx);
+					REQUIRE(extent.exists == (block_idx < block_count));
+					REQUIRE(extent.is_last == (block_idx + 1 == block_count));
+				}
+				REQUIRE(decoded == data);
+				reader->Reset();
+			}
+		}
+	}
+}
+
+TEST_CASE("CompressedFileReader: a decoder that makes no progress after a full block fails the read", "[api]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	RegisterStatefulDecompress(db, "test_stalling", DecompressStalling);
+	con.BeginTransaction();
+	// the decoder stops with input left, and at the end of its input
+	for (idx_t size : {2 * STALL_OFFSET, STALL_OFFSET}) {
+		INFO("size " << size);
+		FailingReadFileSystem fs(PseudoRandomBytes(size), NumericLimits<idx_t>::Maximum());
+		auto reader = make_shared_ptr<CompressedFileReader>(*con.context, fs.Open(), "test_stalling", STALL_OFFSET);
+		RequireThrows(DecodeBounded(reader, 0, false), "the decoder made no progress");
 	}
 }
 
