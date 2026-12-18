@@ -1,0 +1,91 @@
+# name: test/sql/returning/returning_insert_alias.test
+# description: The alias of the target of an INSERT names the table in RETURNING, with and without ON CONFLICT
+# group: [returning]
+
+statement ok
+CREATE TABLE t (id INTEGER PRIMARY KEY, b BIGINT)
+
+query I
+INSERT INTO t AS x VALUES (1, 4) RETURNING x.b
+----
+4
+
+# the alias hides the name of the table, as it does with ON CONFLICT
+statement error
+INSERT INTO t AS x VALUES (2, 4) RETURNING t.b
+----
+Referenced table "t" not found
+
+query I
+INSERT INTO t AS x VALUES (3, 4) ON CONFLICT DO NOTHING RETURNING x.b
+----
+4
+
+statement error
+INSERT INTO t AS x VALUES (4, 4) ON CONFLICT DO NOTHING RETURNING t.b
+----
+Referenced table "t" not found
+
+# the other forms of an INSERT
+query II
+INSERT INTO t AS x (b, id) VALUES (5, 10) RETURNING x.*
+----
+10	5
+
+query I
+INSERT INTO main.t AS x SELECT 11, 6 RETURNING x.id + x.b
+----
+17
+
+query I
+INSERT INTO t AS x BY NAME SELECT 7 AS b, 12 AS id RETURNING x.b
+----
+7
+
+statement ok
+CREATE TABLE defaults (id INTEGER DEFAULT 7, b BIGINT DEFAULT 8)
+
+query I
+INSERT INTO defaults AS x DEFAULT VALUES RETURNING x.b
+----
+8
+
+statement error
+INSERT INTO main.t AS x SELECT 14, 6 RETURNING main.t.b
+----
+Referenced table "main.t" not found
+
+# in a CTE and in a prepared statement
+query I
+WITH inserted AS (INSERT INTO t AS x VALUES (15, 8) RETURNING x.b) SELECT b + 1 FROM inserted
+----
+9
+
+statement ok
+PREPARE insert_aliased AS INSERT INTO t AS x VALUES ($1, $2) RETURNING x.b
+
+query I
+EXECUTE insert_aliased(16, 9)
+----
+9
+
+# without an alias the table has its name
+query I
+INSERT INTO t VALUES (17, 10) RETURNING t.b
+----
+10
+
+query I
+INSERT INTO t VALUES (18, 11) RETURNING main.t.b
+----
+11
+
+query I
+INSERT INTO t VALUES (18, 12) ON CONFLICT DO UPDATE SET b = excluded.b RETURNING t.b
+----
+12
+
+query I
+SELECT count(*) FROM t
+----
+9
