@@ -353,6 +353,8 @@ struct ValidRowInfo {
 	idx_t end_buffer_idx;
 	idx_t end_pos;
 	bool last_state_quote = false;
+	//! The try found no row because its first row runs to the end of the file
+	bool ends_file = false;
 };
 //! Our dialect scanner basically goes over the CSV and actually parses the values to a DuckDB vector of string_t
 class StringValueScanner : public BaseScanner {
@@ -438,7 +440,8 @@ private:
 	void SetStart();
 	//! From a given initial state, it skips until we reach the until_state, or a carriage return alone on request
 	bool SkipUntilState(CSVState initial_state, CSVState until_state, CSVIterator &current_iterator, bool &quoted,
-	                    optional_ptr<bool> carriage_return_alone = nullptr) const;
+	                    optional_ptr<bool> carriage_return_alone = nullptr,
+	                    optional_ptr<CSVStates> end_states = nullptr) const;
 	//! If the current row we found is valid
 	bool IsRowValid(CSVIterator &current_iterator) const;
 	ValidRowInfo TryRow(CSVState state, idx_t start_pos, idx_t end_pos,

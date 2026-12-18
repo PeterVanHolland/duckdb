@@ -1879,8 +1879,10 @@ bool StringValueScanner::FirstValueEndsOnQuote(CSVIterator iterator) const {
 }
 
 bool StringValueScanner::SkipUntilState(CSVState initial_state, CSVState until_state, CSVIterator &current_iterator,
-                                        bool &quoted, optional_ptr<bool> carriage_return_alone) const {
-	CSVStates current_state;
+                                        bool &quoted, optional_ptr<bool> carriage_return_alone,
+                                        optional_ptr<CSVStates> end_states) const {
+	CSVStates search_states;
+	auto &current_state = end_states ? *end_states : search_states;
 	current_state.Initialize(initial_state);
 	bool first_column = true;
 	const idx_t to_pos = current_iterator.GetEndPos();
@@ -1985,7 +1987,24 @@ ValidRowInfo StringValueScanner::TryRow(CSVState state, idx_t start_pos, idx_t e
 	current_iterator.SetStart(start_pos);
 	current_iterator.SetEnd(end_pos);
 	bool quoted = false;
-	if (SkipUntilState(state, CSVState::RECORD_SEPARATOR, current_iterator, quoted, carriage_return_alone)) {
+	CSVStates end_states;
+	const bool row_ended =
+	    SkipUntilState(state, CSVState::RECORD_SEPARATOR, current_iterator, quoted, carriage_return_alone, &end_states);
+	bool ends_file = false;
+	if (cur_buffer_handle->is_last_buffer && !end_states.IsInvalid() && !end_states.IsQuotedCurrent() &&
+	    !end_states.IsState(CSVState::ESCAPE)) {
+		// Only line breaks may follow the row that ends the file
+		idx_t rest_pos = current_iterator.pos.buffer_pos;
+		while (rest_pos < cur_buffer_handle->actual_size) {
+			state_machine_strict->Transition(end_states, buffer_handle_ptr[rest_pos]);
+			if (!end_states.IsCurrentNewRow()) {
+				break;
+			}
+			rest_pos++;
+		}
+		ends_file = rest_pos == cur_buffer_handle->actual_size;
+	}
+	if (row_ended) {
 		auto iterator_start = current_iterator;
 		idx_t current_pos = current_iterator.pos.buffer_pos;
 		current_iterator.SetEnd(iterator.GetEndPos());
@@ -1996,8 +2015,10 @@ ValidRowInfo StringValueScanner::TryRow(CSVState state, idx_t start_pos, idx_t e
 			return {true, current_pos, current_iterator.pos.buffer_idx, current_iterator.pos.buffer_pos, quoted};
 		}
 	}
-	return {false, current_iterator.pos.buffer_pos, current_iterator.pos.buffer_idx, current_iterator.pos.buffer_pos,
-	        quoted};
+	ValidRowInfo row(false, current_iterator.pos.buffer_pos, current_iterator.pos.buffer_idx,
+	                 current_iterator.pos.buffer_pos, quoted);
+	row.ends_file = ends_file;
+	return row;
 }
 
 bool StringValueScanner::ReplayContext(const string &context, idx_t context_pos, CSVStates &context_states,
@@ -2216,8 +2237,13 @@ void StringValueScanner::SetStart() {
 		     StartIsCertain(try_pos, row, at_range_start ? states_before_range() : StatesBefore(try_pos)))) {
 			return row;
 		}
-		return TryRow(state, try_pos, end_pos);
+		// A later row that reaches the file end does not make this range empty
+		auto full_row = TryRow(state, try_pos, end_pos);
+		full_row.ends_file = row.ends_file;
+		return full_row;
 	};
+	const ValidRowInfo file_end_row(true, cur_buffer_handle->actual_size, iterator.pos.buffer_idx,
+	                                cur_buffer_handle->actual_size, false);
 	// At this point we have 3 options:
 	// 1. We are at the start of a valid line
 	ValidRowInfo best_row = try_row(start_state, iterator.pos.buffer_pos, iterator.GetEndPos());
@@ -2282,6 +2308,16 @@ void StringValueScanner::SetStart() {
 			const bool other_start = !best_row.is_valid || opened_row.start_pos != best_row.start_pos;
 			if (opened_row.is_valid && other_start && OpensValue(quote_pos)) {
 				best_row = opened_row;
+			} else if (opened_row.ends_file && OpensValue(quote_pos)) {
+				best_row = file_end_row;
+			}
+		}
+		if (standard_row.ends_file || quoted_row.ends_file) {
+			// The preceding scanner reads on in the state it left
+			const auto state_before = states_before_range().states[1];
+			if (state_before != CSVState::NOT_SET &&
+			    try_row(state_before, iterator.pos.buffer_pos, iterator.GetEndPos()).ends_file) {
+				best_row = file_end_row;
 			}
 		}
 	}
