@@ -74,12 +74,18 @@ public:
 	vector<shared_ptr<Pipeline>>
 	AddDependenciesFrom(Pipeline &dependant, const Pipeline &start, bool including,
 	                    PipelineDependencyType dependency_type = PipelineDependencyType::REQUIRED);
+	//! The number of pipelines in this MetaPipeline
+	idx_t PipelineCount() const;
+	//! Let 'dependant' depend on 'dependency' and on the pipelines with the indexes [first, last), returns them all
+	vector<shared_ptr<Pipeline>> AddDependencies(Pipeline &dependant, Pipeline &dependency, idx_t first, idx_t last);
 	//! Recursively makes all children of this MetaPipeline depend on the given Pipeline.
 	//! Force dependencies when ordering is mandatory, rather than using the pipeline/thread-count heuristic.
 	void
 	AddRecursiveDependencies(const vector<shared_ptr<Pipeline>> &new_dependencies, const MetaPipeline &last_child,
 	                         RecursiveDependencyMode dependency_mode = RecursiveDependencyMode::RESPECT_PARALLELISM,
 	                         DataflowDependencyMode dataflow_mode = DataflowDependencyMode::INCLUDE);
+	//! Forces the dependencies on the children from the index 'first_child' on and on their children
+	void AddRecursiveDependencies(const vector<shared_ptr<Pipeline>> &new_dependencies, idx_t first_child);
 	//! Make sure that the given pipeline has its own PipelineFinishEvent (e.g., for IEJoin - double Finalize)
 	void AddFinishEvent(Pipeline &pipeline);
 	//! Whether the pipeline needs its own PipelineFinishEvent
@@ -108,6 +114,10 @@ public:
 	                        MetaPipelineDependencyMode dependency_mode = MetaPipelineDependencyMode::ADD_DEPENDENCY);
 
 private:
+	//! Makes the pipelines of the MetaPipelines from the index 'first' on depend on the given pipelines
+	void AddDependenciesTo(const vector<shared_ptr<MetaPipeline>> &meta_pipelines, idx_t first,
+	                       const vector<shared_ptr<Pipeline>> &new_dependencies,
+	                       RecursiveDependencyMode dependency_mode, DataflowDependencyMode dataflow_mode);
 	//! Register that 'dependency' must have run before 'dependant' can start.
 	//! Both pipelines belong to this MetaPipeline, or to one of its descendants
 	static void AddPipelineDependency(Pipeline &dependant, Pipeline &dependency,
