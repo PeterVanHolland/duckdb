@@ -65,7 +65,8 @@ public:
 
 	void SetCurrentPositionToBoundary();
 
-	void SetCurrentBoundaryToPosition(bool single_threaded, const CSVReaderOptions &reader_options);
+	void SetCurrentBoundaryToPosition(bool single_threaded, const CSVReaderOptions &reader_options,
+	                                  CSVBufferManager &buffer_manager);
 
 	void SetStart(idx_t pos);
 	void SetEnd(idx_t pos);
@@ -91,6 +92,8 @@ public:
 	idx_t buffer_size;
 
 private:
+	void SetBoundaryEnd(idx_t buffer_actual_size, idx_t bytes_per_thread);
+
 	//! The original setting
 	CSVBoundary boundary;
 	//! Sometimes life knows no boundaries.

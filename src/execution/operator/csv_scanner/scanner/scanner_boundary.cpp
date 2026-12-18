@@ -49,6 +49,40 @@ idx_t CSVIterator::BytesPerThread(const CSVReaderOptions &reader_options) {
 	return bytes_per_thread;
 }
 
+//! The size of a buffer, false when the file has no such buffer
+static bool GetBufferSize(CSVBufferManager &buffer_manager, const idx_t buffer_idx, idx_t &actual_size) {
+	if (buffer_manager.HasKnownBufferRanges()) {
+		if (buffer_idx >= buffer_manager.KnownBufferCount()) {
+			return false;
+		}
+		actual_size = buffer_manager.KnownBufferSize(buffer_idx);
+		return true;
+	}
+	if (buffer_manager.HasPredictableBufferRanges()) {
+		// The extent is known without loading the buffer
+		const auto extent = buffer_manager.GetBufferExtent(buffer_idx);
+		if (!extent.exists) {
+			return false;
+		}
+		actual_size = extent.size;
+		return true;
+	}
+	const auto buffer = buffer_manager.GetBuffer(buffer_idx);
+	if (!buffer) {
+		return false;
+	}
+	actual_size = buffer->actual_size;
+	return true;
+}
+
+void CSVIterator::SetBoundaryEnd(const idx_t buffer_actual_size, const idx_t bytes_per_thread) {
+	boundary.end_pos = boundary.buffer_pos + bytes_per_thread;
+	// Include a short buffer remainder in this range
+	if (boundary.end_pos < buffer_actual_size && buffer_actual_size - boundary.end_pos < bytes_per_thread) {
+		boundary.end_pos = buffer_actual_size;
+	}
+}
+
 bool CSVIterator::Next(CSVBufferManager &buffer_manager, const CSVReaderOptions &reader_options) {
 	if (!is_set) {
 		return false;
@@ -65,6 +99,9 @@ bool CSVIterator::Next(CSVBufferManager &buffer_manager, const CSVReaderOptions 
 	const bool predictable_ranges = buffer_manager.HasPredictableBufferRanges();
 	if (known_ranges) {
 		// We know exactly the layout of the buffers, can do the whole shebang without IO
+		if (boundary.buffer_idx >= buffer_manager.KnownBufferCount()) {
+			return false;
+		}
 		buffer_actual_size = buffer_manager.KnownBufferSize(boundary.buffer_idx);
 		is_last_buffer = boundary.buffer_idx + 1 == buffer_manager.KnownBufferCount();
 	} else if (predictable_ranges) {
@@ -77,13 +114,16 @@ bool CSVIterator::Next(CSVBufferManager &buffer_manager, const CSVReaderOptions 
 		is_last_buffer = extent.is_last;
 	} else {
 		auto buffer = buffer_manager.GetBuffer(boundary.buffer_idx);
+		if (!buffer) {
+			return false;
+		}
 		buffer_actual_size = buffer->actual_size;
 		is_last_buffer = buffer->is_last_buffer;
 	}
-	if (is_last_buffer && boundary.buffer_pos + bytes_per_thread > buffer_actual_size) {
+	if (is_last_buffer && boundary.end_pos > buffer_actual_size) {
 		// 1) We are done with the current file
 		return false;
-	} else if (boundary.buffer_pos + bytes_per_thread >= buffer_actual_size) {
+	} else if (boundary.end_pos >= buffer_actual_size) {
 		// 2) We still have data to scan in this file, we set the iterator accordingly.
 		// We must move the buffer
 		boundary.buffer_idx++;
@@ -93,21 +133,25 @@ bool CSVIterator::Next(CSVBufferManager &buffer_manager, const CSVReaderOptions 
 			if (boundary.buffer_idx >= buffer_manager.KnownBufferCount()) {
 				return false;
 			}
+			buffer_actual_size = buffer_manager.KnownBufferSize(boundary.buffer_idx);
 		} else if (predictable_ranges) {
-			if (!buffer_manager.GetBufferExtent(boundary.buffer_idx).exists) {
+			const auto next_extent = buffer_manager.GetBufferExtent(boundary.buffer_idx);
+			if (!next_extent.exists) {
 				return false;
 			}
+			buffer_actual_size = next_extent.size;
 		} else {
 			auto next_buffer = buffer_manager.GetBuffer(boundary.buffer_idx);
 			if (!next_buffer) {
 				return false;
 			}
+			buffer_actual_size = next_buffer->actual_size;
 		}
 	} else {
 		// 3) We are not done with the current buffer, hence we just move where we start within the buffer
-		boundary.buffer_pos += bytes_per_thread;
+		boundary.buffer_pos = boundary.end_pos;
 	}
-	boundary.end_pos = boundary.buffer_pos + bytes_per_thread;
+	SetBoundaryEnd(buffer_actual_size, bytes_per_thread);
 	SetCurrentPositionToBoundary();
 	return true;
 }
@@ -132,7 +176,8 @@ void CSVIterator::SetCurrentPositionToBoundary() {
 	pos.buffer_pos = boundary.buffer_pos;
 }
 
-void CSVIterator::SetCurrentBoundaryToPosition(bool single_threaded, const CSVReaderOptions &reader_options) {
+void CSVIterator::SetCurrentBoundaryToPosition(bool single_threaded, const CSVReaderOptions &reader_options,
+                                               CSVBufferManager &buffer_manager) {
 	if (single_threaded) {
 		is_set = false;
 		return;
@@ -147,6 +192,10 @@ void CSVIterator::SetCurrentBoundaryToPosition(bool single_threaded, const CSVRe
 	}
 
 	boundary.buffer_pos = boundary.end_pos - bytes_per_thread;
+	idx_t buffer_actual_size;
+	if (GetBufferSize(buffer_manager, boundary.buffer_idx, buffer_actual_size)) {
+		SetBoundaryEnd(buffer_actual_size, bytes_per_thread);
+	}
 	is_set = true;
 }
 
