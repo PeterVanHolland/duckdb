@@ -69,9 +69,11 @@ using duckdb_parquet::Type;
 //! The deprecated min/max fields are bounds under a signed comparison of the bytes. For BYTE_ARRAY and
 //! FIXED_LEN_BYTE_ARRAY columns that is not the order of the values (strings and blobs compare as unsigned bytes,
 //! decimals and UUIDs as numbers), so these bounds can only be used when they are equal.
+//! Unsigned integers above the signed maximum are negative in that comparison, so the same holds for them.
 static bool CanUseDeprecatedMinMax(const ParquetColumnSchema &schema_ele,
                                    const duckdb_parquet::Statistics &parquet_stats) {
-	if (schema_ele.parquet_type != Type::BYTE_ARRAY && schema_ele.parquet_type != Type::FIXED_LEN_BYTE_ARRAY) {
+	if (schema_ele.parquet_type != Type::BYTE_ARRAY && schema_ele.parquet_type != Type::FIXED_LEN_BYTE_ARRAY &&
+	    !schema_ele.type.IsUnsigned()) {
 		return true;
 	}
 	return parquet_stats.__isset.min && parquet_stats.__isset.max && parquet_stats.min == parquet_stats.max;
