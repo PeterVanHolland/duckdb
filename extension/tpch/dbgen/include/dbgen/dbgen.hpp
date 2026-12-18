@@ -19,6 +19,11 @@ namespace tpch {
 
 using duckdb::cxx::idx_t;
 
+//! Lowers an ASCII letter without the locale of the process
+inline char LowerASCII(char c) {
+	return c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c;
+}
+
 struct DBGenWrapper {
 	//! Gets the specified TPC-H Query number as a string
 	static std::string GetQuery(int query);
