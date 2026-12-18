@@ -1320,6 +1320,7 @@ void StringValueScanner::Initialize() {
 	} else {
 		start_pos = iterator.GetGlobalCurrentPos();
 	}
+	previous_buffer_tracker.reset();
 
 	result.last_position = {iterator.pos.buffer_idx, iterator.pos.buffer_pos, cur_buffer_handle->actual_size};
 	result.current_line_position.begin = result.last_position;
@@ -2049,10 +2050,13 @@ CSVStates StringValueScanner::StatesBefore(const idx_t pos) const {
 		const auto &found = doubted_states.IsNotSet() ? states : doubted_states;
 		return certain && states.states[1] == found.states[1] ? found : unknown_states;
 	};
+	// Without known buffer ranges only a scan that starts a buffer has the bytes in front of it
+	const bool reads_before =
+	    iterator.pos.buffer_idx > 0 && (buffer_manager->HasKnownBufferRanges() || previous_buffer_tracker);
 	for (const idx_t context_size : {CONTEXT_SIZE, max_line_size}) {
 		const idx_t in_buffer = MinValue<idx_t>(pos, context_size);
 		string context;
-		if (in_buffer < context_size && iterator.pos.buffer_idx > 0) {
+		if (in_buffer < context_size && reads_before) {
 			buffer_manager->ReadBefore(iterator.pos.buffer_idx, context_size - in_buffer, context);
 		}
 		context.append(buffer_handle_ptr + pos - in_buffer, in_buffer);

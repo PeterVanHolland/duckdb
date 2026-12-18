@@ -84,6 +84,11 @@ idx_t CSVBufferManager::KnownBufferSize(const idx_t buffer_idx) const {
 
 void CSVBufferManager::ReadBefore(const idx_t buffer_idx, const idx_t size, string &bytes) {
 	if (!HasKnownBufferRanges()) {
+		const auto buffer_before = GetBuffer(buffer_idx - 1);
+		if (buffer_before) {
+			const idx_t count = MinValue<idx_t>(size, buffer_before->actual_size);
+			bytes.assign(buffer_before->Ptr() + buffer_before->actual_size - count, count);
+		}
 		return;
 	}
 	const idx_t buffer_start = buffer_idx * buffer_size;

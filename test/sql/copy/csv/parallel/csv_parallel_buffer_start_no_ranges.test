@@ -1,0 +1,61 @@
+# name: test/sql/copy/csv/parallel/csv_parallel_buffer_start_no_ranges.test
+# description: Buffers that start at or inside a quoted value with a line break, in files without known buffer ranges
+# group: [parallel]
+
+statement ok
+SET threads=4
+
+statement ok
+SET VARIABLE crlf = chr(13) || chr(10)
+
+# the gzip writer writes frames of 65280 bytes, which buffers of at least that size decode out of order
+foreach buffer_size 4096 65536
+
+# the first buffer ends in front of the opening quote of a row, or 1, 2 or 4 bytes behind it
+foreach first_row 1234;7 123;7 12;7 ;7
+
+# 16 buffers, each but the first starts at that byte of a row with a quoted line break
+# the filler rows vary to keep the compressed file large enough for a parallel scan
+statement ok
+SET VARIABLE content = (SELECT string_agg(CASE
+    WHEN i = {buffer_size} // 8 - 1 THEN '{first_row}'
+    WHEN i >= {buffer_size} // 8 AND i % ({buffer_size} // 8) = 0 THEN '"5' || getvariable('crlf') || '5";6'
+    WHEN i >= {buffer_size} // 8 AND i % ({buffer_size} // 8) = 1 THEN '12;7'
+    ELSE substr(md5(i::VARCHAR), 1, 4) || ';7' END || getvariable('crlf'), '' ORDER BY i)::BLOB
+    FROM range(2 * {buffer_size}) t(i))
+
+statement ok
+COPY (SELECT getvariable('content')) TO '{TEST_DIR}/buffer_starts.csv' (FORMAT BLOB)
+
+statement ok
+COPY (SELECT getvariable('content')) TO '{TEST_DIR}/buffer_starts.csv.gz' (FORMAT BLOB, COMPRESSION 'gzip')
+
+# one gzip member is decoded in order
+statement ok
+COPY (SELECT system.compression.gzip_compress(getvariable('content'))) TO '{TEST_DIR}/buffer_starts_member.csv.gz'
+    (FORMAT BLOB, COMPRESSION none)
+
+foreach file buffer_starts.csv buffer_starts.csv.gz buffer_starts_member.csv.gz
+
+# another encoding is read in order
+foreach encoding utf-8 latin-1
+
+foreach options parallel=true ignore_errors=true store_rejects=true
+
+query II
+SELECT count(*) = 2 * {buffer_size}, count(*) FILTER (a = '5' || getvariable('crlf') || '5' AND b = '6')
+FROM read_csv('{TEST_DIR}/{file}', auto_detect=false, delim=';', quote='"', escape='"', new_line='\r\n',
+    header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size={buffer_size}, encoding='{encoding}',
+    {options})
+----
+true	15
+
+endloop
+
+endloop
+
+endloop
+
+endloop
+
+endloop

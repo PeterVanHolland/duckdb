@@ -475,6 +475,10 @@ private:
 	bool suspended = false;
 	//! The buffer a suspension waits on, a scanner suspends at most once per buffer
 	idx_t pending_buffer_idx = 0;
+
+public:
+	//! Keeps the preceding buffer cached until SetStart finishes
+	shared_ptr<CSVBufferUsage> previous_buffer_tracker;
 };
 
 } // namespace duckdb
