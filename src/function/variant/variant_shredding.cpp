@@ -105,6 +105,13 @@ static void WriteShreddedBoolean(UnifiedVariantVectorData &variant, Vector &resu
 	}
 }
 
+idx_t VariantShredding::MinimumShreddedFieldCount(idx_t object_count, idx_t field_count, idx_t value_count) {
+	if (value_count * MAX_SHREDDED_CELLS_PER_VALUE >= object_count * field_count) {
+		return 0;
+	}
+	return (object_count + MAX_SHREDDED_CELLS_PER_VALUE - 1) / MAX_SHREDDED_CELLS_PER_VALUE;
+}
+
 void VariantShredding::WriteTypedPrimitiveValues(UnifiedVariantVectorData &variant, Vector &result,
                                                  const SelectionVector &sel, const SelectionVector &value_index_sel,
                                                  const SelectionVector &result_sel, idx_t count) {

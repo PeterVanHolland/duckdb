@@ -391,12 +391,21 @@ bool VariantShreddingStats::GetShreddedTypeInternal(const VariantColumnStatsData
 
 	bool fully_consistent = !force_partial && max_count == total_value_count;
 	if (type_index == static_cast<uint8_t>(VariantLogicalType::OBJECT)) {
+		idx_t value_count = 0;
+		for (auto &entry : column.field_stats) {
+			value_count += GetColumnStats(entry.second).total_count;
+		}
+		auto minimum_field_count = VariantShredding::MinimumShreddedFieldCount(column.type_counts[type_index],
+		                                                                       column.field_stats.size(), value_count);
 		child_list_t<LogicalType> child_types;
 		case_insensitive_string_set_t field_names;
 		for (auto &entry : column.field_stats) {
 			auto &child_column = GetColumnStats(entry.second);
 			if (entry.first.Empty()) {
 				//! Do not include empty field names in the shredded type!
+				continue;
+			}
+			if (child_column.total_count < minimum_field_count) {
 				continue;
 			}
 			//! the set only refers to the name, which the stats own for as long as this runs
