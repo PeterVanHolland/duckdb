@@ -436,12 +436,13 @@ private:
 	//! -------- Functions used to figure out where lines start ---------!//
 	//! Main function, sets the correct start
 	void SetStart();
-	//! From a given initial state, it skips until we reach the until_state
-	bool SkipUntilState(CSVState initial_state, CSVState until_state, CSVIterator &current_iterator,
-	                    bool &quoted) const;
+	//! From a given initial state, it skips until we reach the until_state, or a carriage return alone on request
+	bool SkipUntilState(CSVState initial_state, CSVState until_state, CSVIterator &current_iterator, bool &quoted,
+	                    optional_ptr<bool> carriage_return_alone = nullptr) const;
 	//! If the current row we found is valid
 	bool IsRowValid(CSVIterator &current_iterator) const;
-	ValidRowInfo TryRow(CSVState state, idx_t start_pos, idx_t end_pos) const;
+	ValidRowInfo TryRow(CSVState state, idx_t start_pos, idx_t end_pos,
+	                    optional_ptr<bool> carriage_return_alone = nullptr) const;
 	static constexpr idx_t CONTEXT_SIZE = 4096;
 	//! Reads a context with the state machine and counts its rows, false when it meets an invalid state
 	bool ReplayContext(const string &context, idx_t context_pos, CSVStates &context_states, idx_t &rows) const;
@@ -449,6 +450,8 @@ private:
 	CSVStates StatesBefore(idx_t pos) const;
 	//! Whether the first byte of the scan reads differently behind an escape character or inside a delimiter
 	bool StartDependsOnState() const;
+	//! Whether the carriage return alone that a start try stopped at ends a row
+	bool StartIsCertain(idx_t start_pos, const ValidRowInfo &row, CSVStates states_before) const;
 	//! The position of a quote at the range start, else the buffer size
 	idx_t StartQuotePos() const;
 	//! Whether the bytes in front of a quote make it open a value
