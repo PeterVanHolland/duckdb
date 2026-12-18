@@ -75,7 +75,17 @@ unique_ptr<ParsedExpression> ExpressionBinder::QualifyColumnName(const ColumnRef
 	return qualifier.QualifyColumnName(col_ref, error);
 }
 
-BindResult ExpressionBinder::BindExpression(const ColumnRefExpression &col_ref_p, idx_t depth, bool root_expression) {
+BindResult ExpressionBinder::BindExpression(const ColumnRefExpression &col_ref, idx_t depth, bool root_expression) {
+	auto result = BindColumnReference(col_ref, depth, root_expression);
+	if (!result.HasError()) {
+		// also a copy for an alias or an argument, which is bound on its own, has its record
+		binder.RecordBound(col_ref.GetQueryLocation(), *result.expression);
+	}
+	return result;
+}
+
+BindResult ExpressionBinder::BindColumnReference(const ColumnRefExpression &col_ref_p, idx_t depth,
+                                                 bool root_expression) {
 	if (binder.GetBindingMode() == BindingMode::EXTRACT_NAMES ||
 	    binder.GetBindingMode() == BindingMode::EXTRACT_QUALIFIED_NAMES) {
 		return BindResult(make_uniq<BoundConstantExpression>(Value(LogicalType::SQLNULL)));

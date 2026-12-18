@@ -223,6 +223,12 @@ struct LeadingCatalogs {
 		bool catalog = true;
 		//! The candidates of the equal references that this one is computed with
 		vector<idx_t> originals;
+		//! The number of references that are no candidates and are computed with this one
+		idx_t shared = 0;
+		//! What the expression was bound to, each time it was
+		vector<unique_ptr<Expression>> resolved;
+		//! What the reference was replaced by before it was bound, which is all there is where it is only matched
+		vector<unique_ptr<ParsedExpression>> qualified;
 	};
 	//! The name of a column reference or of a function as it is written
 	static string Name(const ParsedExpression &expr);
@@ -425,6 +431,14 @@ public:
 	void RecordLeadingCatalog(const ParsedExpression &expr, bool leading_catalog);
 	//! Notes for the query of a view that a reference is folded into an equal one
 	void RecordDuplicate(QueryLocation duplicate, QueryLocation original);
+	//! Notes for the query of a view what the expression at a location was bound to, with or without its name
+	void RecordBound(QueryLocation location, const Expression &expr, bool named = true);
+	//! Notes a group or a position of the select list for an expression and everything below it
+	void RecordBound(const ParsedExpression &expr, const Expression &bound);
+	//! Notes for the query of a view what a column reference was replaced by, which has its location
+	void RecordQualified(const ParsedExpression &qualified);
+	//! Makes the candidates in a copy, as of a macro argument, candidates of their own that the first ones consist of
+	void RecordCopy(ParsedExpression &copy);
 	//! Hide the macros of enclosing WITH clauses from this binder, e.g. when it binds SQL owned by the catalog
 	void HideEnclosingScopedMacros();
 	//! Mark the calls of an expression inlined from the catalog, so that they and the macros they expand to do not see
