@@ -82,6 +82,21 @@ idx_t CSVBufferManager::KnownBufferSize(const idx_t buffer_idx) const {
 	return MinValue<idx_t>(buffer_size, file_size - buffer_start);
 }
 
+void CSVBufferManager::ReadBefore(const idx_t buffer_idx, const idx_t size, string &bytes) {
+	if (!HasKnownBufferRanges()) {
+		return;
+	}
+	const idx_t buffer_start = buffer_idx * buffer_size;
+	bytes.resize(MinValue<idx_t>(buffer_start, size));
+	shared_ptr<CSVBufferHandle> buffer_before;
+	if (bytes.size() <= buffer_size &&
+	    GetBufferResidency(buffer_idx - 1, buffer_before) == CSVBufferResidency::IN_MEMORY) {
+		memcpy(&bytes[0], buffer_before->Ptr() + buffer_before->actual_size - bytes.size(), bytes.size());
+		return;
+	}
+	file_handle->ReadAt(&bytes[0], bytes.size(), buffer_start - bytes.size());
+}
+
 idx_t CSVBufferManager::GetBufferSize() const {
 	return buffer_size;
 }
