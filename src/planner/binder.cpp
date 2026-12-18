@@ -761,6 +761,60 @@ bool Binder::HasVisibleScopedMacros() {
 void Binder::InheritScopedMacros(Binder &scope) {
 	D_ASSERT(!parent);
 	scoped_macro_scope = &scope;
+	global_binder_state->leading_catalogs = scope.global_binder_state->leading_catalogs;
+}
+
+string LeadingCatalogs::Name(const ParsedExpression &expr) {
+	if (expr.GetExpressionClass() == ExpressionClass::FUNCTION) {
+		return expr.Cast<FunctionExpression>().GetQualifiedName().ToString();
+	}
+	return expr.ToString();
+}
+
+//! A location stands for a candidate by an offset from here on and by this length, which no token of a text has
+static constexpr idx_t LEADING_CATALOG_OFFSET = idx_t(1) << 31;
+static constexpr idx_t LEADING_CATALOG_LENGTH = QueryLocation::INVALID_OFFSET - 1;
+
+QueryLocation LeadingCatalogs::Location(idx_t candidate) {
+	return QueryLocation(LEADING_CATALOG_OFFSET + candidate, LEADING_CATALOG_LENGTH);
+}
+
+optional_idx LeadingCatalogs::Find(QueryLocation location) const {
+	if (!location.IsValid() || location.Start() < LEADING_CATALOG_OFFSET || location.length != LEADING_CATALOG_LENGTH) {
+		return optional_idx();
+	}
+	auto candidate = location.Start() - LEADING_CATALOG_OFFSET;
+	return candidate < candidates.size() ? optional_idx(candidate) : optional_idx();
+}
+
+void Binder::RecordLeadingCatalog(const ParsedExpression &expr, bool leading_catalog) {
+	auto &leading_catalogs = global_binder_state->leading_catalogs;
+	if (!leading_catalogs) {
+		return;
+	}
+	auto found = leading_catalogs->Find(expr.GetQueryLocation());
+	if (!found.IsValid()) {
+		return;
+	}
+	auto &candidate = leading_catalogs->candidates[found.GetIndex()];
+	// a reference that was shortened or rewritten on the way is not the candidate any more
+	if (candidate.name != LeadingCatalogs::Name(expr)) {
+		return;
+	}
+	candidate.bound = true;
+	candidate.catalog = candidate.catalog && leading_catalog;
+}
+
+void Binder::RecordDuplicate(QueryLocation duplicate, QueryLocation original) {
+	auto &leading_catalogs = global_binder_state->leading_catalogs;
+	if (!leading_catalogs) {
+		return;
+	}
+	auto found = leading_catalogs->Find(duplicate);
+	auto found_original = leading_catalogs->Find(original);
+	if (found.IsValid() && found_original.IsValid()) {
+		leading_catalogs->candidates[found.GetIndex()].originals.push_back(found_original.GetIndex());
+	}
 }
 
 void Binder::HideEnclosingScopedMacros() {
