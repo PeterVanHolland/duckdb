@@ -400,6 +400,18 @@ static Value ConvertParquetStats(const LogicalType &type, const ParquetColumnSch
 	return ParquetStatisticsUtils::ConvertValue(type, schema_ele, stats).DefaultCastAs(LogicalType::VARCHAR);
 }
 
+//! Converts both bounds, or neither when they do not bound the values that the reader returns
+static void ConvertParquetBounds(const LogicalType &type, const ParquetColumnSchema &schema_ele, bool min_is_set,
+                                 const std::string &min, bool max_is_set, const std::string &max, Value &min_result,
+                                 Value &max_result) {
+	if (!ParquetStatisticsUtils::BoundsKeepOrder(type, schema_ele, min_is_set, min, max_is_set, max)) {
+		min_is_set = false;
+		max_is_set = false;
+	}
+	min_result = ConvertParquetStats(type, schema_ele, min_is_set, min);
+	max_result = ConvertParquetStats(type, schema_ele, max_is_set, max);
+}
+
 static Value ConvertParquetGeoStatsBBOX(const duckdb_parquet::GeospatialStatistics &stats) {
 	if (!stats.__isset.bbox) {
 		return Value(LogicalType::STRUCT({
@@ -531,18 +543,24 @@ void ParquetRowGroupMetadataProcessor::ReadRow(vector<reference<Vector>> &output
 	    col_meta.path_in_schema, ", ", [](const duckdb_parquet::ParquetString &part) { return string(part); })));
 	// type
 	output[9].get().Append(ConvertParquetElementToString(col_meta.type));
+	Value stats_min;
+	Value stats_max;
+	ConvertParquetBounds(column_type, column_schema, stats.__isset.min, stats.min, stats.__isset.max, stats.max,
+	                     stats_min, stats_max);
 	// stats_min
-	output[10].get().Append(ConvertParquetStats(column_type, column_schema, stats.__isset.min, stats.min));
+	output[10].get().Append(stats_min);
 	// stats_max
-	output[11].get().Append(ConvertParquetStats(column_type, column_schema, stats.__isset.max, stats.max));
+	output[11].get().Append(stats_max);
 	// stats_null_count
 	output[12].get().Append(ParquetElementBigint(stats.null_count, stats.__isset.null_count));
 	// stats_distinct_count
 	output[13].get().Append(ParquetElementBigint(stats.distinct_count, stats.__isset.distinct_count));
+	ConvertParquetBounds(column_type, column_schema, stats.__isset.min_value, stats.min_value, stats.__isset.max_value,
+	                     stats.max_value, stats_min, stats_max);
 	// stats_min_value
-	output[14].get().Append(ConvertParquetStats(column_type, column_schema, stats.__isset.min_value, stats.min_value));
+	output[14].get().Append(stats_min);
 	// stats_max_value
-	output[15].get().Append(ConvertParquetStats(column_type, column_schema, stats.__isset.max_value, stats.max_value));
+	output[15].get().Append(stats_max);
 	// compression
 	output[16].get().Append(ConvertParquetElementToString(col_meta.codec));
 	// encodings
@@ -1204,10 +1222,8 @@ void ParquetPageIndexProcessor::ReadRow(vector<reference<Vector>> &output, idx_t
 		auto &column_index = chunk.column_index;
 		const bool is_null_page = column_index.null_pages[page_idx];
 		null_page = Value::BOOLEAN(is_null_page);
-		min_value =
-		    ConvertParquetStats(column_schema.type, column_schema, !is_null_page, column_index.min_values[page_idx]);
-		max_value =
-		    ConvertParquetStats(column_schema.type, column_schema, !is_null_page, column_index.max_values[page_idx]);
+		ConvertParquetBounds(column_schema.type, column_schema, !is_null_page, column_index.min_values[page_idx],
+		                     !is_null_page, column_index.max_values[page_idx], min_value, max_value);
 		if (column_index.__isset.null_counts && page_idx < column_index.null_counts.size()) {
 			null_count = Value::BIGINT(column_index.null_counts[page_idx]);
 		}
