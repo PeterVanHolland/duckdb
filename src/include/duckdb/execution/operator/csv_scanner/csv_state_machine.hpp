@@ -54,6 +54,11 @@ struct CSVStates {
 		       states[0] == CSVState::DELIMITER_THIRD_BYTE;
 	}
 
+	inline bool IsDelimiterBytesCurrent() const {
+		return states[1] == CSVState::DELIMITER_FIRST_BYTE || states[1] == CSVState::DELIMITER_SECOND_BYTE ||
+		       states[1] == CSVState::DELIMITER_THIRD_BYTE;
+	}
+
 	inline bool IsDelimiter() const {
 		return states[1] == CSVState::DELIMITER;
 	}

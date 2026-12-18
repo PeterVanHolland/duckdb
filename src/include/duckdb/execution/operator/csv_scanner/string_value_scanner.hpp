@@ -425,6 +425,8 @@ private:
 	void FinishMoveToNextBuffer(shared_ptr<CSVBufferHandle> next_buffer);
 	//! Tail of the boundary chunk finalization, runs after the move past the boundary end
 	void FinishBoundaryScan(bool moved);
+	//! The file position behind the last line break and the empty lines that follow it
+	idx_t OpenRowStart() const;
 	//! Processes buffers until the chunk is full or the file ends
 	void ProcessRemainingBuffers();
 
