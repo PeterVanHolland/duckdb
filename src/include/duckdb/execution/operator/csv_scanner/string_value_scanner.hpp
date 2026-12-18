@@ -442,6 +442,17 @@ private:
 	//! If the current row we found is valid
 	bool IsRowValid(CSVIterator &current_iterator) const;
 	ValidRowInfo TryRow(CSVState state, idx_t start_pos, idx_t end_pos) const;
+	static constexpr idx_t CONTEXT_SIZE = 4096;
+	//! Reads a context with the state machine and counts its rows, false when it meets an invalid state
+	bool ReplayContext(const string &context, idx_t context_pos, CSVStates &context_states, idx_t &rows) const;
+	//! The states before a buffer position, not set when they are ambiguous
+	CSVStates StatesBefore(idx_t pos) const;
+	//! Whether the first byte of the scan reads differently behind an escape character or inside a delimiter
+	bool StartDependsOnState() const;
+	//! The position of a quote at the range start, else the buffer size
+	idx_t StartQuotePos() const;
+	//! Whether the bytes in front of a quote make it open a value
+	bool OpensValue(idx_t quote_pos) const;
 	bool FirstValueEndsOnQuote(CSVIterator iterator) const;
 
 	StringValueResult result;
