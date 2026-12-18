@@ -57,10 +57,14 @@ enum class ParquetBloomFilterHashStrategy : uint8_t { STANDARD, NORMALIZED_INTER
 struct ParquetStatisticsUtils {
 	static constexpr const char *INTERVAL_BLOOM_FILTER_KEY = "duckdb.interval_bloom_filter";
 	static constexpr const char *INTERVAL_BLOOM_FILTER_VALUE = "normalized-v1";
+	//! The first release and the first development version of DuckDB whose geometry bounding boxes cover all values
+	static constexpr idx_t RELIABLE_GEOMETRY_BOUNDS_MAJOR_VERSION = 2;
+	static constexpr idx_t RELIABLE_GEOMETRY_BOUNDS_DEV_ITERATION = 87073;
 
 	static unique_ptr<BaseStatistics> TransformColumnStatistics(const ParquetColumnSchema &reader,
 	                                                            const duckdb_parquet::ColumnChunkList &columns,
-	                                                            const ParquetOptions &parquet_options);
+	                                                            const ParquetOptions &parquet_options,
+	                                                            const duckdb_parquet::FileMetaData &file_meta_data);
 
 	//! can_have_nan is not taken from the options, as page statistics allow NaN whatever the option says
 	static unique_ptr<BaseStatistics>
@@ -75,6 +79,9 @@ struct ParquetStatisticsUtils {
 
 	static ParquetIntervalBloomFilterVersion
 	GetIntervalBloomFilterVersion(const duckdb_parquet::FileMetaData &file_meta_data);
+
+	//! Whether the writer of the file stores geometry bounding boxes that cover all values, older DuckDB does not
+	static bool HasReliableGeometryBounds(const duckdb_parquet::FileMetaData &file_meta_data);
 
 	static optional<ParquetBloomFilterHashStrategy>
 	GetBloomFilterHashStrategy(const ParquetColumnSchema &schema,
