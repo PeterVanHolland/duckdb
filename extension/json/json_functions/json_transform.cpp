@@ -37,19 +37,16 @@ JSONTransformOptions::JSONTransformOptions(bool strict_cast_p, bool error_duplic
 }
 
 //! Forward declaration for recursion
-static LogicalType StructureStringToType(yyjson_val *val, ClientContext &context,
-                                         const DecimalWidthLimit &decimal_width_limit);
+static LogicalType StructureStringToType(yyjson_val *val, const BindFunctionInput &input);
 
-static LogicalType StructureStringToTypeArray(yyjson_val *arr, ClientContext &context,
-                                              const DecimalWidthLimit &decimal_width_limit) {
+static LogicalType StructureStringToTypeArray(yyjson_val *arr, const BindFunctionInput &input) {
 	if (yyjson_arr_size(arr) != 1) {
 		throw BinderException("Too many values in array of JSON structure");
 	}
-	return LogicalType::LIST(StructureStringToType(yyjson_arr_get_first(arr), context, decimal_width_limit));
+	return LogicalType::LIST(StructureStringToType(yyjson_arr_get_first(arr), input));
 }
 
-static LogicalType StructureToTypeObject(yyjson_val *obj, ClientContext &context,
-                                         const DecimalWidthLimit &decimal_width_limit) {
+static LogicalType StructureToTypeObject(yyjson_val *obj, const BindFunctionInput &input) {
 	// STRUCT field names are case-insensitive
 	identifier_set_t names;
 	child_list_t<LogicalType> child_types;
@@ -64,7 +61,7 @@ static LogicalType StructureToTypeObject(yyjson_val *obj, ClientContext &context
 		if (!names.insert(Identifier(key_str)).second) {
 			JSONCommon::ThrowValFormatError("Duplicate keys in object in JSON structure: %s", val);
 		}
-		child_types.emplace_back(key_str, StructureStringToType(val, context, decimal_width_limit));
+		child_types.emplace_back(key_str, StructureStringToType(val, input));
 	}
 	D_ASSERT(yyjson_obj_size(obj) == names.size());
 	if (child_types.empty()) {
@@ -73,24 +70,21 @@ static LogicalType StructureToTypeObject(yyjson_val *obj, ClientContext &context
 	return LogicalType::STRUCT(child_types);
 }
 
-// the type names of the structure are bound within the decimal width limit of the bind
-static LogicalType StructureStringToType(yyjson_val *val, ClientContext &context,
-                                         const DecimalWidthLimit &decimal_width_limit) {
+static LogicalType StructureStringToType(yyjson_val *val, const BindFunctionInput &input) {
 	switch (yyjson_get_tag(val)) {
 	case YYJSON_TYPE_ARR | YYJSON_SUBTYPE_NONE:
-		return StructureStringToTypeArray(val, context, decimal_width_limit);
+		return StructureStringToTypeArray(val, input);
 	case YYJSON_TYPE_OBJ | YYJSON_SUBTYPE_NONE:
-		return StructureToTypeObject(val, context, decimal_width_limit);
+		return StructureToTypeObject(val, input);
 	case YYJSON_TYPE_STR | YYJSON_SUBTYPE_NOESC:
 	case YYJSON_TYPE_STR | YYJSON_SUBTYPE_NONE:
-		return TransformStringToLogicalType(unsafe_yyjson_get_str(val), context, &decimal_width_limit);
+		return input.ParseLogicalType(unsafe_yyjson_get_str(val));
 	default:
 		throw BinderException("invalid JSON structure");
 	}
 }
 
 static unique_ptr<FunctionData> JSONTransformBind(BindScalarFunctionInput &input) {
-	auto &context = input.GetClientContext();
 	auto &bound_function = input.GetBoundFunction();
 	auto &arguments = input.GetArguments();
 	D_ASSERT(bound_function.GetArguments().size() == 2);
@@ -105,8 +99,7 @@ static unique_ptr<FunctionData> JSONTransformBind(BindScalarFunctionInput &input
 		auto structure_string = json_structure_val->GetValueUnsafe<string_t>();
 		JSONAllocator json_allocator(Allocator::DefaultAllocator());
 		auto doc = JSONCommon::ReadDocument(structure_string, JSONCommon::READ_FLAG, json_allocator.GetYYAlc());
-		const auto decimal_width_limit = input.GetDecimalWidthLimit();
-		bound_function.SetReturnType(StructureStringToType(doc->root, context, decimal_width_limit));
+		bound_function.SetReturnType(StructureStringToType(doc->root, input));
 	}
 	return make_uniq<VariableReturnBindData>(bound_function.GetReturnType());
 }
@@ -1271,32 +1264,29 @@ static void TransformFunction(DataChunk &args, ExpressionState &state, Vector &r
 	JSONAllocator::AddBuffer(result, alc);
 }
 
+template <bool strict>
 static void GetTransformFunctionInternal(ScalarFunctionSet &set, const LogicalType &input_type) {
-	ScalarFunction fun({}, LogicalType::ANY, TransformFunction<false>, JSONTransformBind, nullptr,
+	ScalarFunction fun({}, LogicalType::ANY, TransformFunction<strict>, JSONTransformBind, nullptr,
 	                   JSONFunctionLocalState::Init);
 	fun.GetSignature().AddParameter("json", input_type).AddParameter("structure", LogicalType::VARCHAR);
+	// a deserialized plan has no query to bind the type names of the structure in
+	fun.SetSerializeCallback(VariableReturnBindData::Serialize);
+	fun.SetDeserializeCallback(VariableReturnBindData::Deserialize);
 	set.AddFunction(fun);
 }
 
 ScalarFunctionSet JSONFunctions::GetTransformFunction() {
 	ScalarFunctionSet set("json_transform");
-	GetTransformFunctionInternal(set, LogicalType::VARCHAR);
-	GetTransformFunctionInternal(set, LogicalType::JSON());
+	GetTransformFunctionInternal<false>(set, LogicalType::VARCHAR);
+	GetTransformFunctionInternal<false>(set, LogicalType::JSON());
 	set.SetFallible();
 	return set;
 }
 
-static void GetTransformStrictFunctionInternal(ScalarFunctionSet &set, const LogicalType &input_type) {
-	ScalarFunction fun({}, LogicalType::ANY, TransformFunction<true>, JSONTransformBind, nullptr,
-	                   JSONFunctionLocalState::Init);
-	fun.GetSignature().AddParameter("json", input_type).AddParameter("structure", LogicalType::VARCHAR);
-	set.AddFunction(fun);
-}
-
 ScalarFunctionSet JSONFunctions::GetTransformStrictFunction() {
 	ScalarFunctionSet set("json_transform_strict");
-	GetTransformStrictFunctionInternal(set, LogicalType::VARCHAR);
-	GetTransformStrictFunctionInternal(set, LogicalType::JSON());
+	GetTransformFunctionInternal<true>(set, LogicalType::VARCHAR);
+	GetTransformFunctionInternal<true>(set, LogicalType::JSON());
 	set.SetFallible();
 	return set;
 }
