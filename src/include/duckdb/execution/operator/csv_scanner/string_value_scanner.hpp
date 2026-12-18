@@ -207,6 +207,9 @@ public:
 
 	const char *buffer_ptr;
 	idx_t buffer_size;
+	//! The buffer that holds the scanner's position
+	const char *scan_buffer_ptr;
+	idx_t scan_buffer_size;
 	idx_t position_before_comment;
 
 	//! CSV Options that impact the parsing
@@ -312,6 +315,8 @@ public:
 	inline void SkipValueInternal();
 	//! Moves last_position past the newline that ends the row at buffer_pos
 	inline void SetLastPositionAfterNewline(idx_t buffer_pos);
+	//! The length of the line break at a carriage return of a \r\n file, one byte when no line feed follows
+	inline idx_t CarriageReturnBytes(idx_t buffer_pos) const;
 	//! Keeps the position of the current row for the error messages of Flush
 	inline void StoreLinePosition();
 	//! Marks the columns of a borked row that were never written as NULL
@@ -431,12 +436,26 @@ private:
 	//! -------- Functions used to figure out where lines start ---------!//
 	//! Main function, sets the correct start
 	void SetStart();
-	//! From a given initial state, it skips until we reach the until_state
-	bool SkipUntilState(CSVState initial_state, CSVState until_state, CSVIterator &current_iterator,
-	                    bool &quoted) const;
+	//! From a given initial state, it skips until we reach the until_state, or a carriage return alone on request
+	bool SkipUntilState(CSVState initial_state, CSVState until_state, CSVIterator &current_iterator, bool &quoted,
+	                    optional_ptr<bool> carriage_return_alone = nullptr) const;
 	//! If the current row we found is valid
 	bool IsRowValid(CSVIterator &current_iterator) const;
-	ValidRowInfo TryRow(CSVState state, idx_t start_pos, idx_t end_pos) const;
+	ValidRowInfo TryRow(CSVState state, idx_t start_pos, idx_t end_pos,
+	                    optional_ptr<bool> carriage_return_alone = nullptr) const;
+	static constexpr idx_t CONTEXT_SIZE = 4096;
+	//! Reads a context with the state machine and counts its rows, false when it meets an invalid state
+	bool ReplayContext(const string &context, idx_t context_pos, CSVStates &context_states, idx_t &rows) const;
+	//! The states before a buffer position, not set when they are ambiguous
+	CSVStates StatesBefore(idx_t pos) const;
+	//! Whether the first byte of the scan reads differently behind an escape character or inside a delimiter
+	bool StartDependsOnState() const;
+	//! Whether the carriage return alone that a start try stopped at ends a row
+	bool StartIsCertain(idx_t start_pos, const ValidRowInfo &row, CSVStates states_before) const;
+	//! The position of a quote at the range start, else the buffer size
+	idx_t StartQuotePos() const;
+	//! Whether the bytes in front of a quote make it open a value
+	bool OpensValue(idx_t quote_pos) const;
 	bool FirstValueEndsOnQuote(CSVIterator iterator) const;
 
 	StringValueResult result;

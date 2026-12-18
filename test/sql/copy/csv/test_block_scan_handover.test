@@ -131,6 +131,7 @@ SELECT replace(a, chr(13), '<CR>'), replace(replace(b, chr(13), '<CR>'), chr(10)
 3	c
 4	d
 5	e
+6	f
 7	g
 
 # too few and too many columns with null_padding
