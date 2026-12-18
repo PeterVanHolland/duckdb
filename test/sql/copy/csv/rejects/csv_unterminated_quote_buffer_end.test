@@ -5,16 +5,16 @@
 # the last line opens a quote that the file never closes, the second buffer starts at its escaped quote
 statement ok
 COPY (SELECT ('1' || chr(10) || '2' || chr(10) || '"1""2')::BLOB)
-TO '__TEST_DIR__/open_quote_escape.csv' (FORMAT BLOB)
+TO '{TEST_DIR}/open_quote_escape.csv' (FORMAT BLOB)
 
 # a value with text behind its quote in front of the open quote
 statement ok
-COPY (SELECT ('1,1' || chr(10) || '"a"x,"b')::BLOB) TO '__TEST_DIR__/open_quote_second_column.csv' (FORMAT BLOB)
+COPY (SELECT ('1,1' || chr(10) || '"a"x,"b')::BLOB) TO '{TEST_DIR}/open_quote_second_column.csv' (FORMAT BLOB)
 
 foreach parallel true false
 
 query I
-SELECT * FROM read_csv('__TEST_DIR__/open_quote_escape.csv', auto_detect=false, header=false, new_line='\n',
+SELECT * FROM read_csv('{TEST_DIR}/open_quote_escape.csv', auto_detect=false, header=false, new_line='\n',
 quote='"', escape='"', columns={'a': 'INTEGER'}, max_line_size=6, buffer_size=6, strict_mode=true,
 store_rejects=true, parallel={parallel}) ORDER BY ALL
 ----
@@ -35,7 +35,7 @@ DROP TABLE reject_scans
 
 # the open quote of another column of the line is an error of its own
 query II
-SELECT * FROM read_csv('__TEST_DIR__/open_quote_second_column.csv', auto_detect=false, header=false,
+SELECT * FROM read_csv('{TEST_DIR}/open_quote_second_column.csv', auto_detect=false, header=false,
 new_line='\n', quote='"', escape='"', columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, strict_mode=true,
 store_rejects=true, parallel={parallel})
 ----
