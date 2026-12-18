@@ -246,3 +246,52 @@ TEST_CASE("Constant-folded integers keep their type with a remote catalog attach
 	REQUIRE(StringUtil::Contains(pushed_nodes[0], "true AS t"));
 	REQUIRE(StringUtil::Contains(pushed_nodes[0], "(1.5 + sm) AS d"));
 }
+
+TEST_CASE("An integer variable is bound the same with a remote catalog attached", "[api]") {
+	DBConfig config;
+	StorageExtension::Register(config, "test_pushdown", make_shared_ptr<TestPushdownStorageExtension>());
+	DuckDB db(nullptr, &config);
+	Connection con(db);
+
+	REQUIRE_NO_FAIL(con.Query("ATTACH 'test' AS s (TYPE test_pushdown)"));
+	const string columns = "SELECT 32767::SMALLINT AS sm, 1::SMALLINT AS one";
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE fold_variables AS " + columns));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE s.fold_variables AS " + columns));
+	REQUIRE_NO_FAIL(con.Query("SET VARIABLE big_variable = 1::BIGINT"));
+
+	// the variable is a literal for the binder, on the local table and on the remote one
+	pushed_nodes.clear();
+	for (auto &table : {"fold_variables", "s.fold_variables"}) {
+		auto from = " FROM " + string(table);
+		auto result = con.Query("SELECT typeof(getvariable('big_variable') + sm), "
+		                        "(getvariable('big_variable') + one)::BIT::VARCHAR, "
+		                        "typeof(coalesce(getvariable('big_variable'), sm))" +
+		                        from);
+		REQUIRE(CHECK_COLUMN(result, 0, {"SMALLINT"}));
+		REQUIRE(CHECK_COLUMN(result, 1, {"0000000000000010"}));
+		REQUIRE(CHECK_COLUMN(result, 2, {"SMALLINT"}));
+		result = con.Query("SELECT getvariable('big_variable') + sm" + from);
+		REQUIRE(result->HasError());
+		REQUIRE(StringUtil::Contains(result->GetError(), "Overflow in addition of INT16"));
+		result = con.Query("SELECT one" + from + " WHERE getvariable('big_variable') + one = 2");
+		REQUIRE(CHECK_COLUMN(result, 0, {1}));
+		// also through an alias of the select list
+		result = con.Query("SELECT getvariable('big_variable') AS v, typeof(v), typeof(v + one)" + from);
+		REQUIRE(CHECK_COLUMN(result, 0, {1}));
+		REQUIRE(CHECK_COLUMN(result, 1, {"BIGINT"}));
+		REQUIRE(CHECK_COLUMN(result, 2, {"SMALLINT"}));
+	}
+	REQUIRE(pushed_nodes.empty());
+
+	// a value that has a literal of its type, and a NULL, are folded
+	REQUIRE_NO_FAIL(con.Query("SET VARIABLE int_variable = 1"));
+	REQUIRE_NO_FAIL(con.Query("SET VARIABLE wide_variable = 3000000000"));
+	REQUIRE_NO_FAIL(con.Query("SET VARIABLE null_variable = NULL::BIGINT"));
+	auto result = con.Query("SELECT getvariable('int_variable') + sm AS a, getvariable('wide_variable') + sm AS b, "
+	                        "getvariable('null_variable') + sm AS c FROM s.fold_variables");
+	REQUIRE(CHECK_COLUMN(result, 0, {"pushed"}));
+	REQUIRE(pushed_nodes.size() == 1);
+	REQUIRE(StringUtil::Contains(pushed_nodes[0], "(1 + sm) AS a"));
+	REQUIRE(StringUtil::Contains(pushed_nodes[0], "(3000000000 + sm) AS b"));
+	REQUIRE(StringUtil::Contains(pushed_nodes[0], "(CAST(NULL AS BIGINT) + sm) AS c"));
+}
