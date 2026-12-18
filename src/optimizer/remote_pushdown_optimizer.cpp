@@ -1207,6 +1207,17 @@ RemotePushdownOptimizer::TryConstantFold(unique_ptr<ParsedExpression> &expr) {
 		return ConstantFoldResult::FOLD_ERROR;
 	}
 	auto folded = ConstantExpression::FromValue(fold_result);
+	if (bound_expr->GetExpressionClass() != ExpressionClass::BOUND_CONSTANT &&
+	    folded->GetExpressionClass() == ExpressionClass::CONSTANT && fold_result.type().IsIntegral()) {
+		// a bare integer literal would take the type of the operand beside it
+		folded = make_uniq<CastExpression>(fold_result.type(), std::move(folded));
+	}
+	if (bound_expr->GetExpressionClass() == ExpressionClass::BOUND_CONSTANT &&
+	    folded->GetExpressionClass() != ExpressionClass::CONSTANT &&
+	    ExpressionBinder::GetExpressionReturnType(*bound_expr) != bound_expr->GetReturnType()) {
+		// the binder reads the constant as a literal, the folded expression has a fixed type
+		return ConstantFoldResult::FOLD_CHANGES_BINDING;
+	}
 	// preserve the name DuckDB would generate for the original expression
 	folded->SetAlias(expr->GetAlias().empty() ? Identifier(expr->ToString()) : expr->GetAlias());
 	folded->SetQueryLocation(expr->GetQueryLocation());
@@ -1294,6 +1305,8 @@ CatalogPushdownResult RemotePushdownOptimizer::FoldExpression(unique_ptr<ParsedE
 		switch (TryConstantFold(expr)) {
 		case ConstantFoldResult::FOLD_ERROR:
 			// evaluating is guaranteed to fail - keep the query local so the user sees DuckDB's error
+		case ConstantFoldResult::FOLD_CHANGES_BINDING:
+			// keep the query local so that the binder sees the expression itself
 			return CatalogPushdownResult::Unknown();
 		case ConstantFoldResult::NOT_FOLDABLE:
 			// binding did not succeed after all - process the expression without re-attempting the fold
