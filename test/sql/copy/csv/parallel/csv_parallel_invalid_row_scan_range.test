@@ -1,0 +1,167 @@
+# name: test/sql/copy/csv/parallel/csv_parallel_invalid_row_scan_range.test
+# description: A row with text behind a closing quote does not end the scan range of a parallel read or extend it
+# group: [parallel]
+
+statement ok
+SET threads=4
+
+# two such rows lie inside a scan range
+statement ok
+COPY (SELECT encode(repeat('1234;7' || chr(10), 100) || '"a"x;7' || chr(10) || repeat('1234;7' || chr(10), 100) ||
+    '"b"y;7' || chr(10) || repeat('1234;7' || chr(10), 1400) || '8;9' || chr(10)))
+    TO '{TEST_DIR}/invalid_row_inside_range.csv' (FORMAT BLOB)
+
+foreach options ignore_errors=true store_rejects=true ignore_errors=true,parallel=false
+
+query II
+SELECT count(*), count(*) FILTER (a = '8' AND b = '9')
+FROM read_csv('{TEST_DIR}/invalid_row_inside_range.csv', auto_detect=false, delim=';', quote='"', escape='"',
+    new_line='\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size=4096, {options})
+----
+1601	1
+
+endloop
+
+query IIII
+SELECT count(*), min(line), max(line), min(csv_line) FROM reject_errors
+----
+2	101	202	"a"x;7
+
+statement ok
+TRUNCATE reject_errors
+
+# more rows than a chunk holds follow the row in its range
+statement ok
+COPY (SELECT encode(repeat('1234;7' || chr(10), 10) || '"a"x;7' || chr(10) || repeat('1234;7' || chr(10), 5000) ||
+    '8;9' || chr(10))) TO '{TEST_DIR}/invalid_row_in_front_of_chunks.csv' (FORMAT BLOB)
+
+foreach options ignore_errors=true store_rejects=true ignore_errors=true,parallel=false
+
+query II
+SELECT count(*), count(*) FILTER (a = '8' AND b = '9')
+FROM read_csv('{TEST_DIR}/invalid_row_in_front_of_chunks.csv', auto_detect=false, delim=';', quote='"', escape='"',
+    new_line='\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, {options})
+----
+5011	1
+
+endloop
+
+statement ok
+TRUNCATE reject_errors
+
+# the row is the first one that the scanner of a range reads
+statement ok
+COPY (SELECT encode(repeat('1234;7' || chr(10), 586) || '"a"x;7' || chr(10) || repeat('1234;7' || chr(10), 1500) ||
+    '8;9' || chr(10))) TO '{TEST_DIR}/invalid_row_at_range_start.csv' (FORMAT BLOB)
+
+foreach options ignore_errors=true store_rejects=true ignore_errors=true,parallel=false
+
+query II
+SELECT count(*), count(*) FILTER (a = '8' AND b = '9')
+FROM read_csv('{TEST_DIR}/invalid_row_at_range_start.csv', auto_detect=false, delim=';', quote='"', escape='"',
+    new_line='\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size=4096, {options})
+----
+2087	1
+
+endloop
+
+# the row ends where a range inside a buffer ends, the row behind it belongs to the same scanner
+statement ok
+COPY (SELECT encode(repeat('1234;7' || chr(10), 584) || '"a"x;77' || chr(10) || '5;6' || chr(10) ||
+    repeat('1234;7' || chr(10), 100) || '8;9' || chr(10))) TO '{TEST_DIR}/invalid_row_ends_range.csv' (FORMAT BLOB)
+
+foreach options ignore_errors=true store_rejects=true ignore_errors=true,parallel=false
+
+query III
+SELECT count(*), count(*) FILTER (a = '5' AND b = '6'), count(*) FILTER (a = '8' AND b = '9')
+FROM read_csv('{TEST_DIR}/invalid_row_ends_range.csv', auto_detect=false, delim=';', quote='"', escape='"',
+    new_line='\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size=16384, max_line_size=4096,
+    {options})
+----
+686	1	1
+
+endloop
+
+# the row ends where a buffer ends, the rows behind it belong to the next scanner
+statement ok
+TRUNCATE reject_errors
+
+statement ok
+COPY (SELECT encode(repeat('1234;7' || chr(13) || chr(10), 1022) || '12345;7890' || chr(13) || chr(10) || '";"x' ||
+    chr(13) || chr(10) || 'a;b"' || chr(13) || chr(10) || '8;9' || chr(13) || chr(10)))
+    TO '{TEST_DIR}/invalid_row_ends_buffer.csv' (FORMAT BLOB)
+
+foreach options ignore_errors=true store_rejects=true ignore_errors=true,parallel=false
+
+query III
+SELECT count(*), count(*) FILTER (a = 'a' AND b = 'b"'), count(*) FILTER (a = '8' AND b = '9')
+FROM read_csv('{TEST_DIR}/invalid_row_ends_buffer.csv', auto_detect=false, delim=';', quote='"', escape='"',
+    new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size=4096, {options})
+----
+1025	1	1
+
+endloop
+
+query II
+SELECT count(*), count(DISTINCT line) FROM reject_errors
+----
+2	1
+
+# the text behind the quote lies in front of a range end and the rest of the row behind it
+foreach sizes buffer_size=4096 buffer_size=16384,max_line_size=4096
+
+statement ok
+COPY (SELECT encode(repeat('1234;7' || chr(10), 584) || '"a"x;7654321' || chr(10) || '5;6' || chr(10) ||
+    repeat('1234;7' || chr(10), 100) || '8;9' || chr(10))) TO '{TEST_DIR}/invalid_row_over_range_end.csv' (FORMAT BLOB)
+
+foreach options ignore_errors=true store_rejects=true ignore_errors=true,parallel=false
+
+query III
+SELECT count(*), count(*) FILTER (a = '5' AND b = '6'), count(*) FILTER (a = '8' AND b = '9')
+FROM read_csv('{TEST_DIR}/invalid_row_over_range_end.csv', auto_detect=false, delim=';', quote='"', escape='"',
+    new_line='\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, {sizes}, {options})
+----
+686	1	1
+
+endloop
+
+endloop
+
+# a line with text behind a quote inside a quoted value does not make the line behind it a row
+statement ok
+COPY (SELECT encode(repeat('1234;7' || chr(10), 584) || '"prefixxx' || chr(10) || '""a""x;7' || chr(10) || '5;6' ||
+    chr(10) || 'suffix";9' || chr(10) || '8;9' || chr(10)))
+    TO '{TEST_DIR}/invalid_line_in_quoted_value.csv' (FORMAT BLOB)
+
+foreach options ignore_errors=true store_rejects=true ignore_errors=true,parallel=false
+
+query III
+SELECT count(*), count(*) FILTER (a = '5' AND b = '6'), count(*) FILTER (a = '8' AND b = '9')
+FROM read_csv('{TEST_DIR}/invalid_line_in_quoted_value.csv', auto_detect=false, delim=';', quote='"', escape='"',
+    new_line='\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size=16384, max_line_size=4096,
+    {options})
+----
+586	0	1
+
+endloop
+
+# rows with errors fill a chunk and a range, the row behind the range belongs to the same scanner
+foreach first_row "a"x;7 oops;7
+
+statement ok
+COPY (SELECT encode('{first_row}' || chr(10) || repeat('oops;7' || chr(10), 2047) || '5;6' || chr(10) || '8;9' ||
+    chr(10))) TO '{TEST_DIR}/error_rows_fill_range.csv' (FORMAT BLOB)
+
+foreach options ignore_errors=true store_rejects=true ignore_errors=true,parallel=false
+
+query III
+SELECT count(*), count(*) FILTER (a = 5), count(*) FILTER (a = 8)
+FROM read_csv('{TEST_DIR}/error_rows_fill_range.csv', auto_detect=false, delim=';', quote='"', escape='"',
+    new_line='\n', header=false, columns={'a': 'INTEGER', 'b': 'INTEGER'}, buffer_size=57344, max_line_size=14336,
+    {options})
+----
+2	1	1
+
+endloop
+
+endloop

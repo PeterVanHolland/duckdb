@@ -9,18 +9,22 @@
 #pragma once
 
 #include "duckdb/common/map.hpp"
+#include "duckdb/common/optional_ptr.hpp"
 #include "duckdb/common/typedefs.hpp"
 #include "duckdb/common/string.hpp"
 #include "duckdb/common/vector.hpp"
+#include "duckdb/execution/operator/csv_scanner/csv_state_machine.hpp"
 
 namespace duckdb {
 
 //! Information used to validate
 struct ValidatorLine {
-	ValidatorLine(idx_t start_pos_p, idx_t end_pos_p) : start_pos(start_pos_p), end_pos(end_pos_p) {
+	ValidatorLine(idx_t start_pos_p, idx_t end_pos_p, CSVStates end_states_p)
+	    : start_pos(start_pos_p), end_pos(end_pos_p), end_states(end_states_p) {
 	}
 	const idx_t start_pos;
 	const idx_t end_pos;
+	const CSVStates end_states;
 };
 
 struct ThreadLines {
@@ -29,6 +33,8 @@ struct ThreadLines {
 	void Verify() const;
 
 	void Insert(idx_t thread, ValidatorLine line_info);
+	//! The line of a thread that has finished
+	optional_ptr<const ValidatorLine> GetLine(idx_t thread) const;
 
 	string Print() const;
 
@@ -47,6 +53,7 @@ struct CSVValidator {
 
 	//! Inserts line_info to a given thread index
 	void Insert(idx_t thread, ValidatorLine line_info);
+	optional_ptr<const ValidatorLine> GetLine(idx_t thread) const;
 
 	string Print() const;
 

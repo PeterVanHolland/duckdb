@@ -503,7 +503,9 @@ static void ReadSingleCSVFileFunction(ClientContext &context, TableFunctionInput
 		}
 		// this part of the file is done - grab the next one
 		lock_guard<mutex> guard(gstate.lock);
-		gstate.state.FinishScan(std::move(lstate.state.csv_reader));
+		if (gstate.state.FinishClaim(lstate.state)) {
+			continue;
+		}
 		lstate.state.claim_state = CSVLocalState::ClaimState::IDLE;
 	}
 }
