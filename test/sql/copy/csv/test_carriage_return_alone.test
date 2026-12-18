@@ -1,0 +1,246 @@
+# name: test/sql/copy/csv/test_carriage_return_alone.test
+# description: A lenient read of a \r\n file starts the line behind a carriage return alone at its first byte
+# group: [csv]
+
+statement ok
+SET VARIABLE cr = chr(13)
+
+statement ok
+SET VARIABLE crlf = chr(13) || chr(10)
+
+# the row 3;4 ends at a carriage return alone
+statement ok
+COPY (SELECT ('1;2' || getvariable('crlf') || '3;4' || getvariable('cr') || '5;6' || getvariable('crlf') || '7;8' ||
+    getvariable('crlf'))::BLOB) TO '{TEST_DIR}/carriage_return_row_end.csv' (FORMAT BLOB)
+
+query II
+SELECT a, b FROM read_csv('{TEST_DIR}/carriage_return_row_end.csv', auto_detect=false, delim=';', quote='', escape='',
+    new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, strict_mode=false)
+----
+1	2
+3	4
+5	6
+7	8
+
+# the sniffer reads the same rows
+query II
+SELECT * FROM read_csv('{TEST_DIR}/carriage_return_row_end.csv', new_line='\r\n', header=false, strict_mode=false)
+----
+1	2
+3	4
+5	6
+7	8
+
+# a strict read refuses the file
+statement error
+SELECT count(*) FROM read_csv('{TEST_DIR}/carriage_return_row_end.csv', auto_detect=false, delim=';', quote='',
+    escape='', new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'})
+----
+The CSV Parser state machine reached an invalid state
+
+# every position of a buffer end
+loop buffer_size 6 22
+
+query II
+SELECT a, b FROM read_csv('{TEST_DIR}/carriage_return_row_end.csv', auto_detect=false, delim=';', quote='', escape='',
+    new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, strict_mode=false, max_line_size=5,
+    buffer_size={buffer_size}, parallel=false)
+----
+1	2
+3	4
+5	6
+7	8
+
+endloop
+
+# rows that cross a buffer end and end at a carriage return alone
+statement ok
+COPY (SELECT ('12;3456' || getvariable('cr') || '7890;12' || getvariable('cr') || '345;678' ||
+    getvariable('crlf'))::BLOB) TO '{TEST_DIR}/carriage_return_long_rows.csv' (FORMAT BLOB)
+
+loop buffer_size 10 28
+
+query II
+SELECT a, b FROM read_csv('{TEST_DIR}/carriage_return_long_rows.csv', auto_detect=false, delim=';', quote='',
+    escape='', new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, strict_mode=false,
+    max_line_size=9, buffer_size={buffer_size}, parallel=false)
+----
+12	3456
+7890	12
+345	678
+
+endloop
+
+# a carriage return alone and a \r\n are two line breaks, at the start of a line and behind a row
+statement ok
+COPY (SELECT ('1;2' || getvariable('crlf') || getvariable('cr') || getvariable('crlf') || '5;6' ||
+    getvariable('cr') || getvariable('crlf') || '7;8' || getvariable('crlf'))::BLOB)
+    TO '{TEST_DIR}/carriage_return_doubled.csv' (FORMAT BLOB)
+
+query III
+SELECT a, b, length(a) FROM read_csv('{TEST_DIR}/carriage_return_doubled.csv', auto_detect=false, delim=';', quote='',
+    escape='', new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, strict_mode=false)
+----
+1	2	1
+5	6	1
+7	8	1
+
+# a carriage return alone as an empty line, the row behind it keeps its first byte and its size
+statement ok
+COPY (SELECT ('1;2' || getvariable('crlf') || getvariable('cr') || '12345;6' || getvariable('crlf'))::BLOB)
+    TO '{TEST_DIR}/carriage_return_empty_line.csv' (FORMAT BLOB)
+
+query II
+SELECT a, b FROM read_csv('{TEST_DIR}/carriage_return_empty_line.csv', auto_detect=false, delim=';', quote='',
+    escape='', new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, strict_mode=false,
+    max_line_size=8, parallel=false)
+----
+1	2
+12345	6
+
+statement error
+SELECT count(*) FROM read_csv('{TEST_DIR}/carriage_return_empty_line.csv', auto_detect=false, delim=';', quote='',
+    escape='', new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, strict_mode=false,
+    max_line_size=7, parallel=false)
+----
+Maximum line size of 7 bytes exceeded
+
+# an empty line that is a carriage return alone or follows one, at every position of a buffer end
+statement ok
+COPY (SELECT ('aaaa' || getvariable('cr') || getvariable('cr') || 'bbb' || getvariable('crlf'))::BLOB)
+    TO '{TEST_DIR}/carriage_return_twice.csv' (FORMAT BLOB)
+
+statement ok
+COPY (SELECT ('aaaa' || getvariable('crlf') || getvariable('cr') || 'bbb' || getvariable('crlf'))::BLOB)
+    TO '{TEST_DIR}/carriage_return_behind_line_break.csv' (FORMAT BLOB)
+
+foreach file carriage_return_twice carriage_return_behind_line_break
+
+loop buffer_size 6 14
+
+query I
+SELECT a FROM read_csv('{TEST_DIR}/{file}.csv', auto_detect=false, delim=';', quote='', escape='', new_line='\r\n',
+    header=false, columns={'a': 'VARCHAR'}, strict_mode=false, max_line_size=4, buffer_size={buffer_size},
+    parallel=false)
+----
+aaaa
+NULL
+bbb
+
+endloop
+
+endloop
+
+# a strict file with an empty line, at every position of a buffer end
+statement ok
+COPY (SELECT ('aaaa' || getvariable('crlf') || getvariable('crlf') || 'bbb' || getvariable('crlf'))::BLOB)
+    TO '{TEST_DIR}/carriage_return_strict_empty_line.csv' (FORMAT BLOB)
+
+loop buffer_size 6 16
+
+query I
+SELECT a FROM read_csv('{TEST_DIR}/carriage_return_strict_empty_line.csv', auto_detect=false, delim=';', quote='',
+    escape='', new_line='\r\n', header=false, columns={'a': 'VARCHAR'}, max_line_size=4,
+    buffer_size={buffer_size}, parallel=false)
+----
+aaaa
+NULL
+bbb
+
+endloop
+
+# a scan range ends between the carriage return alone and the \r\n
+statement ok
+SET threads=4
+
+statement ok
+COPY (SELECT ('abc;def' || getvariable('cr') || getvariable('crlf') || 'ghi;jkl' || getvariable('crlf'))::BLOB)
+    TO '{TEST_DIR}/carriage_return_range_end.csv' (FORMAT BLOB)
+
+query II
+SELECT a, b FROM read_csv('{TEST_DIR}/carriage_return_range_end.csv', auto_detect=false, delim=';', quote='',
+    escape='', new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, strict_mode=false,
+    max_line_size=8, buffer_size=32)
+----
+abc	def
+ghi	jkl
+
+# in a file of one column the empty line between them is a row
+statement ok
+COPY (SELECT ('a' || getvariable('cr') || 'b' || getvariable('cr') || getvariable('crlf') || 'c' ||
+    getvariable('crlf'))::BLOB) TO '{TEST_DIR}/carriage_return_one_column.csv' (FORMAT BLOB)
+
+query I
+SELECT a FROM read_csv('{TEST_DIR}/carriage_return_one_column.csv', auto_detect=false, delim=';', quote='', escape='',
+    new_line='\r\n', header=false, columns={'a': 'VARCHAR'}, strict_mode=false)
+----
+a
+b
+NULL
+c
+
+# the line behind it starts with a delimiter, of one byte and of two
+statement ok
+COPY (SELECT ('1;2' || getvariable('cr') || ';6' || getvariable('crlf') || ';' || getvariable('cr') || ';8' ||
+    getvariable('cr'))::BLOB) TO '{TEST_DIR}/carriage_return_delimiter.csv' (FORMAT BLOB)
+
+query II
+SELECT a, b FROM read_csv('{TEST_DIR}/carriage_return_delimiter.csv', auto_detect=false, delim=';', quote='',
+    escape='', new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, strict_mode=false)
+----
+1	2
+NULL	6
+NULL	NULL
+NULL	8
+
+statement error
+SELECT count(*) FROM read_csv('{TEST_DIR}/carriage_return_delimiter.csv', auto_detect=false, delim=';', quote='',
+    escape='', new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'})
+----
+The CSV Parser state machine reached an invalid state
+
+statement ok
+COPY (SELECT ('1;;2' || getvariable('cr') || ';;6' || getvariable('crlf') || '7;;8' || getvariable('cr') || '9;;0' ||
+    getvariable('crlf'))::BLOB) TO '{TEST_DIR}/carriage_return_delimiter_two_bytes.csv' (FORMAT BLOB)
+
+query II
+SELECT a, b FROM read_csv('{TEST_DIR}/carriage_return_delimiter_two_bytes.csv', auto_detect=false, delim=';;',
+    quote='', escape='', new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, strict_mode=false)
+----
+1	2
+NULL	6
+7	8
+9	0
+
+# it ends a comment and follows a quoted value
+statement ok
+COPY (SELECT ('1;2' || getvariable('crlf') || '#c' || getvariable('cr') || '5;6' || getvariable('crlf') || '7;"8"' ||
+    getvariable('cr') || '9;0' || getvariable('crlf'))::BLOB) TO '{TEST_DIR}/carriage_return_comment.csv'
+    (FORMAT BLOB)
+
+query II
+SELECT a, b FROM read_csv('{TEST_DIR}/carriage_return_comment.csv', auto_detect=false, delim=';', quote='"',
+    escape='"', comment='#', new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'},
+    strict_mode=false)
+----
+1	2
+5	6
+7	8
+9	0
+
+# a delimiter that is a line feed or a carriage return stays a line break
+statement ok
+COPY (SELECT ('a' || getvariable('crlf') || 'b' || getvariable('crlf'))::BLOB)
+    TO '{TEST_DIR}/carriage_return_line_break_delimiter.csv' (FORMAT BLOB)
+
+foreach delimiter chr(10) chr(13)
+
+query I
+SELECT a FROM read_csv('{TEST_DIR}/carriage_return_line_break_delimiter.csv', auto_detect=false, delim={delimiter},
+    quote='', escape='', new_line='\r\n', header=false, columns={'a': 'VARCHAR'}, strict_mode=false,
+    parallel=false)
+----
+a
+b
+
+endloop
