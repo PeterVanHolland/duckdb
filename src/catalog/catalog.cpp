@@ -1057,6 +1057,13 @@ CatalogEntryLookup Catalog::TryLookupEntry(CatalogTransaction transaction, const
 	if (!SupportsSchemaPath(lookup_info.GetQualifiedName(), lookup_info.GetCatalogType())) {
 		return {nullptr, nullptr, ErrorData()};
 	}
+	auto type = lookup_info.GetCatalogType();
+	if (lookup_info.GetAtClause() && !SupportsTimeTravel() && type != CatalogType::TABLE_ENTRY &&
+	    type != CatalogType::VIEW_ENTRY) {
+		// a catalog without time travel has one version of its functions and types
+		EntryLookupInfo current_lookup(type, lookup_info.GetQualifiedName(), lookup_info.GetErrorContext());
+		return TryLookupEntryInternal(transaction, current_lookup);
+	}
 	return TryLookupEntryInternal(transaction, lookup_info);
 }
 
