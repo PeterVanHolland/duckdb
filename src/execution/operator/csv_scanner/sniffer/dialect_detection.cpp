@@ -219,6 +219,8 @@ void CSVSniffer::AnalyzeDialectCandidate(unique_ptr<ColumnCountScanner> scanner,
 	auto &sniffed_column_counts = scanner->ParseChunk();
 	idx_t dirty_notes = 0;
 	idx_t dirty_notes_minus_comments = 0;
+	// The dirty notes that skip counts, a line that starts with a comment is none of them
+	idx_t dirty_notes_to_skip = 0;
 	idx_t empty_lines = 0;
 	if (sniffed_column_counts.error) {
 		if (!scanner->error_handler->HasError(MAXIMUM_LINE_SIZE)) {
@@ -240,6 +242,7 @@ void CSVSniffer::AnalyzeDialectCandidate(unique_ptr<ColumnCountScanner> scanner,
 	}
 	idx_t padding_count = 0;
 	idx_t comment_rows = 0;
+	idx_t comment_line_rows = 0;
 	idx_t ignored_rows = 0;
 	const bool allow_padding = options.null_padding;
 	bool first_valid = false;
@@ -264,6 +267,9 @@ void CSVSniffer::AnalyzeDialectCandidate(unique_ptr<ColumnCountScanner> scanner,
 		}
 		if (sniffed_column_counts[row].is_comment) {
 			comment_rows++;
+			if (sniffed_column_counts[row].comment_starts_line) {
+				comment_line_rows++;
+			}
 		} else if (sniffed_column_counts[row].last_value_always_empty &&
 		           sniffed_column_counts[row].number_of_columns ==
 		               sniffed_column_counts[header_idx].number_of_columns + 1) {
@@ -285,6 +291,7 @@ void CSVSniffer::AnalyzeDialectCandidate(unique_ptr<ColumnCountScanner> scanner,
 			dirty_notes = row + sniffed_column_counts[row].empty_lines;
 			empty_lines = sniffed_column_counts[row].empty_lines;
 			dirty_notes_minus_comments = dirty_notes - comment_rows;
+			dirty_notes_to_skip = dirty_notes - comment_line_rows;
 			header_idx = row;
 			consistent_rows = 1;
 		} else if (sniffed_column_counts[row].number_of_columns == num_cols || (use_most_frequent_columns)) {
@@ -294,6 +301,7 @@ void CSVSniffer::AnalyzeDialectCandidate(unique_ptr<ColumnCountScanner> scanner,
 				dirty_notes = row + sniffed_column_counts[row].empty_lines;
 				empty_lines = sniffed_column_counts[row].empty_lines;
 				dirty_notes_minus_comments = dirty_notes - comment_rows;
+				dirty_notes_to_skip = dirty_notes - comment_line_rows;
 				num_cols = sniffed_column_counts[row].number_of_columns;
 			}
 			if (sniffed_column_counts[row].number_of_columns != num_cols) {
@@ -454,7 +462,7 @@ void CSVSniffer::AnalyzeDialectCandidate(unique_ptr<ColumnCountScanner> scanner,
 			}
 			sniffing_state_machine.dialect_options.skip_rows = options.dialect_options.skip_rows.GetValue();
 		} else if (!options.null_padding) {
-			sniffing_state_machine.dialect_options.skip_rows = dirty_notes_minus_comments;
+			sniffing_state_machine.dialect_options.skip_rows = dirty_notes_to_skip;
 		}
 		successful_candidates.clear();
 		sniffing_state_machine.dialect_options.num_cols = num_cols;

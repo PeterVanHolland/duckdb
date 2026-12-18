@@ -78,6 +78,9 @@ bool ColumnCountResult::AddRow(ColumnCountResult &result, idx_t buffer_pos) {
 
 void ColumnCountResult::SetComment(ColumnCountResult &result, idx_t buffer_pos) {
 	if (!result.states.WasStandard() && !result.states.WasState(CSVState::DELIMITER)) {
+		if (!result.comment) {
+			result.comment_starts_line = true;
+		}
 		result.cur_line_starts_as_comment = true;
 	}
 	result.comment = true;
@@ -92,8 +95,10 @@ bool ColumnCountResult::UnsetComment(ColumnCountResult &result, idx_t buffer_pos
 	} else {
 		result.column_counts[result.result_position - 1].is_mid_comment = true;
 	}
+	result.column_counts[result.result_position - 1].comment_starts_line = result.comment_starts_line;
 	result.comment = false;
 	result.cur_line_starts_as_comment = false;
+	result.comment_starts_line = false;
 	return done;
 }
 
