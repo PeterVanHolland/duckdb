@@ -1,0 +1,25 @@
+# name: test/sql/copy/csv/csv_sniffer_skip_line_size_error.test
+# description: The line size error of the sniffer shows the line when the skipped rows end in a later buffer
+# group: [csv]
+
+# six rows are skipped, the line of 11 bytes starts in the second buffer of 10 bytes
+statement ok
+COPY (SELECT (repeat('a' || chr(10), 6) || repeat('x', 11) || chr(10))::BLOB)
+TO '{TEST_DIR}/skip_later_buffer.csv' (FORMAT BLOB)
+
+statement error
+SELECT * FROM read_csv('{TEST_DIR}/skip_later_buffer.csv', buffer_size=10, skip=6, header=false,
+auto_detect=true, delim=',', quote='', escape='', new_line='\n', parallel=false)
+----
+Original Line: xxxxxxxxxxx
+
+# the line is over the limit when its first buffer ends
+statement ok
+COPY (SELECT (repeat('aaa' || chr(10), 6) || repeat('x', 30) || chr(10))::BLOB)
+TO '{TEST_DIR}/skip_buffer_switch.csv' (FORMAT BLOB)
+
+statement error
+SELECT * FROM read_csv('{TEST_DIR}/skip_buffer_switch.csv', buffer_size=20, max_line_size=10, skip=6,
+header=false, auto_detect=true, delim=',', quote='', escape='', new_line='\n', parallel=false)
+----
+Original Line: xxxxxxxxxxxxxxxx
