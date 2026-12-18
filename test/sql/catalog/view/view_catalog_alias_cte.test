@@ -1,0 +1,127 @@
+# name: test/sql/catalog/view/view_catalog_alias_cte.test
+# description: Test that a view reads a table of its own catalog that a CTE of its query is named after
+# group: [view]
+
+statement ok
+ATTACH '{TEST_DIR}/view_catalog_alias_cte.db' AS db1 (STORAGE_VERSION 'v2.1.0');
+
+statement ok
+CREATE TABLE db1.t(i INTEGER);
+
+statement ok
+INSERT INTO db1.t VALUES (1), (2);
+
+# the table beside a CTE of its name, in the query and in a subquery
+statement ok
+CREATE VIEW db1.v_cte AS
+WITH t AS (SELECT i FROM db1.t WHERE i > 1)
+SELECT (SELECT count(*) FROM db1.t) AS total, count(*) AS part FROM t;
+
+# the table in the argument of a macro that holds a CTE of its name
+statement ok
+CREATE VIEW db1.v_macro AS
+WITH MACRO m(x) AS (WITH t AS (SELECT 42 AS i) SELECT x)
+SELECT m((SELECT sum(i) FROM db1.t)) AS total;
+
+statement ok
+CREATE VIEW db1.v_macro_table AS
+WITH MACRO m(x) AS TABLE (WITH t AS (SELECT 42 AS i) SELECT x AS total)
+SELECT total FROM m((SELECT sum(i) FROM db1.t));
+
+# the table in a default value of a macro, read for the choice of an overload
+statement ok
+CREATE VIEW db1.v_macro_default AS
+WITH MACRO tag(x INTEGER) AS 1, (x VARCHAR) AS 2,
+MACRO m(y := tag((WITH t AS (SELECT 'x' AS i) SELECT i FROM db1.t))) AS y
+SELECT m() AS total;
+
+# a table that does not exist
+statement error
+CREATE VIEW db1.v_missing AS WITH missing AS (SELECT 42 AS i) SELECT i FROM db1.missing;
+----
+Table with name missing does not exist
+
+# a table that does not exist yet
+statement ok
+CREATE VIEW db1.v_later WITH (DEFER_BINDING) AS WITH later AS (SELECT 42 AS i) SELECT i FROM db1.later;
+
+statement ok
+CREATE TABLE db1.later(i INTEGER);
+
+statement ok
+INSERT INTO db1.later VALUES (5);
+
+# a table at a version
+statement ok
+CREATE VIEW db1.v_at WITH (DEFER_BINDING) AS WITH t AS (SELECT 42 AS i) SELECT i FROM db1.t AT (VERSION => 1);
+
+# a schema that reads as a database or as the recurring table of a CTE
+statement ok
+ATTACH ':memory:' AS s1;
+
+foreach schema s1 recurring
+
+statement ok
+CREATE SCHEMA db1.${schema};
+
+statement ok
+CREATE TABLE db1.${schema}.t AS SELECT 7 AS i;
+
+statement ok
+CREATE VIEW db1.${schema}.v_${schema} AS WITH t AS (SELECT 42 AS i) SELECT i FROM db1.t;
+
+query I
+SELECT * FROM db1.${schema}.v_${schema};
+----
+7
+
+endloop
+
+# the schema stands in for the catalog, the other tables keep the catalog
+query II
+SELECT view_name, regexp_extract_all(sql, 'FROM ([a-z0-9.]+)', 1) FROM duckdb_views() WHERE database_name='db1'
+ORDER BY view_name;
+----
+v_at	[db1.t]
+v_cte	[main.t, main.t, t]
+v_later	[db1.later]
+v_macro	[main.t]
+v_macro_default	[main.t]
+v_macro_table	[m, main.t]
+v_recurring	[db1.t]
+v_s1	[db1.t]
+
+query II
+SELECT * FROM db1.v_cte;
+----
+2	1
+
+query I
+SELECT * FROM db1.v_macro UNION ALL SELECT * FROM db1.v_macro_table UNION ALL SELECT * FROM db1.v_macro_default;
+----
+3
+3
+1
+
+query I
+SELECT * FROM db1.v_later;
+----
+5
+
+statement ok
+DETACH db1;
+
+statement ok
+ATTACH '{TEST_DIR}/view_catalog_alias_cte.db' AS db2;
+
+query II
+SELECT * FROM db2.v_cte;
+----
+2	1
+
+query I
+SELECT * FROM db2.v_macro UNION ALL SELECT * FROM db2.v_macro_table UNION ALL SELECT * FROM db2.v_macro_default;
+----
+3
+3
+1
