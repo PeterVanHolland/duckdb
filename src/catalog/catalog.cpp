@@ -439,6 +439,10 @@ bool Catalog::SupportsPushdown(const SQLStatement &statement) {
 	return true;
 }
 
+bool Catalog::SupportsPushdown(ClientContext &context, const SQLStatement &statement) {
+	return SupportsPushdown(statement);
+}
+
 string Catalog::GetConnectDisplay() {
 	auto &attached = GetAttached();
 	// Ephemeral catalogs (from `CONNECT '<uri>'`) carry a generated internal name; show the URI instead.
