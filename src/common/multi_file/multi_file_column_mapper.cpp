@@ -1349,16 +1349,32 @@ static unique_ptr<Expression> RewriteDynamicFilterExpression(Context &context,
 	                                         make_uniq<BoundConstantExpression>(std::move(new_constant)));
 }
 
+//! Rewrites the children of a conjunction, returns nullptr if one of them cannot be rewritten
+template <class REWRITE>
+static unique_ptr<Expression> RewriteConjunction(const BoundConjunctionExpression &conjunction, REWRITE rewrite_child) {
+	auto result = make_uniq<BoundConjunctionExpression>(conjunction.GetExpressionType());
+	for (auto &child : conjunction.GetChildren()) {
+		auto rewritten_child = rewrite_child(*child);
+		if (!rewritten_child) {
+			return nullptr;
+		}
+		result->GetChildrenMutable().push_back(std::move(rewritten_child));
+	}
+	return std::move(result);
+}
+
+//! Sets is_static to false if the result holds the current state of a dynamic filter
 static unique_ptr<Expression> TryCastFilterExpression(Context &context, const Expression &expr,
                                                       const MultiFileIndexMapping &mapping,
-                                                      const LogicalType &target_type) {
+                                                      const LogicalType &target_type, bool &is_static) {
 	switch (expr.GetExpressionClass()) {
 	case ExpressionClass::BOUND_FUNCTION: {
 		auto &func = expr.Cast<BoundFunctionExpression>();
 		if (ExpressionFilter::IsRootOptionalExpression(expr)) {
 			auto optional_child = ExpressionFilter::GetOptionalFilterChild(expr);
-			auto child_expr =
-			    optional_child ? TryCastFilterExpression(context, *optional_child, mapping, target_type) : nullptr;
+			auto child_expr = optional_child
+			                      ? TryCastFilterExpression(context, *optional_child, mapping, target_type, is_static)
+			                      : nullptr;
 			if (optional_child && !child_expr) {
 				return nullptr;
 			}
@@ -1377,6 +1393,7 @@ static unique_ptr<Expression> TryCastFilterExpression(Context &context, const Ex
 				return nullptr;
 			}
 			auto &data = func.BindInfo()->Cast<DynamicFilterFunctionData>();
+			is_static = false;
 			return RewriteDynamicFilterExpression(context, data.filter_data, mapping, target_type);
 		}
 		if (!BoundComparisonExpression::IsComparison(expr)) {
@@ -1406,16 +1423,9 @@ static unique_ptr<Expression> TryCastFilterExpression(Context &context, const Ex
 		                                         make_uniq<BoundConstantExpression>(std::move(constant)));
 	}
 	case ExpressionClass::BOUND_CONJUNCTION: {
-		auto &conjunction = expr.Cast<BoundConjunctionExpression>();
-		auto result = make_uniq<BoundConjunctionExpression>(conjunction.GetExpressionType());
-		for (auto &child : conjunction.GetChildren()) {
-			auto rewritten_child = TryCastFilterExpression(context, *child, mapping, target_type);
-			if (!rewritten_child) {
-				return nullptr;
-			}
-			result->GetChildrenMutable().push_back(std::move(rewritten_child));
-		}
-		return std::move(result);
+		return RewriteConjunction(expr.Cast<BoundConjunctionExpression>(), [&](const Expression &child) {
+			return TryCastFilterExpression(context, child, mapping, target_type, is_static);
+		});
 	}
 	case ExpressionClass::BOUND_OPERATOR: {
 		auto &op = expr.Cast<BoundOperatorExpression>();
@@ -1473,10 +1483,37 @@ static unique_ptr<Expression> TryCastFilterExpression(Context &context, const Ex
 	}
 }
 
-static unique_ptr<TableFilter> TryCastTableFilter(Context &context, const TableFilter &global_filter,
-                                                  MultiFileIndexMapping &mapping, const LogicalType &target_type) {
-	auto filter_expression = GetFilterExpression(global_filter);
-	auto rewritten_expr = TryCastFilterExpression(context, *filter_expression, mapping, target_type);
+//! Shares the converted static children of an AND within a scan, dynamic filters are converted for every file
+static unique_ptr<Expression> TryCastSharedFilterExpression(Context &context, const Expression &expr,
+                                                            MultiFileGlobalIndex column,
+                                                            const MultiFileIndexMapping &mapping,
+                                                            const LogicalType &target_type,
+                                                            optional_ptr<MultiFileConvertedFilters> converted_filters) {
+	if (expr.GetExpressionType() == ExpressionType::CONJUNCTION_AND) {
+		return RewriteConjunction(expr.Cast<BoundConjunctionExpression>(), [&](const Expression &child) {
+			return TryCastSharedFilterExpression(context, child, column, mapping, target_type, converted_filters);
+		});
+	}
+	// the mapping only matters for the children of a nested column
+	const bool can_share = converted_filters && !target_type.IsNested();
+	unique_ptr<Expression> result;
+	if (can_share && converted_filters->Find(column, expr, target_type, result)) {
+		return result;
+	}
+	bool is_static = true;
+	result = TryCastFilterExpression(context, expr, mapping, target_type, is_static);
+	if (can_share && is_static) {
+		converted_filters->Add(column, expr, target_type, result.get());
+	}
+	return result;
+}
+
+static unique_ptr<TableFilter> TryCastTableFilter(Context &context, const ExpressionFilter &global_filter,
+                                                  MultiFileGlobalIndex column, MultiFileIndexMapping &mapping,
+                                                  const LogicalType &target_type,
+                                                  optional_ptr<MultiFileConvertedFilters> converted_filters) {
+	auto rewritten_expr =
+	    TryCastSharedFilterExpression(context, *global_filter.expr, column, mapping, target_type, converted_filters);
 	if (!rewritten_expr) {
 		return nullptr;
 	}
@@ -1531,7 +1568,8 @@ MultiFileColumnMapper::CreateFilters(map<MultiFileGlobalIndex, reference<TableFi
 			break;
 		case FilterConversionType::CAST_FILTER:
 			// types are different - try to convert
-			local_filter = TryCastTableFilter(context.GetContext(), global_filter, map_entry.mapping, local_type);
+			local_filter = TryCastTableFilter(context.GetContext(), global_filter, global_index, map_entry.mapping,
+			                                  local_type, reader_data.converted_filters);
 			break;
 		default:
 			// we need to execute the filter globally

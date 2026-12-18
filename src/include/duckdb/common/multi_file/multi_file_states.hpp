@@ -115,6 +115,29 @@ struct MultiFileBindData : public TableFunctionData {
 	DUCKDB_API bool HasIdentityMapping(const vector<MultiFileColumnDefinition> &physical_columns) const;
 };
 
+//! The converted filters that the files of a scan share
+class MultiFileConvertedFilters {
+public:
+	//! Returns false on a miss and true with nullptr for a failed conversion
+	bool Find(MultiFileGlobalIndex column, const Expression &global_filter, const LogicalType &local_type,
+	          unique_ptr<Expression> &result);
+	void Add(MultiFileGlobalIndex column, const Expression &global_filter, const LogicalType &local_type,
+	         optional_ptr<const Expression> converted);
+
+private:
+	struct ConvertedFilter {
+		unique_ptr<Expression> global_filter;
+		LogicalType local_type;
+		unique_ptr<Expression> converted;
+	};
+	//! The entry of the filter and the type, with the lock held
+	optional_ptr<ConvertedFilter> FindEntry(MultiFileGlobalIndex column, const Expression &global_filter,
+	                                        const LogicalType &local_type);
+
+	mutex lock;
+	map<MultiFileGlobalIndex, vector<ConvertedFilter>> filters;
+};
+
 //! Per-file data for the multi file reader
 struct MultiFileReaderData {
 	// Create data for an unopened file
@@ -151,6 +174,8 @@ struct MultiFileReaderData {
 	MultiFileConstantMap constant_map;
 	//! The set of expressions that should be evaluated to obtain the final result
 	vector<unique_ptr<Expression>> expressions;
+	//! The converted filters of the scan the file belongs to
+	optional_ptr<MultiFileConvertedFilters> converted_filters;
 	//! Predicates that need the values produced by FinalizeChunk for this file.
 	unique_ptr<Expression> filter_after_mapping;
 	//! Extra columns required by FinalizeChunk for this file, appended after any global extra columns
@@ -206,6 +231,7 @@ struct MultiFileGlobalState : public GlobalTableFunctionState {
 	vector<LogicalType> scanned_types;
 	vector<ColumnIndex> column_indexes;
 	optional_ptr<TableFilterSet> filters;
+	MultiFileConvertedFilters converted_filters;
 
 	unique_ptr<GlobalTableFunctionState> global_state;
 
