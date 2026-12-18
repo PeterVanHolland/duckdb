@@ -1,6 +1,7 @@
 add_library_unity(
   test_optimizer
   OBJECT
+  aggregate_reuse_time_travel.cpp
   aggregate_rewrite.cpp
   aggregate_statistics.cpp
   bound_function_identity.cpp
