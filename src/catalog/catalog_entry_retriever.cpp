@@ -98,7 +98,7 @@ const CatalogSearchPath &CatalogEntryRetriever::GetSearchPath() const {
 	return *ClientData::Get(context).catalog_search_path;
 }
 
-void CatalogEntryRetriever::SetSearchPath(vector<CatalogSearchEntry> entries) {
+void CatalogEntryRetriever::SetSearchPath(vector<CatalogSearchEntry> entries, bool before_temporary) {
 	vector<CatalogSearchEntry> new_path;
 	for (auto &entry : entries) {
 		if (IsInvalidCatalog(entry.GetCatalog()) || entry.GetCatalog() == SYSTEM_CATALOG ||
@@ -108,8 +108,13 @@ void CatalogEntryRetriever::SetSearchPath(vector<CatalogSearchEntry> entries) {
 		new_path.push_back(std::move(entry));
 	}
 	if (new_path.empty()) {
+		if (search_path) {
+			// the temporary schema leads an inherited path again
+			search_path = make_shared_ptr<CatalogSearchPath>(context, search_path->GetSetPaths());
+		}
 		return;
 	}
+	auto leading_entries = before_temporary ? new_path.size() : 0;
 
 	// push the set paths from the ClientContext behind the provided paths
 	auto &client_search_path = *ClientData::Get(context).catalog_search_path;
@@ -124,7 +129,7 @@ void CatalogEntryRetriever::SetSearchPath(vector<CatalogSearchEntry> entries) {
 		new_path.push_back(std::move(path));
 	}
 
-	this->search_path = make_shared_ptr<CatalogSearchPath>(context, std::move(new_path));
+	this->search_path = make_shared_ptr<CatalogSearchPath>(context, std::move(new_path), leading_entries);
 }
 
 optional_ptr<BoundAtClause> CatalogEntryRetriever::GetAtClause() const {

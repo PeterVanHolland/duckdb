@@ -365,7 +365,7 @@ void Binder::BindView(ClientContext &context, const SelectStatement &stmt, const
 	view_binder->SetCanContainNulls(true);
 
 	auto view_search_path = view_binder->GetSearchPath(catalog, schema_path, true);
-	view_binder->entry_retriever.SetSearchPath(std::move(view_search_path));
+	view_binder->entry_retriever.SetSearchPath(std::move(view_search_path), true);
 
 	auto copy = stmt.Copy();
 	auto query_node = view_binder->Bind(*copy);
