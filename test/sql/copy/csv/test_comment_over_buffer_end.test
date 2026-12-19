@@ -1,0 +1,196 @@
+# name: test/sql/copy/csv/test_comment_over_buffer_end.test
+# description: Preserve CSV comments across buffer boundaries
+# group: [csv]
+
+statement ok
+SET threads=4
+
+statement ok
+SET VARIABLE crlf = chr(13) || chr(10)
+
+# 4088 bytes of rows in front of the last bytes of a buffer of 4096 bytes
+statement ok
+SET VARIABLE two_columns = repeat('1234;7' || getvariable('crlf'), 511)
+
+statement ok
+SET VARIABLE one_column = repeat('123456' || getvariable('crlf'), 511)
+
+# a file that is read first can leave its bytes in the buffer memory
+statement ok
+COPY (SELECT repeat('secret;secret' || getvariable('crlf'), 600)::BLOB) TO '{TEST_DIR}/other.csv' (FORMAT BLOB)
+
+# a carriage return alone and the comment character in front of the last byte of the first buffer
+statement ok
+COPY (SELECT (getvariable('two_columns') || 'p;q' || getvariable('crlf') || chr(13) ||
+    '#xxx;5;6' || getvariable('crlf') || '8;9' || getvariable('crlf'))::BLOB)
+TO '{TEST_DIR}/carriage_return_comment.csv' (FORMAT BLOB)
+
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/other.csv', auto_detect=false, delim=';', quote='', escape='',
+    comment='#', new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size=4096,
+    parallel=false)
+----
+600
+
+foreach options parallel=false parallel=true ignore_errors=true
+
+query III
+SELECT count(*), max(length(b)), count(*) FILTER (b LIKE '%secret%')
+FROM read_csv('{TEST_DIR}/carriage_return_comment.csv', auto_detect=false, delim=';', quote='', escape='',
+    comment='#', new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size=4096,
+    {options})
+----
+513	1	0
+
+endloop
+
+# a quoted value in front of a comment that crosses the buffer end
+statement ok
+COPY (SELECT (repeat('1234;7' || getvariable('crlf'), 510) || 'ppppppp;q' || getvariable('crlf') ||
+    '1;""#xxx;5;6' || getvariable('crlf') || '8;9' || getvariable('crlf'))::BLOB)
+TO '{TEST_DIR}/quoted_comment.csv' (FORMAT BLOB)
+
+# the quoted value holds a line break and a quote
+statement ok
+COPY (SELECT (repeat('1234;7' || getvariable('crlf'), 510) || 'p;q' || getvariable('crlf') || '1;"a' ||
+    getvariable('crlf') || '""b"#xxx;5;6' || getvariable('crlf') || '8;9' || getvariable('crlf'))::BLOB)
+TO '{TEST_DIR}/quoted_line_break_comment.csv' (FORMAT BLOB)
+
+# the same with one column
+statement ok
+COPY (SELECT (getvariable('one_column') || 'ppp' || getvariable('crlf') || '""#xxx5' ||
+    getvariable('crlf') || '6' || getvariable('crlf'))::BLOB)
+TO '{TEST_DIR}/quoted_comment_one_column.csv' (FORMAT BLOB)
+
+# a comment that starts at the buffer end and ends with a line feed alone at the start of the next buffer
+statement ok
+COPY (SELECT (getvariable('two_columns') || 'p;q' || getvariable('crlf') || 'x;#' || chr(10) ||
+    'x5;6' || getvariable('crlf') || '8;9' || getvariable('crlf'))::BLOB)
+TO '{TEST_DIR}/line_feed_comment.csv' (FORMAT BLOB)
+
+foreach options parallel=false parallel=true ignore_errors=true
+
+query III
+SELECT count(*), max(length(b)), count(*) FILTER (a = '1' AND b IS NULL)
+FROM read_csv('{TEST_DIR}/quoted_comment.csv', auto_detect=false, delim=';', quote='"', escape='"', comment='#',
+    new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size=4096, {options})
+----
+513	1	1
+
+query II
+SELECT count(*), count(*) FILTER (a = '1' AND b = 'a' || getvariable('crlf') || '"b')
+FROM read_csv('{TEST_DIR}/quoted_line_break_comment.csv', auto_detect=false, delim=';', quote='"', escape='"',
+    comment='#', new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size=4096,
+    {options})
+----
+513	1
+
+query III
+SELECT count(*), max(length(a)), count(*) FILTER (a IS NULL)
+FROM read_csv('{TEST_DIR}/quoted_comment_one_column.csv', auto_detect=false, delim=';', quote='"', escape='"',
+    comment='#', new_line='\r\n', header=false, columns={'a': 'VARCHAR'}, buffer_size=4096, {options})
+----
+514	6	1
+
+query IIII
+SELECT count(*), max(length(b)), count(*) FILTER (a = 'x' AND b IS NULL), count(*) FILTER (a = 'x5' AND b = '6')
+FROM read_csv('{TEST_DIR}/line_feed_comment.csv', auto_detect=false, delim=';', quote='', escape='', comment='#',
+    new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size=4096, {options})
+----
+515	1	1	1
+
+endloop
+
+# the line behind that line feed is an empty line of a file with one column, which is a row
+statement ok
+COPY (SELECT (getvariable('one_column') || 'ppp' || getvariable('crlf') || '###' || chr(10) ||
+    getvariable('crlf') || '5' || getvariable('crlf') || '6' || getvariable('crlf'))::BLOB)
+TO '{TEST_DIR}/line_feed_comment_empty_line.csv' (FORMAT BLOB)
+
+# or a value with a comment behind it
+statement ok
+COPY (SELECT (getvariable('one_column') || 'ppp' || getvariable('crlf') || 'a#x' || chr(10) ||
+    '   #c' || getvariable('crlf') || 'b' || getvariable('crlf') || '6' || getvariable('crlf'))::BLOB)
+TO '{TEST_DIR}/line_feed_comment_comment.csv' (FORMAT BLOB)
+
+foreach options parallel=false parallel=true ignore_errors=true
+
+query II
+SELECT count(*), count(*) FILTER (a IS NULL)
+FROM read_csv('{TEST_DIR}/line_feed_comment_empty_line.csv', auto_detect=false, delim=';', quote='', escape='',
+    comment='#', new_line='\r\n', header=false, columns={'a': 'VARCHAR'}, buffer_size=4096, {options})
+----
+515	1
+
+query II
+SELECT count(*), count(*) FILTER (a IN ('a', 'b'))
+FROM read_csv('{TEST_DIR}/line_feed_comment_comment.csv', auto_detect=false, delim=';', quote='', escape='',
+    comment='#', new_line='\r\n', header=false, columns={'a': 'VARCHAR'}, buffer_size=4096, {options})
+----
+515	2
+
+endloop
+
+# the scan of the next range starts behind a second line feed when line feeds alone end lines
+statement ok
+COPY (SELECT (getvariable('two_columns') || 'p;q' || getvariable('crlf') || '###' || chr(10) ||
+    chr(10) || '5;6' || getvariable('crlf') || '8;9' || getvariable('crlf'))::BLOB)
+TO '{TEST_DIR}/line_feed_comment_line_feed.csv' (FORMAT BLOB)
+
+foreach options parallel=false parallel=true ignore_errors=true
+
+query II
+SELECT count(*), count(*) FILTER (a = '5' AND b = '6')
+FROM read_csv('{TEST_DIR}/line_feed_comment_line_feed.csv', auto_detect=false, delim=';', quote='', escape='',
+    comment='#', new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, strict_mode=false,
+    buffer_size=4096, {options})
+----
+514	1
+
+endloop
+
+# the row of the comment is the last one of its chunk, the row behind the line feed starts the next chunk
+statement ok
+COPY (SELECT (repeat('1234;7' || getvariable('crlf'), 4095) || 'xxxxxx;#' || chr(10) || 'x5;6' ||
+    getvariable('crlf') || '8;9' || getvariable('crlf'))::BLOB)
+TO '{TEST_DIR}/line_feed_comment_full_chunk.csv' (FORMAT BLOB)
+
+foreach options parallel=false parallel=true ignore_errors=true
+
+query III
+SELECT count(*), count(*) FILTER (a = 'xxxxxx' AND b IS NULL), count(*) FILTER (a = 'x5' AND b = '6')
+FROM read_csv('{TEST_DIR}/line_feed_comment_full_chunk.csv', auto_detect=false, delim=';', quote='', escape='',
+    comment='#', new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size=32768,
+    {options})
+----
+4098	1	1
+
+endloop
+
+# an error of the row behind the line feed names its line
+statement ok
+COPY (SELECT (getvariable('two_columns') || 'p;q' || getvariable('crlf') || 'x;#' || chr(10) ||
+    'x5;6;7' || getvariable('crlf') || '8;9' || getvariable('crlf'))::BLOB)
+TO '{TEST_DIR}/line_feed_comment_error.csv' (FORMAT BLOB)
+
+foreach options parallel=false parallel=true
+
+statement error
+SELECT count(*) FROM read_csv('{TEST_DIR}/line_feed_comment_error.csv', auto_detect=false, delim=';', quote='',
+    escape='', comment='#', new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'},
+    buffer_size=4096, {options})
+----
+CSV Error on Line: 514
+
+endloop
+
+# and its position in the file
+statement ok
+SELECT count(*) FROM read_csv('{TEST_DIR}/line_feed_comment_error.csv', auto_detect=false, delim=';', quote='',
+    escape='', comment='#', new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'},
+    buffer_size=4096, store_rejects=true)
+
+query III
+SELECT line, line_byte_position, byte_position FROM reject_errors WHERE error_type = 'TOO MANY COLUMNS'
+----
+514	4098	4102
