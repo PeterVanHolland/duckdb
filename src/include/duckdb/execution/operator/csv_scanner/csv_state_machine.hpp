@@ -45,8 +45,9 @@ struct CSVStates {
 	}
 
 	inline bool EmptyLine() const {
-		return (states[1] == CSVState::CARRIAGE_RETURN || states[1] == CSVState::RECORD_SEPARATOR) &&
-		       (states[0] == CSVState::RECORD_SEPARATOR || states[0] == CSVState::NOT_SET);
+		return ((states[1] == CSVState::CARRIAGE_RETURN || states[1] == CSVState::RECORD_SEPARATOR) &&
+		        (states[0] == CSVState::RECORD_SEPARATOR || states[0] == CSVState::NOT_SET)) ||
+		       (states[1] == CSVState::CARRIAGE_RETURN && states[0] == CSVState::CARRIAGE_RETURN);
 	}
 
 	inline bool IsDelimiterBytes() const {
