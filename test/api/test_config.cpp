@@ -382,3 +382,20 @@ TEST_CASE("Test every deprecated setting warns when set", "[api]") {
 	}
 	REQUIRE(checked > 0);
 }
+
+TEST_CASE("Test global user settings are read after an assignment", "[api]") {
+	GlobalUserSettings first;
+	GlobalUserSettings second;
+	Value value;
+	first.SetUserSetting(0, Value("first"));
+	second.SetUserSetting(0, Value("second"));
+	// the read fills the cache of this thread
+	REQUIRE(bool(first.TryGetSetting(0, value)));
+	REQUIRE(value.ToString() == "first");
+
+	first = second;
+	REQUIRE(bool(first.TryGetSetting(0, value)));
+	REQUIRE(value.ToString() == "second");
+	REQUIRE(bool(second.TryGetSetting(0, value)));
+	REQUIRE(value.ToString() == "second");
+}
