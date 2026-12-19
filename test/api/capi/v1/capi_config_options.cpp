@@ -99,6 +99,18 @@ TEST_CASE("Test Custom Configuration Options in C API", "[capi]") {
 	duckdb_destroy_config_option(&int_opt);
 	duckdb_destroy_config_option(&int_opt);
 
+	// An option cannot take the name of a built-in setting
+	auto builtin_opt = duckdb_create_config_option();
+	duckdb_config_option_set_name(builtin_opt, "threads");
+	duckdb_config_option_set_default_value(builtin_opt, default_int_value);
+	REQUIRE(duckdb_register_config_option(tester.connection, builtin_opt) == DuckDBError);
+	duckdb_destroy_config_option(&builtin_opt);
+	REQUIRE_NO_FAIL(tester.Query("SET threads = 1"));
+	result = tester.Query("SELECT current_setting('threads'), count(*) FROM duckdb_settings() WHERE name = 'threads'");
+	REQUIRE_NO_FAIL(*result);
+	REQUIRE(result->Fetch<int64_t>(0, 0) == 1);
+	REQUIRE(result->Fetch<int64_t>(1, 0) == 1);
+
 	// Cleanup
 	duckdb_destroy_client_context(&context);
 	duckdb_destroy_logical_type(&str_type);
