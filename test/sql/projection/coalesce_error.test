@@ -30,3 +30,24 @@ statement error
 SELECT COALESCE(NULL, b::INT) FROM vals
 ----
 <REGEX>:.*Conversion Error.*Could not convert string.*
+
+# an argument that two COALESCE share is evaluated only for the rows that need it
+query II
+SELECT COALESCE(a, b::INT), COALESCE(a + 1, b::INT) FROM vals ORDER BY 1
+----
+1	2
+2	2
+3	4
+
+query II
+SELECT COALESCE(a, 10 + b::INT), COALESCE(a + 1, 20 + b::INT) FROM vals ORDER BY 1
+----
+1	2
+3	4
+12	22
+
+query II
+SELECT COALESCE(a, 'hello'::INT), COALESCE(a + 1, 'hello'::INT) FROM vals WHERE a IS NOT NULL ORDER BY 1
+----
+1	2
+3	4
