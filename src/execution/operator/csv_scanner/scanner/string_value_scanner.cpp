@@ -1542,6 +1542,11 @@ void StringValueScanner::ProcessOverBufferValue() {
 			while (iterator.pos.buffer_pos < cur_buffer_handle->actual_size &&
 			       (buffer_handle_ptr[iterator.pos.buffer_pos] == '\n' ||
 			        buffer_handle_ptr[iterator.pos.buffer_pos] == '\r')) {
+				if (states.IsNotSet() && buffer_handle_ptr[iterator.pos.buffer_pos] == '\r' &&
+				    result.last_position.buffer_pos <= previous_buffer_handle->actual_size) {
+					// A scan that has read nothing has no open row, the scan below reads the empty line
+					break;
+				}
 				if (buffer_handle_ptr[iterator.pos.buffer_pos] == '\r') {
 					if (result.last_position.buffer_pos <= previous_buffer_handle->actual_size) {
 						// we add the value
