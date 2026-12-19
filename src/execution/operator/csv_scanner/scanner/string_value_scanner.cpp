@@ -1588,6 +1588,19 @@ void StringValueScanner::ProcessOverBufferValue() {
 		}
 		j++;
 	}
+	if (!iterator.IsBoundarySet() && !cur_buffer_handle->is_last_buffer &&
+	    iterator.pos.buffer_pos >= cur_buffer_handle->actual_size &&
+	    result.last_position.buffer_pos >= previous_buffer_handle->actual_size &&
+	    state_machine->dialect_options.state_machine_options.comment.GetValue() == '\0') {
+		// Read a value that began here after the next buffer switch
+		const idx_t value_start = iterator.pos.buffer_pos - over_buffer_string.size();
+		result.last_position = {iterator.pos.buffer_idx, value_start, result.buffer_size};
+		if (result.quoted) {
+			// Restore the quote position for end of file handling
+			result.quoted_position += value_start - 1;
+		}
+		return;
+	}
 	if (cur_buffer_handle->is_last_buffer && iterator.pos.buffer_pos >= cur_buffer_handle->actual_size &&
 	    states.IsQuotedCurrent() && state_machine->dialect_options.state_machine_options.strict_mode.GetValue()) {
 		// the file ended inside a quoted value: record that before the value itself is added
