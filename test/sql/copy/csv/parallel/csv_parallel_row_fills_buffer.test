@@ -1,0 +1,564 @@
+# name: test/sql/copy/csv/parallel/csv_parallel_row_fills_buffer.test
+# description: The scanner in front reads a row that fills a buffer and has its line break in the next buffer
+# group: [parallel]
+
+statement ok
+SET VARIABLE crlf = chr(13) || chr(10)
+
+# the row fills the second buffer behind a split line break, its line break starts the third buffer
+statement ok
+COPY (SELECT (repeat('1234;7' || getvariable('crlf'), 511) || '12345;7' || getvariable('crlf') ||
+    repeat('x', 4093) || ';7' || getvariable('crlf') || '8;9' || getvariable('crlf'))::BLOB)
+    TO '{TEST_DIR}/row_fills_buffer.csv' (FORMAT BLOB)
+
+# the row starts with the second buffer
+statement ok
+COPY (SELECT (repeat('1234;7' || getvariable('crlf'), 512) || repeat('x', 4094) || ';7' || getvariable('crlf') ||
+    '8;9' || getvariable('crlf'))::BLOB) TO '{TEST_DIR}/row_is_buffer.csv' (FORMAT BLOB)
+
+# the delimiter of the row is the last byte of the second buffer
+statement ok
+COPY (SELECT (repeat('1234;7' || getvariable('crlf'), 511) || '12345;7' || getvariable('crlf') ||
+    repeat('x', 4094) || ';' || getvariable('crlf') || '8;9' || getvariable('crlf'))::BLOB)
+    TO '{TEST_DIR}/row_delimiter_ends_buffer.csv' (FORMAT BLOB)
+
+# the last value of the row lies in the third buffer
+statement ok
+COPY (SELECT (repeat('1234;7' || getvariable('crlf'), 511) || '12345;7' || getvariable('crlf') ||
+    repeat('x', 4094) || ';7' || getvariable('crlf') || '8;9' || getvariable('crlf'))::BLOB)
+    TO '{TEST_DIR}/row_value_behind_buffer.csv' (FORMAT BLOB)
+
+# the long value is quoted
+statement ok
+COPY (SELECT (repeat('1234;7' || getvariable('crlf'), 511) || '12345;7' || getvariable('crlf') || '"' ||
+    repeat('x', 4091) || '";7' || getvariable('crlf') || '8;9' || getvariable('crlf'))::BLOB)
+    TO '{TEST_DIR}/quoted_row_fills_buffer.csv' (FORMAT BLOB)
+
+# the row is the last row of the file
+statement ok
+COPY (SELECT (repeat('1234;7' || getvariable('crlf'), 511) || '12345;7' || getvariable('crlf') ||
+    repeat('x', 4093) || ';7' || getvariable('crlf'))::BLOB) TO '{TEST_DIR}/last_row_fills_buffer.csv' (FORMAT BLOB)
+
+# two rows in a row fill a buffer each, more rows and a third such row follow
+statement ok
+COPY (SELECT (repeat('1234;7' || getvariable('crlf'), 511) || '12345;7' || getvariable('crlf') ||
+    repeat('x', 4093) || ';7' || getvariable('crlf') || repeat('x', 4092) || ';7' || getvariable('crlf') ||
+    repeat('1234;7' || getvariable('crlf'), 511) || '12345;7' || getvariable('crlf') || repeat('x', 4093) || ';7' ||
+    getvariable('crlf') || '8;9' || getvariable('crlf'))::BLOB) TO '{TEST_DIR}/rows_fill_buffers.csv' (FORMAT BLOB)
+
+# one column
+statement ok
+COPY (SELECT (repeat('123456' || getvariable('crlf'), 511) || '1234567' || getvariable('crlf') ||
+    repeat('x', 4095) || getvariable('crlf') || '87654321' || getvariable('crlf'))::BLOB)
+    TO '{TEST_DIR}/value_fills_buffer.csv' (FORMAT BLOB)
+
+# one column, the value is the last row and the third buffer holds its line break only
+statement ok
+COPY (SELECT (repeat('123456' || getvariable('crlf'), 511) || '1234567' || getvariable('crlf') ||
+    repeat('x', 4095) || getvariable('crlf'))::BLOB) TO '{TEST_DIR}/last_value_fills_buffer.csv' (FORMAT BLOB)
+
+# line feeds
+statement ok
+COPY (SELECT (repeat('1234;7' || chr(10), 584) || '12345;7' || chr(10) || repeat('x', 4094) || ';7' || chr(10) ||
+    '8;9' || chr(10))::BLOB) TO '{TEST_DIR}/row_fills_buffer_lf.csv' (FORMAT BLOB)
+
+# one column with line feeds, the value starts with the second buffer
+statement ok
+COPY (SELECT (repeat('1234567' || chr(10), 512) || repeat('x', 4096) || chr(10) || '87654321' || chr(10))::BLOB)
+    TO '{TEST_DIR}/value_is_buffer_lf.csv' (FORMAT BLOB)
+
+# the first value fills the second buffer behind a split line break, its delimiter starts the third buffer
+statement ok
+COPY (SELECT (repeat('1234;7' || getvariable('crlf'), 511) || '12345;7' || getvariable('crlf') ||
+    repeat('x', 4095) || ';7' || getvariable('crlf') || '8;9' || getvariable('crlf'))::BLOB)
+    TO '{TEST_DIR}/value_fills_buffer_delimiter_behind.csv' (FORMAT BLOB)
+
+# the row has three values
+statement ok
+COPY (SELECT (repeat('1234;7' || getvariable('crlf'), 511) || '12345;7' || getvariable('crlf') ||
+    repeat('x', 4091) || ';7;8' || getvariable('crlf') || '8;9' || getvariable('crlf'))::BLOB)
+    TO '{TEST_DIR}/row_of_three_values_fills_buffer.csv' (FORMAT BLOB)
+
+# a row that is longer than a buffer
+statement ok
+COPY (SELECT (repeat('1234;7' || getvariable('crlf'), 512) || repeat('x', 5000) || ';7' || getvariable('crlf') ||
+    '8;9' || getvariable('crlf'))::BLOB) TO '{TEST_DIR}/row_longer_than_buffer.csv' (FORMAT BLOB)
+
+# a row that is longer than two buffers
+statement ok
+COPY (SELECT (repeat('1234;7' || getvariable('crlf'), 512) || repeat('x', 9000) || ';7' || getvariable('crlf') ||
+    '8;9' || getvariable('crlf'))::BLOB) TO '{TEST_DIR}/row_longer_than_two_buffers.csv' (FORMAT BLOB)
+
+# one column, the value starts with the second half of a buffer of 8192 bytes
+statement ok
+COPY (SELECT (repeat('123456' || getvariable('crlf'), 512) || repeat('x', 4096) || getvariable('crlf') || '8' ||
+    getvariable('crlf'))::BLOB) TO '{TEST_DIR}/value_is_range.csv' (FORMAT BLOB)
+
+# a value of two buffers, its delimiter is the last byte of the second buffer
+statement ok
+COPY (SELECT ('1;2' || getvariable('crlf') || repeat('x', 8186) || ';7' || getvariable('crlf') || '8;9' ||
+    getvariable('crlf'))::BLOB) TO '{TEST_DIR}/value_of_two_buffers.csv' (FORMAT BLOB)
+
+# one column, a quote that is never closed and its value fill the second buffer
+statement ok
+COPY (SELECT (repeat('123456' || getvariable('crlf'), 512) || '"' || repeat('x', 4095) || getvariable('crlf') ||
+    '87654321' || getvariable('crlf'))::BLOB) TO '{TEST_DIR}/open_quote_fills_buffer.csv' (FORMAT BLOB)
+
+# the last value lies in the third buffer and the row is one byte too long
+statement ok
+COPY (SELECT (repeat('1234;7' || getvariable('crlf'), 511) || '12345;7' || getvariable('crlf') ||
+    repeat('x', 4094) || ';77' || getvariable('crlf') || '8;9' || getvariable('crlf'))::BLOB)
+    TO '{TEST_DIR}/row_one_byte_too_long.csv' (FORMAT BLOB)
+
+# empty lines fill a buffer of 16 bytes up to a short row that ends in the next buffer
+statement ok
+COPY (SELECT (repeat('1;2' || chr(10), 4) || repeat(chr(10), 15) || 'x;' || chr(10))::BLOB)
+    TO '{TEST_DIR}/row_behind_empty_lines.csv' (FORMAT BLOB)
+
+# an empty line ends with the first buffer of 16 bytes, the row behind it fills the second buffer
+statement ok
+COPY (SELECT (repeat('1;2' || getvariable('crlf'), 2) || ';1' || getvariable('crlf') || getvariable('crlf') ||
+    repeat('x', 14) || ';7' || getvariable('crlf') || '8;9' || getvariable('crlf'))::BLOB)
+    TO '{TEST_DIR}/row_fills_buffer_behind_empty_line.csv' (FORMAT BLOB)
+
+# the same row with one byte more
+statement ok
+COPY (SELECT (repeat('1;2' || getvariable('crlf'), 2) || ';1' || getvariable('crlf') || getvariable('crlf') ||
+    repeat('x', 15) || ';7' || getvariable('crlf') || '8;9' || getvariable('crlf'))::BLOB)
+    TO '{TEST_DIR}/long_row_behind_empty_line.csv' (FORMAT BLOB)
+
+# an empty line starts the second buffer of 16 bytes, the row behind it ends in the third buffer
+statement ok
+COPY (SELECT (repeat('1;2' || chr(10), 4) || chr(10) || repeat('x', 13) || ';7' || chr(10) || '8;9' ||
+    chr(10))::BLOB) TO '{TEST_DIR}/row_behind_empty_line.csv' (FORMAT BLOB)
+
+# one column, the value fills the second buffer and has one more byte in the third
+statement ok
+COPY (SELECT (repeat('123456' || getvariable('crlf'), 511) || '1234567' || getvariable('crlf') ||
+    repeat('x', 4096) || getvariable('crlf') || '87654321' || getvariable('crlf'))::BLOB)
+    TO '{TEST_DIR}/value_longer_than_buffer.csv' (FORMAT BLOB)
+
+# a comment of more than a buffer of 8192 bytes
+statement ok
+COPY (SELECT ('5' || chr(10) || '#' || repeat('x', 8189) || chr(10) || '7' || chr(10))::BLOB)
+    TO '{TEST_DIR}/comment_longer_than_buffer.csv' (FORMAT BLOB)
+
+# two columns with line feeds, a row of one value starts with the second buffer and fills it
+statement ok
+COPY (SELECT (repeat('1;2' || chr(10), 1024) || repeat('x', 4096) || chr(10) || '8;9' || chr(10))::BLOB)
+    TO '{TEST_DIR}/single_value_is_buffer_lf.csv' (FORMAT BLOB)
+
+# the same with carriage returns
+statement ok
+COPY (SELECT (repeat('1;2' || chr(13), 1024) || repeat('x', 4096) || chr(13) || '8;9' || chr(13))::BLOB)
+    TO '{TEST_DIR}/single_value_is_buffer_cr.csv' (FORMAT BLOB)
+
+# the same with a carriage return and a line feed
+statement ok
+COPY (SELECT (repeat('1234;7' || getvariable('crlf'), 512) || repeat('x', 4096) || getvariable('crlf') || '8;9' ||
+    getvariable('crlf'))::BLOB) TO '{TEST_DIR}/single_value_is_buffer.csv' (FORMAT BLOB)
+
+# an empty line behind a line break that the buffer end splits, the row behind it fills the second buffer of 16 bytes
+statement ok
+COPY (SELECT ('1;2' || getvariable('crlf') || '12;3' || getvariable('crlf') || '12;4' || getvariable('crlf') ||
+    getvariable('crlf') || repeat('x', 11) || ';7' || getvariable('crlf') || '8;9' || getvariable('crlf'))::BLOB)
+    TO '{TEST_DIR}/row_behind_split_line_break_and_empty_line.csv' (FORMAT BLOB)
+
+# empty lines behind a line break that the buffer end splits fill the second buffer of 16 bytes
+statement ok
+COPY (SELECT ('1;2' || getvariable('crlf') || '12;3' || getvariable('crlf') || '12;4' ||
+    repeat(getvariable('crlf'), 9) || '8;9' || getvariable('crlf'))::BLOB)
+    TO '{TEST_DIR}/empty_lines_fill_buffer.csv' (FORMAT BLOB)
+
+# a lone line feed behind a value that fills the second buffer of 16 bytes
+statement ok
+COPY (SELECT ('1;2' || getvariable('crlf') || '1;2' || getvariable('crlf') || '12;3' || getvariable('crlf') ||
+    repeat('x', 16) || chr(10) || '8;9' || getvariable('crlf'))::BLOB)
+    TO '{TEST_DIR}/lone_line_feed_behind_value.csv' (FORMAT BLOB)
+
+# a row that is longer than two buffers, a row with three values far behind it
+statement ok
+COPY (SELECT (repeat('1234;7' || getvariable('crlf'), 512) || repeat('x', 9000) || ';7' || getvariable('crlf') ||
+    repeat('1234;7' || getvariable('crlf'), 600) || '1;2;3' || getvariable('crlf') || '8;9' ||
+    getvariable('crlf'))::BLOB) TO '{TEST_DIR}/long_row_and_error_row.csv' (FORMAT BLOB)
+
+# one column, the value fills the second buffer and ends with a backslash, an escaped line feed follows
+statement ok
+COPY (SELECT encode(repeat('1234567' || chr(10), 512) || repeat('x', 4095) || chr(92) || chr(10) || 'yy' ||
+    chr(10) || '8' || chr(10))) TO '{TEST_DIR}/escaped_line_feed_behind_value.csv' (FORMAT BLOB)
+
+# a carriage return without a line feed ends the first buffer of 16 bytes, a row of 17 bytes follows
+statement ok
+COPY (SELECT ('1;2' || getvariable('crlf') || '1;2' || getvariable('crlf') || '12;34' || chr(13) ||
+    repeat('x', 14) || ';77' || getvariable('crlf') || '8;9' || getvariable('crlf'))::BLOB)
+    TO '{TEST_DIR}/long_row_behind_lone_carriage_return.csv' (FORMAT BLOB)
+
+# the same with a row of 16 bytes
+statement ok
+COPY (SELECT ('1;2' || getvariable('crlf') || '1;2' || getvariable('crlf') || '12;34' || chr(13) ||
+    repeat('x', 14) || ';7' || getvariable('crlf') || '8;9' || getvariable('crlf'))::BLOB)
+    TO '{TEST_DIR}/row_behind_lone_carriage_return.csv' (FORMAT BLOB)
+
+# a delimiter of two bytes, the row ends with it at the end of the second buffer of 16 bytes
+statement ok
+COPY (SELECT ('1||2' || getvariable('crlf') || '1||2' || getvariable('crlf') || '3||' || getvariable('crlf') ||
+    repeat('x', 13) || '||' || getvariable('crlf') || '8||9' || getvariable('crlf'))::BLOB)
+    TO '{TEST_DIR}/delimiter_ends_buffer.csv' (FORMAT BLOB)
+
+# the end of the second buffer splits the delimiter
+statement ok
+COPY (SELECT ('1||2' || getvariable('crlf') || '1||2' || getvariable('crlf') || '3||' || getvariable('crlf') ||
+    repeat('x', 14) || '||' || getvariable('crlf') || '8||9' || getvariable('crlf'))::BLOB)
+    TO '{TEST_DIR}/delimiter_split_by_buffer_end.csv' (FORMAT BLOB)
+
+# one thread waits for the next buffer, with four threads it is usually loaded
+foreach threads 4 1
+
+statement ok
+SET threads={threads}
+
+foreach options parallel=true ignore_errors=true store_rejects=true parallel=false
+
+query II
+SELECT count(*), count(*) FILTER (length(a) = 4093 AND b = '7')
+FROM read_csv('{TEST_DIR}/row_fills_buffer.csv', auto_detect=false, delim=';', quote='"', escape='"',
+    new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size=4096, {options})
+----
+514	1
+
+endloop
+
+query II
+SELECT count(*), count(*) FILTER (length(a) = 4094 AND b = '7')
+FROM read_csv('{TEST_DIR}/row_is_buffer.csv', auto_detect=false, delim=';', quote='"', escape='"',
+    new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size=4096)
+----
+514	1
+
+query II
+SELECT count(*), count(*) FILTER (length(a) = 4094 AND b IS NULL)
+FROM read_csv('{TEST_DIR}/row_delimiter_ends_buffer.csv', auto_detect=false, delim=';', quote='"', escape='"',
+    new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size=4096)
+----
+514	1
+
+query II
+SELECT count(*), count(*) FILTER (length(a) = 4094 AND b = '7')
+FROM read_csv('{TEST_DIR}/row_value_behind_buffer.csv', auto_detect=false, delim=';', quote='"', escape='"',
+    new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size=4096)
+----
+514	1
+
+query II
+SELECT count(*), count(*) FILTER (length(a) = 4091 AND b = '7')
+FROM read_csv('{TEST_DIR}/quoted_row_fills_buffer.csv', auto_detect=false, delim=';', quote='"', escape='"',
+    new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size=4096)
+----
+514	1
+
+query II
+SELECT count(*), count(*) FILTER (length(a) = 4093 AND b = '7')
+FROM read_csv('{TEST_DIR}/last_row_fills_buffer.csv', auto_detect=false, delim=';', quote='"', escape='"',
+    new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size=4096)
+----
+513	1
+
+query III
+SELECT count(*), count(*) FILTER (length(a) = 4093 AND b = '7'), count(*) FILTER (length(a) = 4092 AND b = '7')
+FROM read_csv('{TEST_DIR}/rows_fill_buffers.csv', auto_detect=false, delim=';', quote='"', escape='"',
+    new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size=4096)
+----
+1028	2	1
+
+foreach options parallel=true parallel=false
+
+query III
+SELECT count(*), count(*) FILTER (length(a) = 4095), count(*) FILTER (a = '87654321')
+FROM read_csv('{TEST_DIR}/value_fills_buffer.csv', auto_detect=false, delim=';', quote='', escape='',
+    new_line='\r\n', header=false, columns={'a': 'VARCHAR'}, buffer_size=4096, {options})
+----
+514	1	1
+
+query III
+SELECT count(*), count(*) FILTER (length(a) = 4096), count(*) FILTER (a = '87654321')
+FROM read_csv('{TEST_DIR}/value_is_buffer_lf.csv', auto_detect=false, delim=';', quote='', escape='',
+    new_line='\n', header=false, columns={'a': 'VARCHAR'}, buffer_size=4096, {options})
+----
+514	1	1
+
+endloop
+
+query II
+SELECT count(*), count(*) FILTER (length(a) = 4095)
+FROM read_csv('{TEST_DIR}/last_value_fills_buffer.csv', auto_detect=false, delim=';', quote='', escape='',
+    new_line='\r\n', header=false, columns={'a': 'VARCHAR'}, buffer_size=4096)
+----
+513	1
+
+query II
+SELECT count(*), count(*) FILTER (length(a) = 4094 AND b = '7')
+FROM read_csv('{TEST_DIR}/row_fills_buffer_lf.csv', auto_detect=false, delim=';', quote='"', escape='"',
+    new_line='\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size=4096)
+----
+587	1
+
+# an error in the row is reported, or the row is ignored
+statement error
+SELECT count(*)
+FROM read_csv('{TEST_DIR}/row_of_three_values_fills_buffer.csv', auto_detect=false, delim=';', quote='"',
+    escape='"', new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size=4096)
+----
+Expected Number of Columns: 2 Found: 3
+
+query II
+SELECT count(*), count(*) FILTER (length(a) > 4000)
+FROM read_csv('{TEST_DIR}/row_of_three_values_fills_buffer.csv', auto_detect=false, delim=';', quote='"',
+    escape='"', new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size=4096,
+    ignore_errors=true)
+----
+513	0
+
+# a row that turns out too long in the next buffer fails, its values are not returned
+foreach options strict_mode=true strict_mode=false
+
+statement error
+SELECT count(*)
+FROM read_csv('{TEST_DIR}/value_fills_buffer_delimiter_behind.csv', auto_detect=false, delim=';', quote='"',
+    escape='"', new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size=4096,
+    {options})
+----
+CSV Error on Line: 513
+
+statement error
+SELECT count(*)
+FROM read_csv('{TEST_DIR}/row_longer_than_buffer.csv', auto_detect=false, delim=';', quote='"', escape='"',
+    new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size=4096, {options})
+----
+CSV Error on Line: 513
+
+endloop
+
+# a value that goes on in the third buffer is not cut off at the second
+statement error
+SELECT count(*)
+FROM read_csv('{TEST_DIR}/value_longer_than_buffer.csv', auto_detect=false, delim=';', quote='', escape='',
+    new_line='\r\n', header=false, columns={'a': 'VARCHAR'}, buffer_size=4096, strict_mode=false)
+----
+Maximum line size of 4096 bytes exceeded
+
+# an open comment is no open row
+query II
+SELECT count(*), max(a)
+FROM read_csv('{TEST_DIR}/comment_longer_than_buffer.csv', auto_detect=false, delim=';', quote='', escape='',
+    comment='#', new_line='\n', header=false, columns={'a': 'VARCHAR'}, buffer_size=8192, max_line_size=4096)
+----
+2	7
+
+statement error
+SELECT count(*)
+FROM read_csv('{TEST_DIR}/row_one_byte_too_long.csv', auto_detect=false, delim=';', quote='"', escape='"',
+    new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size=4096)
+----
+Maximum line size of 4096 bytes exceeded. Actual Size:4097 bytes
+
+# a scan range inside a buffer, the row behind it ends in the next buffer and is too long
+statement error
+SELECT count(*)
+FROM read_csv('{TEST_DIR}/row_is_buffer.csv', auto_detect=false, delim=';', quote='"', escape='"',
+    new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size=8192,
+    max_line_size=4096)
+----
+Maximum line size of 4096 bytes exceeded
+
+statement error
+SELECT count(*)
+FROM read_csv('{TEST_DIR}/value_is_range.csv', auto_detect=false, delim=';', quote='', escape='', new_line='\r\n',
+    header=false, columns={'a': 'VARCHAR'}, buffer_size=8192, max_line_size=4096)
+----
+Maximum line size of 4096 bytes exceeded
+
+# a row that is too long at the end of a buffer is not followed, the error has what was read of it
+statement error
+SELECT count(*)
+FROM read_csv('{TEST_DIR}/row_longer_than_two_buffers.csv', auto_detect=false, delim=';', quote='"', escape='"',
+    new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size=4096)
+----
+Maximum line size of 4096 bytes exceeded. Actual Size:8192 bytes
+
+statement error
+SELECT count(*)
+FROM read_csv('{TEST_DIR}/value_of_two_buffers.csv', auto_detect=false, delim=';', quote='"', escape='"',
+    new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size=4096)
+----
+Maximum line size of 4096 bytes exceeded. Actual Size:8188 bytes
+
+query II
+SELECT count(*), count(*) FILTER (length(a) = 14 AND b = '7')
+FROM read_csv('{TEST_DIR}/row_fills_buffer_behind_empty_line.csv', auto_detect=false, delim=';', quote='',
+    escape='', new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size=16)
+----
+5	1
+
+statement error
+SELECT count(*)
+FROM read_csv('{TEST_DIR}/long_row_behind_empty_line.csv', auto_detect=false, delim=';', quote='', escape='',
+    new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size=16)
+----
+Maximum line size of 16 bytes exceeded. Actual Size:17 bytes
+
+# a row behind an empty line that the scan passed belongs to the next scanner
+query II
+SELECT count(*), count(*) FILTER (length(a) = 13 AND b = '7')
+FROM read_csv('{TEST_DIR}/row_behind_empty_line.csv', auto_detect=false, delim=';', quote='', escape='',
+    new_line='\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size=16, ignore_errors=true)
+----
+6	1
+
+query II
+SELECT count(*), count(*) FILTER (a = 'x')
+FROM read_csv('{TEST_DIR}/row_behind_empty_lines.csv', auto_detect=false, delim=';', quote='', escape='',
+    new_line='\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size=16, ignore_errors=true)
+----
+5	1
+
+# a row that is open inside quotes is not followed
+statement error
+SELECT count(*)
+FROM read_csv('{TEST_DIR}/open_quote_fills_buffer.csv', auto_detect=false, delim=';', quote='"', escape='"',
+    new_line='\r\n', header=false, columns={'a': 'VARCHAR'}, buffer_size=4096)
+----
+Value with unterminated quote found
+
+# a row of one value that fills a buffer is padded, fails with its own error or is ignored
+query III
+SELECT count(*), count(*) FILTER (length(a) = 4096 AND b IS NULL), count(*) FILTER (a = '8' AND b = '9')
+FROM read_csv('{TEST_DIR}/single_value_is_buffer_lf.csv', auto_detect=false, delim=';', quote='', escape='',
+    new_line='\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size=4096, null_padding=true)
+----
+1026	1	1
+
+query III
+SELECT count(*), count(*) FILTER (length(a) = 4096 AND b IS NULL), count(*) FILTER (a = '8' AND b = '9')
+FROM read_csv('{TEST_DIR}/single_value_is_buffer_cr.csv', auto_detect=false, delim=';', quote='', escape='',
+    new_line='\r', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size=4096, null_padding=true)
+----
+1026	1	1
+
+query III
+SELECT count(*), count(*) FILTER (length(a) = 4096 AND b IS NULL), count(*) FILTER (a = '8' AND b = '9')
+FROM read_csv('{TEST_DIR}/single_value_is_buffer.csv', auto_detect=false, delim=';', quote='', escape='',
+    new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size=4096, null_padding=true)
+----
+514	1	1
+
+statement error
+SELECT count(*)
+FROM read_csv('{TEST_DIR}/single_value_is_buffer_lf.csv', auto_detect=false, delim=';', quote='', escape='',
+    new_line='\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size=4096)
+----
+Expected Number of Columns: 2 Found: 1
+
+query II
+SELECT count(*), count(*) FILTER (a = '8' AND b = '9')
+FROM read_csv('{TEST_DIR}/single_value_is_buffer_lf.csv', auto_detect=false, delim=';', quote='', escape='',
+    new_line='\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size=4096, ignore_errors=true)
+----
+1025	1
+
+# a row behind an empty line that the scan passed in the next buffer belongs to the next scanner
+query II
+SELECT count(*), count(*) FILTER (length(a) = 11 AND b = '7')
+FROM read_csv('{TEST_DIR}/row_behind_split_line_break_and_empty_line.csv', auto_detect=false, delim=';', quote='',
+    escape='', new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size=16,
+    ignore_errors=true)
+----
+5	1
+
+# empty lines that fill a buffer add no row
+query II
+SELECT count(*), count(*) FILTER (a IS NULL)
+FROM read_csv('{TEST_DIR}/empty_lines_fill_buffer.csv', auto_detect=false, delim=';', quote='', escape='',
+    new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size=16, null_padding=true,
+    ignore_errors=true)
+----
+4	0
+
+# a line feed behind an escape character goes on with the value, which makes the row too long
+statement error
+SELECT count(*)
+FROM read_csv('{TEST_DIR}/escaped_line_feed_behind_value.csv', auto_detect=false, delim=';', quote='', escape='\',
+    new_line='\n', header=false, columns={'a': 'VARCHAR'}, buffer_size=4096, strict_mode=false)
+----
+Maximum line size of 4096 bytes exceeded
+
+# the row behind a carriage return without a line feed starts with the buffer
+statement error
+SELECT count(*)
+FROM read_csv('{TEST_DIR}/long_row_behind_lone_carriage_return.csv', auto_detect=false, delim=';', quote='',
+    escape='', new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size=16,
+    strict_mode=false)
+----
+Maximum line size of 16 bytes exceeded. Actual Size:17 bytes
+
+query II
+SELECT count(*), count(*) FILTER (length(a) = 14 AND b = '7')
+FROM read_csv('{TEST_DIR}/row_behind_lone_carriage_return.csv', auto_detect=false, delim=';', quote='', escape='',
+    new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size=16, strict_mode=false)
+----
+5	1
+
+# a delimiter of two bytes
+query II
+SELECT count(*), count(*) FILTER (length(a) = 13 AND b IS NULL)
+FROM read_csv('{TEST_DIR}/delimiter_ends_buffer.csv', auto_detect=false, delim='||', quote='', escape='',
+    new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size=16)
+----
+5	1
+
+# the value that filled the buffer holds the first byte of the delimiter, the row is left to the range check
+statement error
+SELECT count(*)
+FROM read_csv('{TEST_DIR}/delimiter_split_by_buffer_end.csv', auto_detect=false, delim='||', quote='', escape='',
+    new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size=16)
+----
+The Parallel CSV Reader currently does not support a full read on this file
+
+# a row of the next scanner that is open at the end of the buffer is no error of this scan
+statement ok
+CREATE OR REPLACE TEMP TABLE next_scanner_row_read AS SELECT count(*) AS c
+FROM read_csv('{TEST_DIR}/row_behind_empty_line.csv', auto_detect=false, delim=';', quote='', escape='',
+    new_line='\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size=16, store_rejects=true,
+    rejects_table='next_scanner_row_errors_{threads}', rejects_scan='next_scanner_row_scans_{threads}')
+
+query II
+SELECT c, (SELECT count(*) FROM next_scanner_row_errors_{threads}) FROM next_scanner_row_read
+----
+6	0
+
+# a row that is too long to follow counts as a line for the errors behind it
+statement ok
+CREATE OR REPLACE TEMP TABLE long_row_read AS SELECT count(*) AS c
+FROM read_csv('{TEST_DIR}/long_row_and_error_row.csv', auto_detect=false, delim=';', quote='"', escape='"',
+    new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size=4096, store_rejects=true,
+    rejects_table='long_row_errors_{threads}', rejects_scan='long_row_scans_{threads}')
+
+query I
+SELECT c FROM long_row_read
+----
+1113
+
+query II
+SELECT line, error_type FROM long_row_errors_{threads} ORDER BY ALL
+----
+513	LINE SIZE OVER MAXIMUM
+1114	TOO MANY COLUMNS
+
+endloop
+
+# a lone line feed is no line break of a strict file with \r\n
+statement error
+SELECT count(*)
+FROM read_csv('{TEST_DIR}/lone_line_feed_behind_value.csv', auto_detect=false, delim=';', quote='', escape='',
+    new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size=16, null_padding=true)
+----
+Invalid Input Error
