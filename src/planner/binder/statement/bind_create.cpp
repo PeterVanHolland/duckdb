@@ -43,6 +43,7 @@
 #include "duckdb/planner/expression_binder/constant_binder.hpp"
 #include "duckdb/planner/expression_binder/index_binder.hpp"
 #include "duckdb/planner/expression_binder/select_binder.hpp"
+#include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/planner/operator/logical_create.hpp"
 #include "duckdb/planner/operator/logical_create_table.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
@@ -405,19 +406,9 @@ static void CollectCTENames(QueryNode &query, identifier_set_t &cte_names) {
 	ParsedExpressionIterator::EnumerateQueryNodes(query, collect);
 }
 
-//! Binds the query of the view and strips the candidates whose first name the binder took as the catalog
-static void StripBoundLeadingCatalogs(ClientContext &context, CreateViewInfo &base,
-                                      vector<reference<ParsedExpression>> &candidates) {
+//! Binds the query of a view while its candidates have a location of their own, returns whether it could be bound
+static bool BindCandidates(ClientContext &context, CreateViewInfo &base, LeadingCatalogs &leading_catalogs) {
 	auto &view_name = base.GetQualifiedName();
-	LeadingCatalogs leading_catalogs;
-	vector<QueryLocation> locations;
-	for (auto &candidate : candidates) {
-		auto &expr = candidate.get();
-		locations.push_back(expr.GetQueryLocation());
-		expr.SetQueryLocation(LeadingCatalogs::Location(leading_catalogs.candidates.size()));
-		leading_catalogs.candidates.emplace_back(LeadingCatalogs::Name(expr));
-	}
-	bool bound = true;
 	try {
 		vector<LogicalType> types;
 		vector<Identifier> names;
@@ -425,25 +416,134 @@ static void StripBoundLeadingCatalogs(ClientContext &context, CreateViewInfo &ba
 		                 types, names, nullptr, leading_catalogs);
 	} catch (std::exception &) {
 		// the bind of the stored query reports the error at the locations of the query
-		bound = false;
+		return false;
 	}
+	return true;
+}
+
+//! Collects the names in a bound expression, which are the names of the columns it reads
+static void CollectNames(const Expression &expr, vector<Identifier> &names) {
+	names.push_back(expr.GetAlias());
+	ExpressionIterator::EnumerateChildren(expr, [&](const Expression &child) { CollectNames(child, names); });
+}
+
+//! Whether two binds of the query replaced and bound a candidate in the same way
+static bool BoundToTheSame(const LeadingCatalogs::Candidate &before, const LeadingCatalogs::Candidate &after) {
+	if (before.originals != after.originals || before.shared != after.shared || !after.catalog ||
+	    before.resolved.size() != after.resolved.size() || before.qualified.size() != after.qualified.size()) {
+		return false;
+	}
+	for (idx_t i = 0; i < before.qualified.size(); i++) {
+		if (!before.qualified[i] || !ParsedExpression::Equals(before.qualified[i], after.qualified[i])) {
+			return false;
+		}
+	}
+	for (idx_t i = 0; i < before.resolved.size(); i++) {
+		auto &bound = before.resolved[i];
+		auto &bound_after = after.resolved[i];
+		if (!bound || !bound_after || !Expression::Equals(*bound, *bound_after)) {
+			return false;
+		}
+		// a column is a position among the columns that were asked for so far, so their names count as well
+		vector<Identifier> names;
+		vector<Identifier> names_after;
+		CollectNames(*bound, names);
+		CollectNames(*bound_after, names_after);
+		if (names != names_after) {
+			return false;
+		}
+	}
+	return true;
+}
+
+//! The candidate and the candidates it is computed with or consists of, each once
+static vector<idx_t> WithOriginals(const LeadingCatalogs &leading_catalogs, idx_t index) {
+	vector<idx_t> result {index};
+	for (idx_t i = 0; i < result.size(); i++) {
+		for (auto &original : leading_catalogs.candidates[result[i]].originals) {
+			if (std::find(result.begin(), result.end(), original) == result.end()) {
+				result.push_back(original);
+			}
+		}
+	}
+	return result;
+}
+
+//! Binds the query of the view and strips the candidates whose first name the binder took as the catalog
+static void StripBoundLeadingCatalogs(ClientContext &context, CreateViewInfo &base,
+                                      vector<reference<ParsedExpression>> &candidates) {
+	auto &view_name = base.GetQualifiedName();
+	LeadingCatalogs written;
+	vector<QueryLocation> locations;
+	for (auto &candidate : candidates) {
+		auto &expr = candidate.get();
+		locations.push_back(expr.GetQueryLocation());
+		expr.SetQueryLocation(LeadingCatalogs::Location(written.candidates.size()));
+		written.candidates.emplace_back(LeadingCatalogs::Name(expr));
+	}
+	bool bound = BindCandidates(context, base, written);
+	vector<idx_t> shortened;
+	vector<idx_t> functions;
 	for (idx_t i = 0; i < candidates.size(); i++) {
-		auto &expr = candidates[i].get();
-		expr.SetQueryLocation(locations[i]);
-		auto &candidate = leading_catalogs.candidates[i];
-		bool resolved = candidate.bound;
-		bool catalog = candidate.catalog;
-		for (auto &original_idx : candidate.originals) {
-			// the records of an equal reference count for this one as well
-			auto &original = leading_catalogs.candidates[original_idx];
-			resolved = resolved || original.bound;
-			catalog = catalog && original.catalog;
+		bool resolved = false;
+		bool catalog = true;
+		for (auto &index : WithOriginals(written, i)) {
+			// the records of an equal reference or of a copy count for this one as well
+			resolved = resolved || written.candidates[index].bound;
+			catalog = catalog && written.candidates[index].catalog;
 		}
 		// a column reference needs a record, a function only loses to a record of a call on a column
-		bool column = expr.GetExpressionClass() == ExpressionClass::COLUMN_REF;
+		bool column = candidates[i].get().GetExpressionClass() == ExpressionClass::COLUMN_REF;
 		if (bound && (column ? resolved && catalog : !resolved || catalog)) {
-			CatalogNameStripper::StripLeadingCatalog(expr, view_name.Catalog());
+			(column ? shortened : functions).push_back(i);
 		}
+	}
+	// the stored query has to bind a column reference without its catalog to what the query as written bound it to
+	vector<Identifier> first_names;
+	for (auto &candidate : candidates) {
+		auto &expr = candidate.get();
+		first_names.push_back(expr.GetExpressionClass() == ExpressionClass::COLUMN_REF
+		                          ? expr.Cast<ColumnRefExpression>().ColumnNames()[0]
+		                          : Identifier());
+	}
+	for (auto &index : shortened) {
+		CatalogNameStripper::StripLeadingCatalog(candidates[index].get(), view_name.Catalog());
+	}
+	while (!shortened.empty()) {
+		LeadingCatalogs stored;
+		for (idx_t i = 0; i < candidates.size(); i++) {
+			stored.candidates.emplace_back(string());
+		}
+		bool bound_stored = BindCandidates(context, base, stored);
+		vector<idx_t> confirmed;
+		for (auto &index : shortened) {
+			// nothing is known about a reference without a record, and every copy of it needs one
+			bool same = bound_stored;
+			for (auto &part : WithOriginals(written, index)) {
+				auto &candidate = written.candidates[part];
+				bool known =
+				    !candidate.resolved.empty() || !candidate.qualified.empty() || !candidate.originals.empty();
+				same = same && known && part < stored.candidates.size() &&
+				       BoundToTheSame(candidate, stored.candidates[part]);
+			}
+			if (same) {
+				confirmed.push_back(index);
+				continue;
+			}
+			auto &names = candidates[index].get().Cast<ColumnRefExpression>().ColumnNamesMutable();
+			names.insert(names.begin(), first_names[index]);
+		}
+		if (confirmed.size() == shortened.size()) {
+			break;
+		}
+		// a reference that got its name back can have moved what the others were compared with
+		shortened = std::move(confirmed);
+	}
+	for (auto &index : functions) {
+		CatalogNameStripper::StripLeadingCatalog(candidates[index].get(), view_name.Catalog());
+	}
+	for (idx_t i = 0; i < candidates.size(); i++) {
+		candidates[i].get().SetQueryLocation(locations[i]);
 	}
 }
 

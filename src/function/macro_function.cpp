@@ -85,6 +85,9 @@ MacroBindResult MacroFunction::BindMacroFunction(
 			// bind at the same scope depth as the macro call: "depth" counts subquery scopes, not expression nesting
 			const auto arg_bind_result = expr_binder.BindExpression(arg_expr, depth);
 			arg_type = arg_bind_result.HasError() ? LogicalType::UNKNOWN : arg_bind_result.expression->GetReturnType();
+			if (!arg_bind_result.HasError()) {
+				binder.RecordBound(arg_expr.GetQueryLocation(), *arg_bind_result.expression);
+			}
 		}
 		if (arg.HasName()) {
 			// Default argument

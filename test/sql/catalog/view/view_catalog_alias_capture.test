@@ -1,0 +1,315 @@
+# name: test/sql/catalog/view/view_catalog_alias_capture.test
+# description: Test that a view keeps the catalog of a column reference that something nearer takes without it
+# group: [view]
+
+statement ok
+ATTACH '{TEST_DIR}/view_catalog_alias_capture.db' AS db1 (STORAGE_VERSION 'v2.1.0');
+
+statement ok
+ATTACH ':memory:' AS db2;
+
+statement ok
+CREATE TABLE db1.t(i INTEGER);
+
+statement ok
+INSERT INTO db1.t VALUES (1), (2);
+
+statement ok
+CREATE TABLE db1.u AS SELECT 5 AS i;
+
+statement ok
+CREATE TABLE db2.t(i INTEGER);
+
+statement ok
+INSERT INTO db2.t VALUES (2), (3);
+
+statement ok
+CREATE TABLE db1.w AS SELECT 9 AS t;
+
+statement ok
+CREATE TABLE db1.alias AS SELECT * FROM db1.t;
+
+statement ok
+ATTACH ':memory:' AS db4;
+
+statement ok
+CREATE TABLE db4.t AS SELECT 9 AS i;
+
+statement ok
+CREATE SCHEMA db1.db4;
+
+statement ok
+CREATE TABLE db1.db4.t AS SELECT 4 AS i;
+
+statement ok
+CREATE TABLE db1.s(a STRUCT(i INTEGER), b STRUCT(i INTEGER), i INTEGER GENERATED ALWAYS AS (struct_extract(a, 'i')));
+
+statement ok
+INSERT INTO db1.s (a, b) VALUES ({'i': 1}, {'i': 9});
+
+statement ok
+CREATE TABLE db1.n("a + b" INTEGER, c INTEGER, a INTEGER, "b + c" INTEGER,
+                   i INTEGER GENERATED ALWAYS AS (struct_extract(struct_pack(i := "a + b" + c), 'i')));
+
+statement ok
+INSERT INTO db1.n ("a + b", c, a, "b + c") VALUES (1, 2, 10, 20);
+
+statement ok
+CREATE TABLE db1.c AS SELECT 'x' AS i;
+
+statement ok
+CREATE MACRO db1.twice(x) AS x + x;
+
+statement ok
+CREATE MACRO db1.fold(x) AS TABLE (
+    SELECT x AS a, (
+        SELECT r FROM db1.u AS t MATCH_RECOGNIZE (
+            ORDER BY db1.t.i, t.i MEASURES x AS r ONE ROW PER MATCH PATTERN (p) DEFINE p AS true)) AS b
+    FROM db1.t WHERE i = 1);
+
+statement ok
+CREATE SEQUENCE db1.q;
+
+statement ok
+CREATE TABLE db1.g(k INTEGER, v BIGINT GENERATED ALWAYS AS (nextval('db1.q')));
+
+statement ok
+INSERT INTO db1.g(k) VALUES (1);
+
+# a table of the same name in another catalog, in a subquery and in the same FROM clause
+statement ok
+CREATE VIEW db1.v_exists AS
+SELECT db1.t.i AS i FROM db1.t WHERE NOT EXISTS (SELECT 1 FROM db2.t WHERE db2.t.i = db1.t.i);
+
+statement ok
+CREATE VIEW db1.v_joined AS SELECT db1.t.i AS a, db2.t.i AS b FROM db1.t, db2.t WHERE db1.t.i = db2.t.i;
+
+statement ok
+CREATE VIEW db1.v_schema AS SELECT (SELECT db1.main.t.i FROM db2.main.t LIMIT 1) AS r FROM db1.main.t WHERE i = 1;
+
+# an alias, a subquery alias and a CTE of the table's name
+statement ok
+CREATE VIEW db1.v_alias AS SELECT (SELECT db1.t.i FROM db1.u AS t) AS r FROM db1.t WHERE i = 1;
+
+statement ok
+CREATE VIEW db1.v_subquery AS SELECT (SELECT db1.t.i FROM (SELECT 7 AS i) AS t) AS r FROM db1.t WHERE i = 1;
+
+statement ok
+CREATE VIEW db1.v_cte AS SELECT (WITH t AS (SELECT 8 AS i) SELECT db1.t.i FROM t) AS r FROM db1.t WHERE i = 1;
+
+# a lambda parameter, a macro parameter and a pattern variable of the table's name
+statement ok
+CREATE VIEW db1.v_lambda AS
+SELECT (SELECT list_transform([{'i': 100}], lambda t: db1.t.i) FROM db1.u) AS r FROM db1.t WHERE i = 1;
+
+statement ok
+CREATE VIEW db1.v_macro AS
+SELECT (WITH MACRO f(t) AS db1.t.i + 1 SELECT f((SELECT {'i': 100}))) AS r FROM db1.t WHERE i = 1;
+
+statement ok
+CREATE VIEW db1.v_pattern AS
+SELECT r FROM db1.t MATCH_RECOGNIZE (
+    ORDER BY i MEASURES db1.t.i AS r ONE ROW PER MATCH PATTERN (t u) DEFINE t AS true, u AS true);
+
+query I
+SELECT r FROM db1.t MATCH_RECOGNIZE (
+    ORDER BY i MEASURES db1.t.i AS r ONE ROW PER MATCH PATTERN (t u) DEFINE t AS true, u AS true);
+----
+2
+
+# a copy of the reference for its alias inside a lambda with a parameter of the table's name
+statement ok
+CREATE VIEW db1.v_copy AS
+SELECT (SELECT db1.t.i AS x FROM db1.u WHERE list_transform([{'i': 9}], lambda t: x) = [1]) AS r FROM db1.t WHERE i = 1;
+
+# a column of the table's name in a select list, and the name that stands for the select list in ORDER BY
+statement ok
+CREATE VIEW db1.v_list AS SELECT (SELECT db1.t.i + 1 FROM db1.w) AS r FROM db1.t WHERE i = 1;
+
+statement ok
+CREATE VIEW db1.v_order AS SELECT -i AS i FROM db1.alias ORDER BY db1.alias.i LIMIT 1;
+
+# an alias of the table's name between the reference in a HAVING clause and its table
+statement ok
+CREATE VIEW db1.v_having AS SELECT (SELECT (SELECT 1 HAVING db1.t.i = 1) FROM db1.u AS t) AS r FROM db1.t WHERE i = 1;
+
+# a reference that nothing nearer takes loses the catalog, also beside a column of the table's name that is no struct
+statement ok
+CREATE VIEW db1.v_plain AS SELECT (SELECT db1.t.i FROM db1.u) AS r FROM db1.t WHERE db1.t.i = 1;
+
+statement ok
+CREATE VIEW db1.v_column AS SELECT i FROM db1.t WHERE EXISTS (SELECT 1 FROM db1.w WHERE db1.t.i = 1);
+
+statement ok
+CREATE VIEW db1.v_select AS SELECT db1.alias.i FROM db1.alias WHERE i = 1;
+
+statement ok
+CREATE VIEW db1.v_body AS
+SELECT list_transform([0], lambda x: db1.t.i) AS r, (WITH MACRO f() AS db1.t.i SELECT f()) AS m FROM db1.t WHERE i = 1;
+
+# also where it is part of an expression that is a group or an entry of the select list, or is computed once
+statement ok
+CREATE VIEW db1.v_whole AS SELECT db1.t.i + 1 AS n FROM db1.t WHERE i = 1 GROUP BY i + 1 ORDER BY db1.t.i + 1;
+
+statement ok
+CREATE VIEW db1.v_twice AS
+WITH MACRO f(x) AS TABLE (
+    SELECT r FROM db1.t MATCH_RECOGNIZE (ORDER BY x MEASURES x AS r ONE ROW PER MATCH PATTERN (a) DEFINE a AS true))
+SELECT max(r) AS r FROM f(db1.t.i);
+
+statement ok
+CREATE VIEW db1.v_beside AS
+SELECT db1.u.i AS i, list_transform([{'a': {'b': 5}}], lambda db1: db1.a.b) AS xs, db1.unnest({'x': 1}) FROM db1.u;
+
+statement ok
+CREATE VIEW db1.v_matched AS SELECT grouping(db1.t.i) AS g FROM db1.t GROUP BY ROLLUP(i) ORDER BY g DESC LIMIT 1;
+
+statement ok
+CREATE VIEW db1.v_field AS SELECT grouping(db1.s.a.i) AS g FROM db1.s GROUP BY ROLLUP(a.i) ORDER BY g DESC LIMIT 1;
+
+# a reference that is computed once with one of another spelling keeps the catalog, the two are computed apart
+statement ok
+CREATE VIEW db1.v_mixed AS
+SELECT r FROM db1.u MATCH_RECOGNIZE (
+    ORDER BY u.i MEASURES db1.u.i AS r ONE ROW PER MATCH PATTERN (a) DEFINE a AS true);
+
+statement ok
+CREATE VIEW db1.v_shared AS
+SELECT r FROM db1.g MATCH_RECOGNIZE (
+    ORDER BY k MEASURES db1.g.v <> g.v AS r ONE ROW PER MATCH PATTERN (a) DEFINE a AS true);
+
+statement ok
+CREATE VIEW db1.v_fold AS SELECT * FROM db1.fold(db1.t.i);
+
+# a macro argument that is bound in one place and matched to a group or only typed in another
+statement ok
+CREATE VIEW db1.db4.v_grouped AS
+WITH MACRO f(x) AS TABLE (
+    SELECT x AS v FROM t UNION ALL
+    SELECT grouping(x) AS v FROM t, db4.main.t GROUP BY ROLLUP(db1.db4.t.i, db4.main.t.i))
+SELECT sum(v) AS total FROM f(db1.db4.t.i);
+
+statement ok
+CREATE VIEW db1.v_typed AS
+WITH MACRO pick(z INTEGER) AS true, (z VARCHAR) AS false,
+MACRO f(x) AS TABLE (SELECT x AS i FROM db1.t WHERE i = 1 AND EXISTS (SELECT 1 FROM db1.c AS t WHERE pick(x)))
+SELECT * FROM f(db1.t.i);
+
+# every copy of a macro argument that nothing takes is the same, so the argument loses the catalog
+statement ok
+CREATE VIEW db1.v_used AS
+WITH MACRO accept(z INTEGER) AS true SELECT db1.twice(db1.t.i) AS r FROM db1.t WHERE i = 1 AND accept(db1.t.i);
+
+# a macro parameter that reads another column of the same table at the same position
+statement ok
+CREATE VIEW db1.v_position AS WITH MACRO f(s) AS db1.s.i SELECT f(b) AS r FROM db1.s;
+
+statement ok
+CREATE VIEW db1.v_names AS WITH MACRO f(n) AS db1.n.i SELECT f(struct_pack(i := a + "b + c")) AS r FROM db1.n;
+
+# two groups of the same name, which only their positions tell apart
+statement ok
+CREATE VIEW db1.db4.v_groups AS
+SELECT (SELECT db1.db4.t.i) AS x FROM t, db4.main.t GROUP BY db1.db4.t.i, db4.main.t.i;
+
+# a reference that a macro parameter takes moves the table indexes that the other reference is compared by
+statement ok
+CREATE VIEW db1.db4.v_moved AS
+SELECT db1.db4.t.i AS i
+FROM (WITH MACRO f(u) AS db1.u.i SELECT f((SELECT {'i': 100})) AS z FROM db1.main.u) q, db4.main.t,
+     db1.main.u p1, db1.main.u p2, db1.main.u p3, db1.main.u p4, db1.main.u p5, db1.main.u p6, t;
+
+query II
+SELECT view_name, regexp_extract_all(sql, '[a-z0-9_]+(\.[a-z0-9_]+)+') FROM duckdb_views()
+WHERE database_name='db1' ORDER BY view_name;
+----
+v_alias	[db1.t.i]
+v_beside	[u.i, db1.a.b]
+v_body	[t.i, t.i]
+v_column	[t.i]
+v_copy	[db1.t.i]
+v_cte	[db1.t.i, main.t]
+v_exists	[t.i, db2.t, db2.t.i, db1.t.i]
+v_field	[s.a.i, a.i]
+v_fold	[db1.t.i]
+v_grouped	[db4.v_grouped, db4.main.t, db1.db4.t.i, db1.db4.t.i, db4.main.t.i, db1.db4.t.i]
+v_groups	[db4.v_groups, db1.db4.t.i, db4.main.t, db1.db4.t.i, db4.main.t.i]
+v_having	[db1.t.i]
+v_joined	[db1.t.i, db2.t.i, db2.t, db1.t.i, db2.t.i]
+v_lambda	[db1.t.i]
+v_list	[db1.t.i]
+v_macro	[db1.t.i]
+v_matched	[t.i]
+v_mixed	[u.i, db1.u.i]
+v_moved	[db4.v_moved, db1.db4.t.i, db1.u.i, main.u, db4.main.t, main.u, main.u, main.u, main.u, main.u, main.u]
+v_names	[db1.n.i]
+v_order	[db1.alias.i]
+v_pattern	[db1.t.i]
+v_plain	[t.i, t.i]
+v_position	[db1.s.i]
+v_schema	[db1.main.t.i, db2.main.t, main.t]
+v_select	[alias.i]
+v_shared	[db1.g.v, g.v]
+v_subquery	[db1.t.i]
+v_twice	[t.i]
+v_typed	[db1.t.i]
+v_used	[t.i, t.i]
+v_whole	[t.i, t.i]
+
+query IIIIIIIIII
+SELECT (SELECT i FROM db1.v_exists), (SELECT a + b FROM db1.v_joined), (SELECT r FROM db1.v_schema),
+       (SELECT r FROM db1.v_alias), (SELECT r FROM db1.v_subquery), (SELECT r FROM db1.v_cte),
+       (SELECT r FROM db1.v_lambda), (SELECT r FROM db1.v_macro), (SELECT r FROM db1.v_pattern),
+       (SELECT r FROM db1.v_plain);
+----
+1	4	1	1	1	1	[1]	2	2	1
+
+query IIIIIII
+SELECT (SELECT r FROM db1.v_list), (SELECT i FROM db1.v_order), (SELECT i FROM db1.v_column),
+       (SELECT r FROM db1.v_having), (SELECT i FROM db1.v_select), (SELECT r FROM db1.v_body),
+       (SELECT m FROM db1.v_body);
+----
+2	-1	1	1	1	[1]	1
+
+query IIIII
+SELECT (SELECT n FROM db1.v_whole), (SELECT r FROM db1.v_twice), (SELECT i FROM db1.db4.v_moved),
+       (SELECT r FROM db1.v_position), (SELECT g FROM db1.v_matched);
+----
+2	2	4	1	1
+
+query IIIIIIII
+SELECT (SELECT r FROM db1.v_names), (SELECT r FROM db1.v_mixed), (SELECT i FROM db1.v_beside),
+       (SELECT xs FROM db1.v_beside), (SELECT x FROM db1.v_beside), (SELECT g FROM db1.v_field),
+       (SELECT r FROM db1.v_shared), (SELECT total FROM db1.db4.v_grouped);
+----
+3	5	5	[5]	1	1	true	5
+
+query IIIII
+SELECT (SELECT a + b FROM db1.v_fold), (SELECT i FROM db1.v_typed), (SELECT r FROM db1.v_used),
+       (SELECT r FROM db1.v_copy), (SELECT x FROM db1.db4.v_groups);
+----
+2	1	2	1	4
+
+# under another alias a view that kept the catalog fails and does not read other rows
+statement ok
+DETACH db1;
+
+statement ok
+ATTACH '{TEST_DIR}/view_catalog_alias_capture.db' AS db3;
+
+query IIIIIIII
+SELECT (SELECT r FROM db3.v_plain), (SELECT i FROM db3.v_column), (SELECT i FROM db3.v_select),
+       (SELECT r FROM db3.v_body), (SELECT m FROM db3.v_body), (SELECT n FROM db3.v_whole),
+       (SELECT r FROM db3.v_twice), (SELECT g FROM db3.v_matched);
+----
+1	1	1	[1]	1	2	2	1
+
+query III
+SELECT (SELECT g FROM db3.v_field), (SELECT i FROM db3.v_beside), (SELECT r FROM db3.v_used);
+----
+1	5	2
+
+statement error
+SELECT i FROM db3.v_exists;
+----
+Referenced table "db1.t" not found
