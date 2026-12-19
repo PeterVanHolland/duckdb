@@ -322,6 +322,10 @@ public:
 	static inline bool UnsetComment(StringValueResult &result, idx_t buffer_pos);
 	//! Ends the comment after the caller handles the row
 	static inline void EndComment(StringValueResult &result, idx_t buffer_pos);
+	//! The bytes between the start of the open value and its comment
+	idx_t TextSizeBeforeComment() const;
+	//! Whether the line of the open comment holds a row
+	bool IsRowBeforeComment() const;
 
 	inline idx_t HandleMultiDelimiter(const idx_t buffer_pos) const;
 

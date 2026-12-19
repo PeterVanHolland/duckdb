@@ -216,14 +216,19 @@ static bool IsValueBeforeComment(const char *text, idx_t size, idx_t cur_col_id)
 	return false;
 }
 
+idx_t StringValueResult::TextSizeBeforeComment() const {
+	return last_position.buffer_pos < position_before_comment ? position_before_comment - last_position.buffer_pos : 0;
+}
+
+bool StringValueResult::IsRowBeforeComment() const {
+	return IsValueBeforeComment(buffer_ptr + last_position.buffer_pos, TextSizeBeforeComment(), cur_col_id);
+}
+
 bool StringValueResult::UnsetComment(StringValueResult &result, idx_t buffer_pos) {
 	bool done = false;
-	const idx_t text_size = result.last_position.buffer_pos < result.position_before_comment
-	                            ? result.position_before_comment - result.last_position.buffer_pos
-	                            : 0;
-	if (IsValueBeforeComment(result.buffer_ptr + result.last_position.buffer_pos, text_size, result.cur_col_id)) {
+	if (result.IsRowBeforeComment()) {
 		done = AddRow(result, result.position_before_comment);
-	} else if (text_size > 0) {
+	} else if (result.TextSizeBeforeComment() > 0) {
 		// only spaces in front of a comment drop the row
 		result.current_errors.Reset();
 		result.DiscardRow();
@@ -1490,7 +1495,12 @@ void StringValueScanner::ProcessOverBufferValue() {
 			result.AddRowInternal();
 			lines_read++;
 			result.last_position.buffer_idx = iterator.pos.buffer_idx;
-			result.SetLastPositionAfterNewline(iterator.pos.buffer_pos++);
+			if (result.comment) {
+				result.EndComment(result, iterator.pos.buffer_pos);
+			} else {
+				result.SetLastPositionAfterNewline(iterator.pos.buffer_pos);
+			}
+			iterator.pos.buffer_pos++;
 			return;
 		}
 	}
@@ -2192,8 +2202,11 @@ void StringValueScanner::FinishBoundaryScan(const bool moved) {
 		    cur_buffer_handle && result.last_position.buffer_pos > cur_buffer_handle->actual_size;
 		// A value that filled the buffer was added with the first bytes of a delimiter that the buffer end splits
 		const bool delimiter_in_value = value_filled_buffer && states.IsDelimiterBytesCurrent();
-		if (cur_buffer_handle && row_is_open && iterator.pos.buffer_pos >= cur_buffer_handle->actual_size &&
-		    !states.IsQuotedCurrent() && !result.comment && !delimiter_in_value) {
+		const bool row_at_buffer_end = cur_buffer_handle && row_is_open &&
+		                               iterator.pos.buffer_pos >= cur_buffer_handle->actual_size &&
+		                               !states.IsQuotedCurrent() && !delimiter_in_value;
+		// A comment behind a value leaves the row open, a value that filled the buffer is added already
+		if (row_at_buffer_end && (!result.comment || value_filled_buffer || result.IsRowBeforeComment())) {
 			const bool carry_on =
 			    state_machine->dialect_options.state_machine_options.new_line == NewLineIdentifier::CARRY_ON;
 			const idx_t buffer_start = iterator.pos.buffer_idx * iterator.buffer_size;
