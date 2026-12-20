@@ -55,6 +55,8 @@ public:
 	}
 
 	void FinishScan(unique_ptr<StringValueScanner> scanner);
+	//! Finishes the claim of the local state, returns true when it holds a scanner that is left to read
+	bool FinishClaim(CSVLocalState &lstate);
 	//! Claims the next piece of the current file to be read into the local state.
 	//! Returns false when we are done reading these files.
 	bool Next(shared_ptr<CSVFileScan> &file, CSVLocalState &lstate);
@@ -70,6 +72,10 @@ public:
 	}
 
 private:
+	void FinishScanner(unique_ptr<StringValueScanner> scanner);
+	//! Removes and returns the scanner that waits for the scanner in front of this index, if any
+	unique_ptr<StringValueScanner> TakeWaitingScanner(idx_t waiting_idx);
+
 	//! Reference to the client context that created this scan
 	ClientContext &context;
 	ReadCSVData &csv_data;
@@ -90,6 +96,9 @@ private:
 
 	//! We hold information on the current scanner boundary
 	CSVIterator current_boundary;
+
+	//! Scanners that found no row to start with, keyed by the index of the scanner they wait for plus one
+	map<idx_t, unique_ptr<StringValueScanner>> waiting_scanners;
 };
 
 //! The I/O tasks needed by the part of the file a local state has claimed, for the buffers that are not in memory

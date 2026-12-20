@@ -391,6 +391,13 @@ public:
 	//! Gets validation line information
 	ValidatorLine GetValidationLine();
 
+	//! Whether no row to start with was found up to the end of the file
+	bool StartNotFound() const {
+		return start_not_found;
+	}
+	//! Starts the scan where the scan in front of it ended, false if that scan left nothing to read
+	bool StartBehind(const ValidatorLine &previous_scan);
+
 	//! Whether the scanner is suspended waiting for a buffer
 	bool IsSuspended() const {
 		return suspended;
@@ -438,6 +445,7 @@ private:
 	//! -------- Functions used to figure out where lines start ---------!//
 	//! Main function, sets the correct start
 	void SetStart();
+	void SetFirstLinePosition();
 	//! From a given initial state, it skips until we reach the until_state, or a carriage return alone on request
 	bool SkipUntilState(CSVState initial_state, CSVState until_state, CSVIterator &current_iterator, bool &quoted,
 	                    optional_ptr<bool> carriage_return_alone = nullptr,
@@ -465,6 +473,8 @@ private:
 	vector<LogicalType> types;
 	//! True Position where this scanner started scanning(i.e., after figuring out where the first line starts)
 	idx_t start_pos;
+	//! Set when no try found a row to start with and one of them ran to the end of the file
+	bool start_not_found = false;
 	//! Pointer to the previous buffer handle, necessary for over-buffer values
 	shared_ptr<CSVBufferHandle> previous_buffer_handle;
 	//! Strict state machine is basically a state machine with rfc 4180 set to true, used to figure out a new line.
