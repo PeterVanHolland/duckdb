@@ -1,0 +1,134 @@
+# name: test/sql/timezone/icu_calendar_single_era_casts.test
+# description: Casts of TIMESTAMPTZ to DATE and TIMESTAMP in a calendar with a single era, whose era 0 is not BC
+# group: [timezone]
+
+require icu
+
+statement ok
+SET TimeZone='UTC'
+
+statement ok
+CREATE TABLE dates AS SELECT DATE '1678-01-01' AS d, TIMESTAMP '1678-01-01 10:00:00' AS ts
+
+foreach calendar buddhist ethiopic-amete-alem hebrew indian islamic islamic-civil islamic-rgsa islamic-tbla islamic-umalqura persian
+
+statement ok
+SET Calendar='${calendar}'
+
+# the date and the local timestamp have the year of the calendar
+query III
+SELECT year(ts::DATE) = year(ts), year(ts::TIMESTAMP) = year(ts), year(timezone('UTC', ts)) = year(ts)
+FROM (SELECT '2026-12-15 10:00:00+00'::TIMESTAMPTZ AS ts)
+----
+true	true	true
+
+# a date and a timestamp survive the cast to TIMESTAMPTZ and back, also before year 1
+query II
+SELECT (d::TIMESTAMPTZ)::DATE = d, ((d::TIMESTAMP)::TIMESTAMPTZ)::TIMESTAMP = d::TIMESTAMP
+FROM (VALUES (DATE '1678-01-01'), (DATE '0001-01-01'), (DATE '0001-01-01 (BC)'), (DATE '0010-01-01 (BC)')) t(d)
+----
+true	true
+true	true
+true	true
+true	true
+
+# a comparison whose constant is cast back to the type of the column keeps its row
+query I
+SELECT count(*) FROM dates WHERE d::TIMESTAMPTZ = DATE '1678-01-01'::TIMESTAMPTZ
+----
+1
+
+query I
+SELECT count(*) FROM dates WHERE ts::TIMESTAMPTZ = TIMESTAMP '1678-01-01 10:00:00'::TIMESTAMPTZ
+----
+1
+
+endloop
+
+# the fields of the calendar
+statement ok
+SET Calendar='islamic-civil'
+
+query II
+SELECT ts::DATE, ts::TIMESTAMP
+FROM (VALUES ('2026-12-15 10:00:00+00'::TIMESTAMPTZ), ('0622-07-19 12:00:00+00'), ('0622-07-18 12:00:00+00'),
+  ('0600-01-01 00:00:00+00')) t(ts)
+----
+1448-07-05	1448-07-05 10:00:00
+0001-01-01	0001-01-01 12:00:00
+0001-12-29 (BC)	0001-12-29 (BC) 12:00:00
+0024-10-06 (BC)	0024-10-06 (BC) 00:00:00
+
+query I
+SELECT ts::DATE FROM (SELECT '2026-12-15 10:00:00.123456789+00'::TIMESTAMPTZ_NS AS ts)
+----
+1448-07-05
+
+statement ok
+SET Calendar='buddhist'
+
+query II
+SELECT ts::DATE, ts::TIMESTAMP FROM (VALUES ('2026-12-15 10:00:00+00'::TIMESTAMPTZ), ('0100-01-01 00:00:00+00')) t(ts)
+----
+2569-12-15	2569-12-15 10:00:00
+0643-01-03	0643-01-03 00:00:00
+
+statement ok
+SET Calendar='hebrew'
+
+query II
+SELECT ts::DATE, ts::TIMESTAMP FROM (SELECT '2026-12-15 10:00:00+00'::TIMESTAMPTZ AS ts)
+----
+5787-04-05	5787-04-05 10:00:00
+
+statement ok
+SET Calendar='indian'
+
+query III
+SELECT ts::DATE, ts::TIMESTAMP, ts::TIMESTAMP_NS FROM (SELECT '2026-12-15 10:00:00.5+00'::TIMESTAMPTZ_NS AS ts)
+----
+1948-09-24	1948-09-24 10:00:00.5	1948-09-24 10:00:00.5
+
+statement ok
+SET Calendar='persian'
+
+query II
+SELECT ts::DATE, ts::TIMESTAMP FROM (SELECT '2026-12-15 10:00:00+00'::TIMESTAMPTZ AS ts)
+----
+1405-09-24	1405-09-24 10:00:00
+
+# gregorian, roc and coptic count the years of era 0 backwards from year 1
+statement ok
+SET Calendar='gregorian'
+
+query II
+SELECT ts::DATE, ts::TIMESTAMP FROM (SELECT '0044-03-15 (BC) 10:00:00+00'::TIMESTAMPTZ AS ts)
+----
+0044-03-15 (BC)	0044-03-15 (BC) 10:00:00
+
+statement ok
+SET Calendar='roc'
+
+query II
+SELECT ts::DATE, ts::TIMESTAMP FROM (VALUES ('2026-12-15 10:00:00+00'::TIMESTAMPTZ), ('1900-12-15 10:00:00+00')) t(ts)
+----
+0115-12-15	0115-12-15 10:00:00
+0012-12-15 (BC)	0012-12-15 (BC) 10:00:00
+
+statement ok
+SET Calendar='coptic'
+
+query II
+SELECT ts::DATE, ts::TIMESTAMP FROM (VALUES ('2026-12-15 10:00:00+00'::TIMESTAMPTZ), ('0100-12-15 10:00:00+00')) t(ts)
+----
+1743-04-06	1743-04-06 10:00:00
+0184-04-20 (BC)	0184-04-20 (BC) 10:00:00
+
+# a later era keeps its year
+statement ok
+SET Calendar='japanese'
+
+query III
+SELECT era(ts), ts::DATE, ts::TIMESTAMP FROM (SELECT '2026-12-15 10:00:00+00'::TIMESTAMPTZ AS ts)
+----
+236	0008-12-15	0008-12-15 10:00:00

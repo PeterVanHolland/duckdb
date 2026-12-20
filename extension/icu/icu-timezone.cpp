@@ -310,12 +310,10 @@ struct ICUToNaiveTimestamp : public ICUDateFunc {
 
 		// Extract the time zone parts
 		auto micros = int32_t(SetTime(calendar, instant));
-		const auto era = ExtractField(calendar, CAL_ERA);
-		const auto year = ExtractField(calendar, CAL_YEAR);
+		const auto yyyy = ExtractDateYear(calendar);
 		const auto mm = ExtractField(calendar, CAL_MONTH) + 1;
 		const auto dd = ExtractField(calendar, CAL_DATE);
 
-		const auto yyyy = era ? year : (-year + 1);
 		date_t local_date;
 		if (!Date::TryFromDate(yyyy, mm, dd, local_date)) {
 			error = "Unable to convert TIMESTAMPTZ to local date";
