@@ -1,0 +1,302 @@
+# name: test/sql/copy/csv/parallel/csv_parallel_malformed_row_over_range_start.test
+# description: The rows behind a row with text behind a closing quote stay when a range starts inside that row
+# group: [parallel]
+
+# with one thread the scanner in front has ended when the range starts, with four it mostly has not
+foreach threads 4 1
+
+statement ok
+SET threads={threads}
+
+# byte 4096 is the carriage return inside the quoted value of the malformed row
+statement ok
+COPY (SELECT encode(repeat('1234;7' || chr(13) || chr(10), 511) || '1;"aaaaa' || chr(13) || chr(10) || '"x' ||
+    chr(13) || chr(10) || repeat('1234;7' || chr(13) || chr(10), 1000) || '8;9' || chr(13) || chr(10)))
+    TO '{TEST_DIR}/malformed_row_crosses_range.csv' (FORMAT BLOB)
+
+foreach options store_rejects=true store_rejects=true,parallel=false ignore_errors=true
+
+query III
+SELECT count(*), count(*) FILTER (a = '1234' AND b = '7'), count(*) FILTER (a = '8' AND b = '9')
+FROM read_csv('{TEST_DIR}/malformed_row_crosses_range.csv', auto_detect=false, delim=';', quote='"', escape='"',
+    new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size=4096, {options})
+----
+1512	1511	1
+
+endloop
+
+query III
+SELECT line, error_type, count(*) FROM reject_errors GROUP BY ALL ORDER BY ALL
+----
+512	UNQUOTED VALUE	2
+
+statement ok
+TRUNCATE reject_errors
+
+foreach options strict_mode=true strict_mode=true,parallel=false
+
+statement error
+SELECT count(*) FROM read_csv('{TEST_DIR}/malformed_row_crosses_range.csv', auto_detect=false, delim=';', quote='"',
+    escape='"', new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size=4096, {options})
+----
+CSV Error on Line: 512
+
+endloop
+
+# line feeds, the value in the first column, two line breaks in the value
+statement ok
+COPY (SELECT encode(repeat('1234;7' || chr(10), 584) || '1;"aaaaaa' || chr(10) || '"x' || chr(10) ||
+    repeat('1234;7' || chr(10), 1000) || '8;9' || chr(10))) TO '{TEST_DIR}/malformed_row_lf.csv' (FORMAT BLOB)
+
+statement ok
+COPY (SELECT encode(repeat('1234;7' || chr(10), 584) || '"aaaaaaaa' || chr(10) || '"x;1' || chr(10) ||
+    repeat('1234;7' || chr(10), 1000) || '8;9' || chr(10))) TO '{TEST_DIR}/malformed_row_first_value.csv' (FORMAT BLOB)
+
+statement ok
+COPY (SELECT encode(repeat('1234;7' || chr(10), 584) || '1;"aaaaa' || chr(10) || chr(10) || '"x' || chr(10) ||
+    repeat('1234;7' || chr(10), 1000) || '8;9' || chr(10))) TO '{TEST_DIR}/malformed_row_two_breaks.csv' (FORMAT BLOB)
+
+foreach file malformed_row_lf malformed_row_first_value malformed_row_two_breaks
+
+foreach options store_rejects=true store_rejects=true,parallel=false ignore_errors=true
+
+query III
+SELECT count(*), count(*) FILTER (a = '1234' AND b = '7'), count(*) FILTER (a = '8' AND b = '9')
+FROM read_csv('{TEST_DIR}/{file}.csv', auto_detect=false, delim=';', quote='"', escape='"', new_line='\n',
+    header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size=4096, {options})
+----
+1585	1584	1
+
+endloop
+
+query III
+SELECT line, error_type, count(*) FROM reject_errors GROUP BY ALL ORDER BY ALL
+----
+585	UNQUOTED VALUE	2
+
+statement ok
+TRUNCATE reject_errors
+
+endloop
+
+# byte 4096 is one of the first three bytes of the malformed row
+foreach shift 0 1 2
+
+statement ok
+COPY (SELECT encode(repeat('x', 12 - {shift}) || ';7' || chr(10) || repeat('1234;7' || chr(10), 583) || '1;"aaaaa' ||
+    chr(10) || '"x' || chr(10) || repeat('1234;7' || chr(10), 1000) || '8;9' || chr(10)))
+    TO '{TEST_DIR}/malformed_row_in_front.csv' (FORMAT BLOB)
+
+statement ok
+COPY (SELECT encode(repeat('x', 12 - {shift}) || ';7' || chr(10) || repeat('1234;7' || chr(10), 583) || '1;"aa"x' ||
+    chr(10) || repeat('1234;7' || chr(10), 1000) || '8;9' || chr(10)))
+    TO '{TEST_DIR}/malformed_row_one_line.csv' (FORMAT BLOB)
+
+# the bytes behind the line break in the value read as a row of their own
+statement ok
+COPY (SELECT encode(repeat('x', 12 - {shift}) || ';7' || chr(10) || repeat('1234;7' || chr(10), 583) || '"aaaaa' ||
+    chr(10) || 'bb"x;4' || chr(10) || repeat('1234;7' || chr(10), 1000) || '8;9' || chr(10)))
+    TO '{TEST_DIR}/malformed_row_tail_row.csv' (FORMAT BLOB)
+
+# and so does a line of the value in front of them
+statement ok
+COPY (SELECT encode(repeat('x', 12 - {shift}) || ';7' || chr(10) || repeat('1234;7' || chr(10), 583) || '"aaaaa' ||
+    chr(10) || '5;6' || chr(10) || 'bb"x;4' || chr(10) || repeat('1234;7' || chr(10), 1000) || '8;9' || chr(10)))
+    TO '{TEST_DIR}/malformed_row_lines.csv' (FORMAT BLOB)
+
+foreach file malformed_row_in_front malformed_row_one_line malformed_row_tail_row malformed_row_lines
+
+foreach options store_rejects=true store_rejects=true,parallel=false ignore_errors=true
+
+query III
+SELECT count(*), count(*) FILTER (a = '1234' AND b = '7'), count(*) FILTER (a = '8' AND b = '9')
+FROM read_csv('{TEST_DIR}/{file}.csv', auto_detect=false, delim=';', quote='"', escape='"', new_line='\n',
+    header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size=4096, {options})
+----
+1585	1583	1
+
+endloop
+
+query III
+SELECT line, error_type, count(*) FROM reject_errors GROUP BY ALL ORDER BY ALL
+----
+585	UNQUOTED VALUE	2
+
+statement ok
+TRUNCATE reject_errors
+
+endloop
+
+endloop
+
+# with \r\n byte 4096 is also the line feed in front of the malformed row, whose first byte can be the quote
+foreach shift -1 0 1 2
+
+statement ok
+COPY (SELECT encode(repeat('x', 12 - {shift}) || ';7' || chr(13) || chr(10) ||
+    repeat('1234;7' || chr(13) || chr(10), 510) || '1;"aaaaa' || chr(13) || chr(10) || '"x' || chr(13) || chr(10) ||
+    repeat('1234;7' || chr(13) || chr(10), 1000) || '8;9' || chr(13) || chr(10)))
+    TO '{TEST_DIR}/malformed_row_in_front.csv' (FORMAT BLOB)
+
+statement ok
+COPY (SELECT encode(repeat('x', 12 - {shift}) || ';7' || chr(13) || chr(10) ||
+    repeat('1234;7' || chr(13) || chr(10), 510) || '"aaaaa' || chr(13) || chr(10) || '"x;1' || chr(13) || chr(10) ||
+    repeat('1234;7' || chr(13) || chr(10), 1000) || '8;9' || chr(13) || chr(10)))
+    TO '{TEST_DIR}/malformed_row_first_value.csv' (FORMAT BLOB)
+
+statement ok
+COPY (SELECT encode(repeat('x', 12 - {shift}) || ';7' || chr(13) || chr(10) ||
+    repeat('1234;7' || chr(13) || chr(10), 510) || '"aaaaa' || chr(13) || chr(10) || 'bb"x;4' || chr(13) || chr(10) ||
+    repeat('1234;7' || chr(13) || chr(10), 1000) || '8;9' || chr(13) || chr(10)))
+    TO '{TEST_DIR}/malformed_row_tail_row.csv' (FORMAT BLOB)
+
+foreach file malformed_row_in_front malformed_row_first_value malformed_row_tail_row
+
+foreach options store_rejects=true store_rejects=true,parallel=false ignore_errors=true
+
+query III
+SELECT count(*), count(*) FILTER (a = '1234' AND b = '7'), count(*) FILTER (a = '8' AND b = '9')
+FROM read_csv('{TEST_DIR}/{file}.csv', auto_detect=false, delim=';', quote='"', escape='"', new_line='\r\n',
+    header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size=4096, {options})
+----
+1512	1510	1
+
+endloop
+
+query III
+SELECT line, error_type, count(*) FROM reject_errors GROUP BY ALL ORDER BY ALL
+----
+512	UNQUOTED VALUE	2
+
+statement ok
+TRUNCATE reject_errors
+
+endloop
+
+endloop
+
+# byte 8192 is the line break in the value, the bytes in front do not tell that the range starts inside quotes
+statement ok
+COPY (SELECT encode(repeat('1234;7' || chr(10), 1169) || '"aaaaaaaa' || chr(10) || 'bb"x;4' || chr(10) || '8;9' ||
+    chr(10))) TO '{TEST_DIR}/malformed_row_tail_row.csv' (FORMAT BLOB)
+
+statement ok
+COPY (SELECT encode(repeat('1234;7' || chr(10), 1169) || '"aaaaaaaa' || chr(10) || '5;6' || chr(10) || 'bb"x;4' ||
+    chr(10) || '8;9' || chr(10))) TO '{TEST_DIR}/malformed_row_lines.csv' (FORMAT BLOB)
+
+foreach file malformed_row_tail_row malformed_row_lines
+
+foreach options store_rejects=true store_rejects=true,parallel=false ignore_errors=true
+
+query III
+SELECT count(*), count(*) FILTER (a = '1234' AND b = '7'), count(*) FILTER (a = '8' AND b = '9')
+FROM read_csv('{TEST_DIR}/{file}.csv', auto_detect=false, delim=';', quote='"', escape='"', new_line='\n',
+    header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size=4096, {options})
+----
+1170	1169	1
+
+endloop
+
+query III
+SELECT line, error_type, count(*) FROM reject_errors GROUP BY ALL ORDER BY ALL
+----
+1170	UNQUOTED VALUE	2
+
+statement ok
+TRUNCATE reject_errors
+
+endloop
+
+# a malformed row longer than two scan ranges of 64 bytes, the range behind it starts at a quote in the next buffer
+statement ok
+COPY (SELECT encode(repeat('12345;7' || chr(10), 23) || '1;"aaaa' || chr(10) || 'bb"x' || repeat('c', 60) || '"cc;5' ||
+    chr(10) || '"zz";1' || chr(10) || repeat('12345;7' || chr(10), 20) || '8;9' || chr(10)))
+    TO '{TEST_DIR}/malformed_row_over_ranges.csv' (FORMAT BLOB)
+
+foreach options ignore_errors=true ignore_errors=true,parallel=false
+
+query III
+SELECT count(*), count(*) FILTER (a = '12345' AND b = '7'), count(*) FILTER (a = '8' AND b = '9')
+FROM read_csv('{TEST_DIR}/malformed_row_over_ranges.csv', auto_detect=false, delim=';', quote='"', escape='"',
+    new_line='\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, max_line_size=64, buffer_size=128,
+    {options})
+----
+45	43	1
+
+endloop
+
+# the same row with \r\n ends in a line break that the range end splits, the line of a later error stays
+statement ok
+COPY (SELECT encode(repeat('1234;7' || chr(13) || chr(10), 23) || '1;"aaa' || chr(13) || chr(10) || 'bb"x' ||
+    repeat('c', 59) || chr(13) || chr(10) || '1234;7' || chr(13) || chr(10) || '9;9;9' || chr(13) || chr(10) ||
+    repeat('1234;7' || chr(13) || chr(10), 20) || '8;9' || chr(13) || chr(10)))
+    TO '{TEST_DIR}/malformed_row_over_ranges.csv' (FORMAT BLOB)
+
+foreach options store_rejects=true store_rejects=true,parallel=false
+
+query III
+SELECT count(*), count(*) FILTER (a = '1234' AND b = '7'), count(*) FILTER (a = '8' AND b = '9')
+FROM read_csv('{TEST_DIR}/malformed_row_over_ranges.csv', auto_detect=false, delim=';', quote='"', escape='"',
+    new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, max_line_size=64, buffer_size=128,
+    {options})
+----
+45	44	1
+
+endloop
+
+query III
+SELECT line, error_type, count(*) FROM reject_errors WHERE csv_line LIKE '%9;9;9%' GROUP BY ALL ORDER BY ALL
+----
+26	TOO MANY COLUMNS	2
+
+statement ok
+TRUNCATE reject_errors
+
+# two malformed rows over two range starts
+statement ok
+COPY (SELECT encode(repeat('1234;7' || chr(13) || chr(10), 511) || '1;"aaaaa' || chr(13) || chr(10) || '"x' ||
+    chr(13) || chr(10) || repeat('1234;7' || chr(13) || chr(10), 510) || '12;"aaaaaaaa' || chr(13) || chr(10) ||
+    '"y' || chr(13) || chr(10) || repeat('1234;7' || chr(13) || chr(10), 700) || '8;9' || chr(13) || chr(10)))
+    TO '{TEST_DIR}/two_malformed_rows.csv' (FORMAT BLOB)
+
+foreach options store_rejects=true store_rejects=true,parallel=false ignore_errors=true
+
+query III
+SELECT count(*), count(*) FILTER (a = '1234' AND b = '7'), count(*) FILTER (a = '8' AND b = '9')
+FROM read_csv('{TEST_DIR}/two_malformed_rows.csv', auto_detect=false, delim=';', quote='"', escape='"',
+    new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size=4096, {options})
+----
+1722	1721	1
+
+endloop
+
+query III
+SELECT line, error_type, count(*) FROM reject_errors GROUP BY ALL ORDER BY ALL
+----
+512	UNQUOTED VALUE	2
+1023	UNQUOTED VALUE	2
+
+statement ok
+TRUNCATE reject_errors
+
+endloop
+
+# at the default sizes the line break in the quoted value is byte 8387584
+statement ok
+SET threads=4
+
+statement ok
+COPY (SELECT encode(repeat('1234;7' || chr(13) || chr(10), 1048447) || '1;"aaaaa' || chr(13) || chr(10) || '"x' ||
+    chr(13) || chr(10) || repeat('1234;7' || chr(13) || chr(10), 1000000) || '8;9' || chr(13) || chr(10)))
+    TO '{TEST_DIR}/malformed_row_default.csv' (FORMAT BLOB)
+
+foreach options ignore_errors=true ignore_errors=true,parallel=false
+
+query II
+SELECT count(*), count(*) FILTER (a = '8' AND b = '9')
+FROM read_csv('{TEST_DIR}/malformed_row_default.csv', auto_detect=false, delim=';', quote='"', escape='"',
+    new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, {options})
+----
+2048448	1
+
+endloop

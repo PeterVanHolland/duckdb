@@ -355,6 +355,8 @@ struct ValidRowInfo {
 	bool last_state_quote = false;
 	//! The try found no row because its first row runs to the end of the file
 	bool ends_file = false;
+	//! The skipped line reached an invalid state
+	bool invalid_line = false;
 };
 //! Our dialect scanner basically goes over the CSV and actually parses the values to a DuckDB vector of string_t
 class StringValueScanner : public BaseScanner {
@@ -457,8 +459,8 @@ private:
 	static constexpr idx_t CONTEXT_SIZE = 4096;
 	//! Reads a context with the state machine and counts its rows, false when it meets an invalid state
 	bool ReplayContext(const string &context, idx_t context_pos, CSVStates &context_states, idx_t &rows) const;
-	//! The states before a buffer position, not set when they are ambiguous
-	CSVStates StatesBefore(idx_t pos) const;
+	//! The states before a buffer position, not set when they are ambiguous, on request from the short context only
+	CSVStates StatesBefore(idx_t pos, bool short_context = false) const;
 	//! Whether the first byte of the scan reads differently behind an escape character or inside a delimiter
 	bool StartDependsOnState() const;
 	//! Whether the carriage return alone that a start try stopped at ends a row
@@ -467,6 +469,8 @@ private:
 	idx_t StartQuotePos() const;
 	//! Whether the states in front of a quote make it open a value
 	bool OpensValue(idx_t quote_pos, CSVStates states_before) const;
+	//! Whether the standard reading of the range takes a quote for text
+	bool QuoteIsText(idx_t quote_pos) const;
 	bool FirstValueEndsOnQuote(CSVIterator iterator) const;
 
 	StringValueResult result;
