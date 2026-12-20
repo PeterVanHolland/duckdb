@@ -391,7 +391,7 @@ public:
 	//! Gets validation line information
 	ValidatorLine GetValidationLine();
 
-	//! Whether no row to start with was found up to the end of the file
+	//! Whether the scan waits for the scanner in front to tell where it starts
 	bool StartNotFound() const {
 		return start_not_found;
 	}
@@ -465,15 +465,15 @@ private:
 	bool StartIsCertain(idx_t start_pos, const ValidRowInfo &row, CSVStates states_before) const;
 	//! The position of a quote at the range start, else the buffer size
 	idx_t StartQuotePos() const;
-	//! Whether the bytes in front of a quote make it open a value
-	bool OpensValue(idx_t quote_pos) const;
+	//! Whether the states in front of a quote make it open a value
+	bool OpensValue(idx_t quote_pos, CSVStates states_before) const;
 	bool FirstValueEndsOnQuote(CSVIterator iterator) const;
 
 	StringValueResult result;
 	vector<LogicalType> types;
 	//! True Position where this scanner started scanning(i.e., after figuring out where the first line starts)
 	idx_t start_pos;
-	//! Set when no try found a row to start with and one of them ran to the end of the file
+	//! Set while the scan waits for the scanner in front to tell where it starts
 	bool start_not_found = false;
 	//! Pointer to the previous buffer handle, necessary for over-buffer values
 	shared_ptr<CSVBufferHandle> previous_buffer_handle;

@@ -1,0 +1,346 @@
+# name: test/sql/copy/csv/parallel/csv_parallel_two_rows_at_range_start.test
+# description: A scan range with a row inside and outside of quotes at its start starts where the scanner in front ends
+# group: [parallel]
+
+# with one thread the scanner in front has ended when the range starts, with four it mostly has not
+foreach threads 4 1
+
+statement ok
+SET threads={threads}
+
+# the third range of 4096 bytes starts at the line feed in the quoted value, the next line starts with the closing quote
+statement ok
+COPY (SELECT encode(repeat('1234;7' || chr(10), 1000) || '1234567;7' || chr(10) || repeat('1234;7' || chr(10), 166) ||
+    '12345;78901' || chr(10) || '108;"3.5' || chr(10) || '"' || chr(10) || '15.6";bc' || chr(10) || '8;9' || chr(10)))
+    TO '{TEST_DIR}/two_rows_range_start.csv' (FORMAT BLOB)
+
+foreach options ignore_errors=true store_rejects=true strict_mode=true ignore_errors=true,parallel=false
+
+query III
+SELECT count(*), count(*) FILTER (a = '15.6"' AND b = 'bc'), count(*) FILTER (a = '108' AND b = '3.5' || chr(10))
+FROM read_csv('{TEST_DIR}/two_rows_range_start.csv', auto_detect=false, delim=';', quote='"', escape='"',
+    new_line='\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size=16384, max_line_size=4096,
+    {options})
+----
+1171	1	1
+
+endloop
+
+query I
+SELECT count(*) FROM reject_errors
+----
+0
+
+# the range starts at the carriage return of a \r\n line break in the quoted value
+statement ok
+COPY (SELECT encode(repeat('1234;7' || chr(13) || chr(10), 1023) || '108;"3.5' || chr(13) || chr(10) || '"' ||
+    chr(13) || chr(10) || '15.6";bc' || chr(13) || chr(10) || '8;9' || chr(13) || chr(10)))
+    TO '{TEST_DIR}/two_rows_range_start_crlf.csv' (FORMAT BLOB)
+
+foreach options ignore_errors=true store_rejects=true strict_mode=true ignore_errors=true,parallel=false
+
+query III
+SELECT count(*), count(*) FILTER (a = '15.6"' AND b = 'bc'),
+    count(*) FILTER (a = '108' AND b = '3.5' || chr(13) || chr(10))
+FROM read_csv('{TEST_DIR}/two_rows_range_start_crlf.csv', auto_detect=false, delim=';', quote='"', escape='"',
+    new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size=16384, max_line_size=4096,
+    {options})
+----
+1026	1	1
+
+endloop
+
+# two ranges in a row start that way, the scanner of the second one waits for the first
+statement ok
+COPY (SELECT encode(repeat('1234;7' || chr(10), 1000) || '1234567;7' || chr(10) || repeat('1234;7' || chr(10), 166) ||
+    '12345;78901' || chr(10) || '108;"3.5' || chr(10) || '"' || chr(10) || '15.6";bc' || chr(10) ||
+    repeat('1234;7' || chr(10), 580) || repeat('12345;7' || chr(10), 2) || '108;"3.5' || chr(10) || '"' || chr(10) ||
+    '15.7";bd' || chr(10) || '8;9' || chr(10))) TO '{TEST_DIR}/two_rows_two_ranges.csv' (FORMAT BLOB)
+
+foreach options ignore_errors=true store_rejects=true strict_mode=true ignore_errors=true,parallel=false
+
+query IIII
+SELECT count(*), count(*) FILTER (a = '15.6"' AND b = 'bc'), count(*) FILTER (a = '15.7"' AND b = 'bd'),
+    count(*) FILTER (a = '108' AND b = '3.5' || chr(10))
+FROM read_csv('{TEST_DIR}/two_rows_two_ranges.csv', auto_detect=false, delim=';', quote='"', escape='"',
+    new_line='\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size=16384, max_line_size=4096,
+    {options})
+----
+1755	1	1	2
+
+endloop
+
+# a row with an error behind the first row of the range keeps its line
+statement ok
+COPY (SELECT encode(repeat('1234;7' || chr(10), 1000) || '1234567;7' || chr(10) || repeat('1234;7' || chr(10), 166) ||
+    '12345;78901' || chr(10) || '108;"3.5' || chr(10) || '"' || chr(10) || '15.6";bc' || chr(10) || 'x;1;2' ||
+    chr(10) || '8;9' || chr(10))) TO '{TEST_DIR}/two_rows_error_row.csv' (FORMAT BLOB)
+
+foreach options strict_mode=true strict_mode=true,parallel=false
+
+statement error
+SELECT count(*) FROM read_csv('{TEST_DIR}/two_rows_error_row.csv', auto_detect=false, delim=';', quote='"',
+    escape='"', new_line='\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size=16384,
+    max_line_size=4096, {options})
+----
+CSV Error on Line: 1171
+
+endloop
+
+statement ok
+TRUNCATE reject_errors
+
+foreach options ignore_errors=true store_rejects=true store_rejects=true,parallel=false
+
+query II
+SELECT count(*), count(*) FILTER (a = '15.6"' AND b = 'bc')
+FROM read_csv('{TEST_DIR}/two_rows_error_row.csv', auto_detect=false, delim=';', quote='"', escape='"',
+    new_line='\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size=16384, max_line_size=4096,
+    {options})
+----
+1171	1
+
+endloop
+
+query III
+SELECT count(*), min(line), max(line) FROM reject_errors
+----
+2	1171	1171
+
+statement ok
+TRUNCATE reject_errors
+
+# a row that starts with a quoted value behind a range start outside of quotes
+statement ok
+COPY (SELECT encode(repeat('1234;7' || chr(10), 1000) || '1234567;7' || chr(10) || repeat('1234;7' || chr(10), 166) ||
+    '12345;78901' || chr(10) || '108;3456' || chr(10) || '";x' || chr(10) || '8";9' || chr(10) || '5;6' || chr(10)))
+    TO '{TEST_DIR}/quoted_row_behind_range_start.csv' (FORMAT BLOB)
+
+foreach options ignore_errors=true store_rejects=true strict_mode=true ignore_errors=true,parallel=false
+
+query III
+SELECT count(*), count(*) FILTER (a = ';x' || chr(10) || '8' AND b = '9'), count(*) FILTER (a = '5' AND b = '6')
+FROM read_csv('{TEST_DIR}/quoted_row_behind_range_start.csv', auto_detect=false, delim=';', quote='"', escape='"',
+    new_line='\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size=16384, max_line_size=4096,
+    {options})
+----
+1171	1	1
+
+endloop
+
+# the range starts at the opening quote of a row, the line behind the line break of its value is a row too
+statement ok
+COPY (SELECT encode(repeat('1234;7' || chr(10), 1000) || '1234567;7' || chr(10) || repeat('1234;7' || chr(10), 166) ||
+    '1234567890123;78901' || chr(10) || '"p32' || chr(10) || '";5' || chr(10) || '7";32' || chr(10) || '8;9' ||
+    chr(10))) TO '{TEST_DIR}/quote_at_range_start.csv' (FORMAT BLOB)
+
+foreach options ignore_errors=true store_rejects=true strict_mode=true ignore_errors=true,parallel=false
+
+query III
+SELECT count(*), count(*) FILTER (a = 'p32' || chr(10) AND b = '5'), count(*) FILTER (a = '7"' AND b = '32')
+FROM read_csv('{TEST_DIR}/quote_at_range_start.csv', auto_detect=false, delim=';', quote='"', escape='"', new_line='\n',
+    header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size=16384, max_line_size=4096, {options})
+----
+1171	1	1
+
+endloop
+
+# the range starts behind the opening quote, a line of the value is a row and the closing quote stands behind it
+statement ok
+COPY (SELECT encode(repeat('1234;7' || chr(10), 1000) || '1234567;7' || chr(10) || repeat('1234;7' || chr(10), 166) ||
+    '123456789012;78901' || chr(10) || '"u' || chr(10) || '5;6' || chr(10) || 'w";57' || chr(10) || '8;9' ||
+    chr(10))) TO '{TEST_DIR}/row_inside_quoted_value.csv' (FORMAT BLOB)
+
+foreach options ignore_errors=true store_rejects=true ignore_errors=true,parallel=false
+
+query III
+SELECT count(*), count(*) FILTER (a = 'u' || chr(10) || '5;6' || chr(10) || 'w' AND b = '57'),
+    count(*) FILTER (a = '5' OR a = 'w"')
+FROM read_csv('{TEST_DIR}/row_inside_quoted_value.csv', auto_detect=false, delim=';', quote='"', escape='"',
+    new_line='\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size=16384, max_line_size=4096,
+    {options})
+----
+1170	1	0
+
+endloop
+
+# the same with a row that has an error behind the quoted value
+statement ok
+COPY (SELECT encode(repeat('1234;7' || chr(10), 1000) || '1234567;7' || chr(10) || repeat('1234;7' || chr(10), 166) ||
+    '123456789012;78901' || chr(10) || '"u' || chr(10) || '5;6' || chr(10) || 'w";57' || chr(10) || 'x;1;2' ||
+    chr(10) || '8;9' || chr(10))) TO '{TEST_DIR}/error_row_behind_quoted_value.csv' (FORMAT BLOB)
+
+statement ok
+TRUNCATE reject_errors
+
+foreach options ignore_errors=true store_rejects=true store_rejects=true,parallel=false
+
+query III
+SELECT count(*), count(*) FILTER (a = 'u' || chr(10) || '5;6' || chr(10) || 'w' AND b = '57'),
+    count(*) FILTER (a = '5' OR a = 'w"')
+FROM read_csv('{TEST_DIR}/error_row_behind_quoted_value.csv', auto_detect=false, delim=';', quote='"', escape='"',
+    new_line='\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size=16384, max_line_size=4096,
+    {options})
+----
+1170	1	0
+
+endloop
+
+query III
+SELECT count(*), min(line), max(line) FROM reject_errors
+----
+2	1170	1170
+
+statement ok
+TRUNCATE reject_errors
+
+# a row with an error behind the first line break of the range, a quoted row with a line break behind it
+statement ok
+COPY (SELECT encode(repeat('1234;7' || chr(10), 1000) || '1234567;7' || chr(10) || repeat('1234;7' || chr(10), 166) ||
+    '12345;78901' || chr(10) || '1234567;7' || chr(10) || 'x;1;2' || chr(10) || '";x' || chr(10) || '8";18' ||
+    chr(10) || '5;6' || chr(10))) TO '{TEST_DIR}/error_row_at_range_start.csv' (FORMAT BLOB)
+
+foreach options ignore_errors=true store_rejects=true store_rejects=true,parallel=false
+
+query III
+SELECT count(*), count(*) FILTER (a = ';x' || chr(10) || '8' AND b = '18'), count(*) FILTER (a = '8"')
+FROM read_csv('{TEST_DIR}/error_row_at_range_start.csv', auto_detect=false, delim=';', quote='"', escape='"',
+    new_line='\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size=16384, max_line_size=4096,
+    {options})
+----
+1171	1	0
+
+endloop
+
+query III
+SELECT count(*), min(line), max(line) FROM reject_errors
+----
+2	1170	1170
+
+statement ok
+TRUNCATE reject_errors
+
+# the quoted value of the last row of the file, the range starts at its line feed and at its opening quote
+statement ok
+COPY (SELECT encode(repeat('1234;7' || chr(10), 1000) || '1234567;7' || chr(10) || repeat('1234;7' || chr(10), 166) ||
+    '1234567890;78901' || chr(10) || '";x' || chr(10) || '8";84' || chr(10)))
+    TO '{TEST_DIR}/last_row_line_feed.csv' (FORMAT BLOB)
+
+statement ok
+COPY (SELECT encode(repeat('1234;7' || chr(10), 1000) || '1234567;7' || chr(10) || repeat('1234;7' || chr(10), 166) ||
+    '1234567890123;78901' || chr(10) || '";x' || chr(10) || '8";82' || chr(10)))
+    TO '{TEST_DIR}/last_row_opening_quote.csv' (FORMAT BLOB)
+
+foreach file last_row_line_feed last_row_opening_quote
+
+foreach options ignore_errors=true store_rejects=true strict_mode=true ignore_errors=true,parallel=false
+
+query III
+SELECT count(*), count(*) FILTER (a = ';x' || chr(10) || '8'), count(*) FILTER (a = '8"')
+FROM read_csv('{TEST_DIR}/{file}.csv', auto_detect=false, delim=';', quote='"', escape='"', new_line='\n',
+    header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size=16384, max_line_size=4096, {options})
+----
+1169	1	0
+
+endloop
+
+endloop
+
+# the range starts behind a space, a quoted value that ends two lines below is another reading
+statement ok
+COPY (SELECT encode(repeat('1;2' || chr(10), 1023) || '12; x' || chr(10) || 'a"";b' || chr(10) || 'c";d' || chr(10) ||
+    'z;w' || chr(10))) TO '{TEST_DIR}/space_at_range_start.csv' (FORMAT BLOB)
+
+foreach options ignore_errors=true store_rejects=true strict_mode=true ignore_errors=true,parallel=false
+
+query III
+SELECT count(*), count(*) FILTER (a = 'a""' AND b = 'b'), count(*) FILTER (a = 'c"' AND b = 'd')
+FROM read_csv('{TEST_DIR}/space_at_range_start.csv', auto_detect=false, delim=';', quote='"', escape='"',
+    new_line='\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size=16384, max_line_size=4096,
+    {options})
+----
+1027	1	1
+
+endloop
+
+# a row that fills the range, the scanner in front ends at the range end and the row behind it is still to read
+statement ok
+COPY (SELECT encode(repeat('1234;7' || chr(10), 1168) || '1234567;1234567' || chr(10) || 'a""x;' ||
+    repeat('b', 4090) || chr(10) || 'c;d"' || chr(10) || repeat('1234;7' || chr(10), 600) || '8;9' || chr(10)))
+    TO '{TEST_DIR}/row_fills_range.csv' (FORMAT BLOB)
+
+foreach options ignore_errors=true store_rejects=true strict_mode=true ignore_errors=true,parallel=false
+
+query III
+SELECT count(*), count(*) FILTER (a = 'c' AND b = 'd"'), count(*) FILTER (a = 'a""x')
+FROM read_csv('{TEST_DIR}/row_fills_range.csv', auto_detect=false, delim=';', quote='"', escape='"',
+    new_line='\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size=16384, max_line_size=4096,
+    {options})
+----
+1772	1	1
+
+endloop
+
+# the same with a carriage return alone as the line break
+statement ok
+COPY (SELECT encode(repeat('1234;7' || chr(13), 1168) || '1234567;1234567' || chr(13) || 'a""x;' ||
+    repeat('b', 4090) || chr(13) || 'c;d"' || chr(13) || repeat('1234;7' || chr(13), 600) || '8;9' || chr(13)))
+    TO '{TEST_DIR}/row_fills_range_cr.csv' (FORMAT BLOB)
+
+foreach options ignore_errors=true store_rejects=true strict_mode=true ignore_errors=true,parallel=false
+
+query III
+SELECT count(*), count(*) FILTER (a = 'c' AND b = 'd"'), count(*) FILTER (a = 'a""x')
+FROM read_csv('{TEST_DIR}/row_fills_range_cr.csv', auto_detect=false, delim=';', quote='"', escape='"',
+    new_line='\r', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size=16384, max_line_size=4096,
+    {options})
+----
+1772	1	1
+
+endloop
+
+# a range that starts in the quoted value of a row with text behind its closing quote, the rows behind it stay
+statement ok
+COPY (SELECT encode(repeat('1234;7' || chr(13) || chr(10), 511) || '1;"aaaaa' || chr(13) || chr(10) || '"x' ||
+    chr(13) || chr(10) || repeat('1234;7' || chr(13) || chr(10), 510) || '12345;7890' || chr(13) || chr(10) || '"' ||
+    chr(13) || chr(10) || '15.6";bc' || chr(13) || chr(10) || '8;9' || chr(13) || chr(10)))
+    TO '{TEST_DIR}/error_row_over_range_start.csv' (FORMAT BLOB)
+
+foreach options ignore_errors=true store_rejects=true ignore_errors=true,parallel=false
+
+query III
+SELECT count(*), count(*) FILTER (a = '1234'), count(*) FILTER (a = chr(13) || chr(10) || '15.6' AND b = 'bc')
+FROM read_csv('{TEST_DIR}/error_row_over_range_start.csv', auto_detect=false, delim=';', quote='"', escape='"',
+    new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size=4096, {options})
+----
+1024	1021	1
+
+endloop
+
+statement ok
+TRUNCATE reject_errors
+
+# an insert that keeps the order of the file, two ranges wait
+statement ok
+CREATE OR REPLACE TABLE one_thread AS
+FROM read_csv('{TEST_DIR}/two_rows_two_ranges.csv', auto_detect=false, delim=';', quote='"', escape='"',
+    new_line='\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size=16384, max_line_size=4096,
+    ignore_errors=true, parallel=false)
+
+foreach options ignore_errors=true store_rejects=true strict_mode=true
+
+statement ok
+CREATE OR REPLACE TABLE ranges AS
+FROM read_csv('{TEST_DIR}/two_rows_two_ranges.csv', auto_detect=false, delim=';', quote='"', escape='"',
+    new_line='\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size=16384, max_line_size=4096,
+    {options})
+
+query II
+SELECT (SELECT count(*) FROM ranges), count(*)
+FROM (SELECT rowid, a, b FROM ranges EXCEPT SELECT rowid, a, b FROM one_thread)
+----
+1755	0
+
+endloop
+
+endloop

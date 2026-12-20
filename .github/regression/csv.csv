@@ -15,3 +15,4 @@ benchmark/csv/lineitem_quoted_count.benchmark
 benchmark/csv/lineitem_crlf_count.benchmark
 benchmark/csv/unquoted_escape_count.benchmark
 benchmark/csv/ignore_errors_text_behind_quote.benchmark
+benchmark/csv/ignore_errors_without_quotes.benchmark

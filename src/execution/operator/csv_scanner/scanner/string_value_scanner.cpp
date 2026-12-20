@@ -2119,8 +2119,7 @@ idx_t StringValueScanner::StartQuotePos() const {
 	return quote_pos;
 }
 
-bool StringValueScanner::OpensValue(const idx_t quote_pos) const {
-	auto states_before = StatesBefore(quote_pos);
+bool StringValueScanner::OpensValue(const idx_t quote_pos, CSVStates states_before) const {
 	if (states_before.IsNotSet()) {
 		return false;
 	}
@@ -2237,6 +2236,12 @@ void StringValueScanner::SetStart() {
 	};
 	const ValidRowInfo file_end_row(true, cur_buffer_handle->actual_size, iterator.pos.buffer_idx,
 	                                cur_buffer_handle->actual_size, false);
+	// A start that the bytes in front do not settle waits for the scan in front
+	bool start_in_doubt = false;
+	const auto outside_quotes = [](const CSVStates &states_before) {
+		return states_before.IsState(CSVState::STANDARD) || states_before.IsDelimiter() ||
+		       states_before.IsState(CSVState::UNQUOTED) || states_before.IsCurrentNewRow();
+	};
 	// At this point we have 3 options:
 	// 1. We are at the start of a valid line
 	ValidRowInfo best_row = try_row(start_state, iterator.pos.buffer_pos, iterator.GetEndPos());
@@ -2269,6 +2274,27 @@ void StringValueScanner::SetStart() {
 				}
 			}
 		}
+		if (!quoted_row.is_valid && standard_row.is_valid && state_machine->options.ignore_errors.GetValue()) {
+			// A quoted value can end behind the row of the standard reading, no error rules that reading out
+			const idx_t max_line_size = state_machine->options.maximum_line_size.GetValue();
+			auto far_iterator = iterator;
+			far_iterator.SetEnd(MinValue<idx_t>(iterator.GetEndPos(), end_pos + max_line_size));
+			const auto quote = state_machine->dialect_options.state_machine_options.quote.GetValue();
+			const bool quote_in_reach = memchr(buffer_handle_ptr + iterator.pos.buffer_pos, quote,
+			                                   far_iterator.GetEndPos() - iterator.pos.buffer_pos) != nullptr;
+			bool far_quoted = false;
+			if (quote_in_reach &&
+			    SkipUntilState(CSVState::QUOTED, CSVState::RECORD_SEPARATOR, far_iterator, far_quoted) &&
+			    far_iterator.pos.buffer_pos != standard_row.start_pos) {
+				start_in_doubt = !outside_quotes(states_before_range());
+			}
+		}
+		if (!standard_row.is_valid && state_machine->options.ignore_errors.GetValue()) {
+			// A row with an error rules no reading out
+			const auto states_before = states_before_range();
+			const bool quoted_start = states_before.IsQuotedCurrent() && quoted_row.is_valid;
+			start_in_doubt = start_in_doubt || !(outside_quotes(states_before) || quoted_start);
+		}
 		if (quoted_row.is_valid && (!best_row.is_valid || best_row.last_state_quote)) {
 			best_row = quoted_row;
 		}
@@ -2287,9 +2313,10 @@ void StringValueScanner::SetStart() {
 				if (escaped_row.is_valid) {
 					best_row = escaped_row;
 				}
-			} else if (states_before.IsState(CSVState::STANDARD) || states_before.IsDelimiter() ||
-			           states_before.IsState(CSVState::UNQUOTED) || states_before.IsCurrentNewRow()) {
+			} else if (outside_quotes(states_before)) {
 				best_row = standard_row;
+			} else {
+				start_in_doubt = true;
 			}
 		}
 		const idx_t quote_pos = StartQuotePos();
@@ -2299,10 +2326,15 @@ void StringValueScanner::SetStart() {
 			auto opened_row = try_row(CSVState::ESCAPE, quote_pos, iterator.GetEndPos());
 			// The bytes in front of the quote are only read when its row is another start
 			const bool other_start = !best_row.is_valid || opened_row.start_pos != best_row.start_pos;
-			if (opened_row.is_valid && other_start && OpensValue(quote_pos)) {
-				best_row = opened_row;
-			} else if (opened_row.ends_file && OpensValue(quote_pos)) {
-				best_row = file_end_row;
+			const bool opened_start = opened_row.is_valid && other_start;
+			if (opened_start || opened_row.ends_file) {
+				const auto quote_states =
+				    quote_pos == iterator.pos.buffer_pos ? states_before_range() : StatesBefore(quote_pos);
+				if (OpensValue(quote_pos, quote_states)) {
+					best_row = opened_start ? opened_row : file_end_row;
+				} else if (quote_states.IsNotSet() && (opened_start || best_row.is_valid)) {
+					start_in_doubt = true;
+				}
 			}
 		}
 		if (standard_row.ends_file || quoted_row.ends_file) {
@@ -2326,7 +2358,10 @@ void StringValueScanner::SetStart() {
 			}
 		}
 	}
-	if (!best_row.is_valid) {
+	if (start_in_doubt) {
+		iterator.done = true;
+		start_not_found = true;
+	} else if (!best_row.is_valid) {
 		bool is_this_the_end =
 		    best_row.start_pos >= cur_buffer_handle->actual_size && cur_buffer_handle->is_last_buffer;
 		if (is_this_the_end) {
@@ -2378,8 +2413,15 @@ bool StringValueScanner::StartBehind(const ValidatorLine &previous_scan) {
 		}
 	}
 	// A scan in front that ended behind this range has read it
-	if (position >= range_end) {
+	if (position > range_end) {
 		return false;
+	}
+	if (position == range_end) {
+		// A row that ends here leaves the row behind it to this scan, a line feed behind it to the next scan
+		const bool split_line_break = next_states.IsCarriageReturn() && result.CarriageReturnBytes(position - 1) == 2;
+		if (!next_states.IsCurrentNewRow() || split_line_break) {
+			return false;
+		}
 	}
 	iterator.pos.buffer_pos = position;
 	iterator.done = false;
