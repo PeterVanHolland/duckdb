@@ -356,6 +356,11 @@ void CSVStateMachineCache::Insert(const CSVStateMachineOptions &state_machine_op
 	}
 
 	// 4) Carriage Return State
+	if (!state_machine_options.strict_mode.GetValue()) {
+		// the line behind a carriage return alone can start with a delimiter
+		transition_array[delimiter_first_byte][static_cast<uint8_t>(CSVState::CARRIAGE_RETURN)] =
+		    multi_byte_delimiter ? CSVState::DELIMITER_FIRST_BYTE : CSVState::DELIMITER;
+	}
 	transition_array[static_cast<uint8_t>('\n')][static_cast<uint8_t>(CSVState::CARRIAGE_RETURN)] =
 	    CSVState::RECORD_SEPARATOR;
 	if (state_machine_options.strict_mode.GetValue()) {

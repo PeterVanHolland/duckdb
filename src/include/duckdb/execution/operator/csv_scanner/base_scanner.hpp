@@ -721,14 +721,14 @@ protected:
 				iterator.pos.buffer_pos++;
 				break;
 			case CSVState::CARRIAGE_RETURN:
-				if (states.states[0] == CSVState::RECORD_SEPARATOR || states.states[0] == CSVState::NOT_SET) {
+				if (states.EmptyLine()) {
 					if (T::EmptyLine(result, iterator.pos.buffer_pos)) {
 						iterator.pos.buffer_pos++;
 						bytes_read = iterator.pos.buffer_pos - start_pos;
 						lines_read++;
 						return;
 					}
-				} else if (states.states[0] != CSVState::CARRIAGE_RETURN) {
+				} else {
 					if (T::IsCommentSet(result)) {
 						if (T::UnsetComment(result, iterator.pos.buffer_pos)) {
 							iterator.pos.buffer_pos++;
