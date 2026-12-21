@@ -14,6 +14,7 @@
 #include "duckdb/common/vector.hpp"
 #include "duckdb/common/virtual_file_system.hpp"
 #include "duckdb/main/database_manager.hpp"
+#include "test_exception_matcher.hpp"
 #include "test_helpers.hpp"
 #if (!defined(_WIN32) && !defined(WIN32))
 #define TEST_HAVE_SYMLINK
@@ -25,6 +26,7 @@
 #endif
 
 #include <atomic>
+#include <cerrno>
 #include <thread>
 
 using namespace duckdb;
@@ -968,6 +970,69 @@ TEST_CASE("Test path canonicalization with symlinks", "[file_system]") {
 	}
 #endif
 }
+
+#ifndef _WIN32
+TEST_CASE("A glob names a matching file whose name is not valid UTF-8", "[file_system]") {
+	auto &fs = TestLocalFileSystem();
+	auto dname = TestCreatePath("glob_invalid_utf8");
+	if (fs.DirectoryExists(dname)) {
+		fs.RemoveDirectory(dname);
+	}
+	fs.CreateDirectory(dname);
+	// a Latin-1 name, a continuation byte alone, a lead byte at the end and a file below a Latin-1 directory
+	auto subdirectory = fs.JoinPath(dname, "caf\xE9");
+	vector<string> invalid_paths {fs.JoinPath(dname, "bad_\xE9.csv"), fs.JoinPath(dname, "x\x80.txt"),
+	                              fs.JoinPath(dname, "tail\xE9"), fs.JoinPath(subdirectory, "below.csv")};
+	int create_error = mkdir(subdirectory.c_str(), 0755) == 0 ? 0 : errno;
+	for (auto &path : invalid_paths) {
+		if (create_error != 0) {
+			break;
+		}
+		int fd = open(path.c_str(), O_CREAT | O_WRONLY, 0644);
+		if (fd < 0) {
+			create_error = errno;
+		} else {
+			close(fd);
+		}
+	}
+	if (create_error != 0) {
+		fs.RemoveDirectory(dname);
+		REQUIRE((create_error == EILSEQ || create_error == EINVAL));
+		SKIP_TEST("the file system takes no name that is not valid UTF-8");
+		return;
+	}
+	CreateDummyFile(fs.JoinPath(dname, "good.csv"));
+	auto not_utf8 = [](const string &name) {
+		return ExceptionMatches(ExceptionType::IO, Catch::Contains(name + "\" is not valid UTF-8"));
+	};
+
+	REQUIRE(fs.Glob(fs.JoinPath(dname, "g*.csv")).size() == 1);
+	REQUIRE(fs.Glob(fs.JoinPath(dname, "*.parquet")).empty());
+	REQUIRE(fs.Glob(fs.JoinPath(dname, "*d.csv")).size() == 1);
+	REQUIRE(fs.Glob(fs.JoinPath(dname, "bad_[\xC3\xA9].csv")).empty());
+	REQUIRE(fs.Glob(fs.JoinPath(dname, "*/*.parquet")).empty());
+	REQUIRE_THROWS_MATCHES(fs.Glob(fs.JoinPath(dname, "*.csv")), std::exception, not_utf8("bad_\\xE9.csv"));
+	REQUIRE_THROWS_MATCHES(fs.Glob(fs.JoinPath(dname, "bad_?.csv")), std::exception, not_utf8("bad_\\xE9.csv"));
+	REQUIRE_THROWS_MATCHES(fs.Glob(fs.JoinPath(dname, "*.txt")), std::exception, not_utf8("x\\x80.txt"));
+	REQUIRE_THROWS_MATCHES(fs.Glob(fs.JoinPath(dname, "tail*")), std::exception, not_utf8("tail\\xE9"));
+	REQUIRE_THROWS_MATCHES(fs.Glob(fs.JoinPath(dname, "**")), std::exception, not_utf8(""));
+	REQUIRE_THROWS_MATCHES(fs.Glob(fs.JoinPath(dname, "*/below.csv")), std::exception, not_utf8("caf\\xE9/below.csv"));
+	REQUIRE_THROWS_MATCHES(fs.Glob(fs.JoinPath(dname, "*/*.csv")), std::exception, not_utf8("caf\\xE9/below.csv"));
+
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto result = con.Query("SELECT count(*) FROM read_csv($1, header = false)", Value(fs.JoinPath(dname, "g*.csv")));
+	REQUIRE_NO_FAIL(*result);
+	result = con.Query("SELECT count(*) FROM read_csv($1, header = false)", Value(fs.JoinPath(dname, "*.csv")));
+	REQUIRE(result->HasError());
+	REQUIRE(StringUtil::Contains(result->GetError(), "bad_\\xE9.csv\" is not valid UTF-8"));
+	result = con.Query("SELECT filename FROM read_blob($1)", Value(fs.JoinPath(dname, "**")));
+	REQUIRE(result->HasError());
+	REQUIRE(StringUtil::Contains(result->GetError(), "is not valid UTF-8"));
+
+	fs.RemoveDirectory(dname);
+}
+#endif
 
 TEST_CASE("Test path canonicalization keeps a URI as an absolute path", "[file_system]") {
 	auto &fs = TestLocalFileSystem();

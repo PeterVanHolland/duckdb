@@ -6,7 +6,7 @@
 #include "duckdb/planner/expression/bound_function_expression.hpp"
 
 #include "duckdb/execution/expression_executor.hpp"
-#include "utf8proc_wrapper.hpp"
+#include "utf8proc.hpp"
 
 namespace duckdb {
 
@@ -17,12 +17,13 @@ static int32_t GlobCharacter(const char *data, idx_t len, idx_t pos, idx_t &char
 		char_len = 1;
 		return byte;
 	}
-	int sz = 1;
-	auto codepoint = Utf8Proc::UTF8ToCodepoint(data + pos, sz, len - pos);
-	if (codepoint < 0 || sz <= 0) {
-		// not valid UTF-8: treat the byte as a character
+	utf8proc_int32_t codepoint;
+	auto sz =
+	    utf8proc_iterate(const_data_ptr_cast(data + pos), UnsafeNumericCast<utf8proc_ssize_t>(len - pos), &codepoint);
+	if (sz <= 0) {
+		// keep invalid bytes distinct from Unicode code points
 		char_len = 1;
-		return byte;
+		return -static_cast<int32_t>(byte);
 	}
 	char_len = UnsafeNumericCast<idx_t>(sz);
 	return codepoint;
