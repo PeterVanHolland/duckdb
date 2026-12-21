@@ -74,15 +74,60 @@ void CSVGlobalState::FinishTask(CSVFileScan &scan) {
 	}
 }
 
-void CSVGlobalState::FinishScan(unique_ptr<StringValueScanner> scanner) {
-	if (!scanner) {
-		return;
-	}
+void CSVGlobalState::FinishScanner(unique_ptr<StringValueScanner> scanner) {
 	// We have to insert information for validation
 	auto previous_file = scanner->csv_file_scan;
 	previous_file->validator.Insert(scanner->scanner_idx, scanner->GetValidationLine());
 	scanner.reset();
 	FinishTask(*previous_file);
+}
+
+void CSVGlobalState::FinishScan(unique_ptr<StringValueScanner> scanner) {
+	while (scanner) {
+		const idx_t finished_idx = scanner->scanner_idx;
+		FinishScanner(std::move(scanner));
+		// A scanner that waited for this one stays unread
+		scanner = TakeWaitingScanner(finished_idx + 1);
+	}
+}
+
+unique_ptr<StringValueScanner> CSVGlobalState::TakeWaitingScanner(idx_t waiting_idx) {
+	const auto entry = waiting_scanners.find(waiting_idx);
+	if (entry == waiting_scanners.end()) {
+		return nullptr;
+	}
+	auto scanner = std::move(entry->second);
+	waiting_scanners.erase(entry);
+	return scanner;
+}
+
+bool CSVGlobalState::FinishClaim(CSVLocalState &lstate) {
+	const auto file_scan = lstate.csv_reader->csv_file_scan;
+	idx_t finished_idx = lstate.csv_reader->scanner_idx;
+	if (lstate.csv_reader->StartNotFound()) {
+		waiting_scanners[finished_idx--] = std::move(lstate.csv_reader);
+	} else {
+		FinishScanner(std::move(lstate.csv_reader));
+	}
+	while (auto waiting_scanner = TakeWaitingScanner(finished_idx + 1)) {
+		// The last scanner in front that read something tells where the scan starts
+		idx_t previous_idx = finished_idx;
+		auto previous_scan = file_scan->validator.GetLine(previous_idx);
+		while (previous_scan && previous_scan->start_pos == previous_scan->end_pos && previous_idx > 0) {
+			previous_scan = file_scan->validator.GetLine(--previous_idx);
+		}
+		if (!previous_scan) {
+			waiting_scanners[previous_idx + 1] = std::move(waiting_scanner);
+			return false;
+		}
+		if (waiting_scanner->StartBehind(*previous_scan)) {
+			lstate.csv_reader = std::move(waiting_scanner);
+			return true;
+		}
+		finished_idx = waiting_scanner->scanner_idx;
+		FinishScanner(std::move(waiting_scanner));
+	}
+	return false;
 }
 
 CSVLocalState::~CSVLocalState() {
@@ -100,6 +145,7 @@ void CSVLocalState::Materialize() {
 	    make_uniq<StringValueScanner>(scanner_idx, file_scan->buffer_manager, file_scan->state_machine,
 	                                  file_scan->error_handler, file_scan, false, iterator, STANDARD_VECTOR_SIZE, true);
 	csv_reader->buffer_tracker = std::move(buffer_tracker);
+	csv_reader->previous_buffer_tracker = std::move(previous_buffer_tracker);
 	file_scan.reset();
 	claim_state = ClaimState::MATERIALIZED;
 }
@@ -121,6 +167,9 @@ bool CSVGlobalState::Next(shared_ptr<CSVFileScan> &current_file_ptr, CSVLocalSta
 		}
 	}
 	if (!current_buffer_in_use || current_buffer_in_use->buffer_idx != current_boundary.GetBufferIdx()) {
+		if (!current_file.buffer_manager->HasKnownBufferRanges()) {
+			lstate.previous_buffer_tracker = std::move(current_buffer_in_use);
+		}
 		current_buffer_in_use =
 		    make_shared_ptr<CSVBufferUsage>(*current_file.buffer_manager, current_boundary.GetBufferIdx());
 	}

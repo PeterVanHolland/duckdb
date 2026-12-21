@@ -656,20 +656,20 @@ protected:
 		return false;
 	}
 
+	//! The position in the current buffer at which the scan of it ends
+	idx_t ScanEndPos() const {
+		if (iterator.IsBoundarySet()) {
+			return MinValue<idx_t>(iterator.GetEndPos(), cur_buffer_handle->actual_size);
+		}
+		return cur_buffer_handle->actual_size;
+	}
+
 	//! Process one chunk
 	template <class T>
 	void Process(T &result) {
-		idx_t to_pos;
+		const idx_t to_pos = ScanEndPos();
 		const bool has_escaped_value = state_machine->dialect_options.state_machine_options.escape != '\0';
 		const idx_t start_pos = iterator.pos.buffer_pos;
-		if (iterator.IsBoundarySet()) {
-			to_pos = iterator.GetEndPos();
-			if (to_pos > cur_buffer_handle->actual_size) {
-				to_pos = cur_buffer_handle->actual_size;
-			}
-		} else {
-			to_pos = cur_buffer_handle->actual_size;
-		}
 		skipper.SetBuffer(*cur_buffer_handle);
 		while (iterator.pos.buffer_pos < to_pos) {
 			if (T::BLOCK_SCAN && block_scan && BlockScanPossible(result)) {
@@ -721,14 +721,14 @@ protected:
 				iterator.pos.buffer_pos++;
 				break;
 			case CSVState::CARRIAGE_RETURN:
-				if (states.states[0] == CSVState::RECORD_SEPARATOR || states.states[0] == CSVState::NOT_SET) {
+				if (states.EmptyLine()) {
 					if (T::EmptyLine(result, iterator.pos.buffer_pos)) {
 						iterator.pos.buffer_pos++;
 						bytes_read = iterator.pos.buffer_pos - start_pos;
 						lines_read++;
 						return;
 					}
-				} else if (states.states[0] != CSVState::CARRIAGE_RETURN) {
+				} else {
 					if (T::IsCommentSet(result)) {
 						if (T::UnsetComment(result, iterator.pos.buffer_pos)) {
 							iterator.pos.buffer_pos++;

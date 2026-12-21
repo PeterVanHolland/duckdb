@@ -1,0 +1,15 @@
+# name: benchmark/csv/ignore_errors_without_quotes.benchmark
+# description: Read a CSV file without quotes with ignore_errors, every scan range looks for a closing quote
+# group: [csv]
+
+name CSV Read Benchmark with ignore_errors over a file without quotes
+group csv
+
+load
+COPY (SELECT (1000 + i % 9000)::VARCHAR || ';7' FROM range(20000000) t(i)) TO '${BENCHMARK_DIR}/ignore_errors_without_quotes.csv' (FORMAT CSV, HEADER false, QUOTE '', ESCAPE '');
+
+run
+SELECT count(a), sum(b) FROM read_csv('${BENCHMARK_DIR}/ignore_errors_without_quotes.csv', auto_detect=false, delim=';', quote='"', escape='"', new_line='\n', header=false, columns={'a': 'BIGINT', 'b': 'BIGINT'}, ignore_errors=true)
+
+result II
+20000000	140000000

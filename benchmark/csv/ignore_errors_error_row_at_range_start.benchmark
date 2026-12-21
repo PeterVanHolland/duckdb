@@ -1,0 +1,15 @@
+# name: benchmark/csv/ignore_errors_error_row_at_range_start.benchmark
+# description: Read a CSV file with ignore_errors where every fourth scan range starts with a malformed row
+# group: [csv]
+
+name CSV Read Benchmark with ignored rows at scan range starts
+group csv
+
+load
+COPY (SELECT CASE WHEN i % 4193792 = 0 THEN '12;"5"x' ELSE (10 + i % 90)::VARCHAR || ';"56"' END FROM range(20000000) t(i)) TO '${BENCHMARK_DIR}/ignore_errors_error_row_at_range_start.csv' (FORMAT CSV, HEADER false, QUOTE '', ESCAPE '');
+
+run
+SELECT count(a), sum(b) FROM read_csv('${BENCHMARK_DIR}/ignore_errors_error_row_at_range_start.csv', auto_detect=false, delim=';', quote='"', escape='"', new_line='\n', header=false, columns={'a': 'BIGINT', 'b': 'BIGINT'}, ignore_errors=true)
+
+result II
+19999995	1119999720
