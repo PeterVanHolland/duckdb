@@ -10,6 +10,7 @@
 #include "duckdb/common/process_util.hpp"
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/common/thread.hpp"
+#include "duckdb/common/types/blob.hpp"
 #include "duckdb/common/windows.hpp"
 #include "duckdb/function/scalar/string_common.hpp"
 #include "duckdb/main/client_context.hpp"
@@ -18,6 +19,7 @@
 #include "duckdb/logging/file_system_logger.hpp"
 #include "duckdb/logging/log_manager.hpp"
 #include "duckdb/common/multi_file/multi_file_list.hpp"
+#include "utf8proc_wrapper.hpp"
 
 #include <algorithm>
 #include <cerrno>
@@ -2270,6 +2272,13 @@ struct ExpandDirectory {
 	}
 };
 
+//! A path that a glob returns becomes a VARCHAR, which holds valid UTF-8
+static void VerifyGlobPath(const string &path) {
+	if (!Utf8Proc::IsValid(path.c_str(), path.size())) {
+		throw IOException("The name of the file \"%s\" is not valid UTF-8", Blob::ToString(string_t(path)));
+	}
+}
+
 static void CrawlDirectoryLevel(Context &context, LocalFileSystem &fs, const string &path,
                                 optional_ptr<vector<OpenFileInfo>> files,
                                 std::priority_queue<ExpandDirectory> &directories, idx_t split_index) {
@@ -2282,6 +2291,7 @@ static void CrawlDirectoryLevel(Context &context, LocalFileSystem &fs, const str
 		if (is_directory) {
 			directories.emplace(std::move(info.path), split_index);
 		} else if (files) {
+			VerifyGlobPath(info.path);
 			files->push_back(std::move(info));
 		}
 	});
@@ -2296,6 +2306,9 @@ static void GlobFilesInternal(Context &context, LocalFileSystem &fs, const strin
 		}
 		if (Glob(info.path.c_str(), info.path.size(), glob.c_str(), glob.size())) {
 			info.path = fs.JoinPath(path, info.path);
+			if (!match_directory) {
+				VerifyGlobPath(info.path);
+			}
 			result.push_back(std::move(info));
 		}
 	});
@@ -2426,6 +2439,7 @@ bool LocalGlobResult::ExpandNextPath() const {
 				// last component - we are emitting a result here
 				auto filename = fs.JoinPath(current_path, next_component);
 				if (fs.FileExists(context, filename) || fs.DirectoryExists(context, filename)) {
+					VerifyGlobPath(filename);
 					expanded_files.emplace_back(std::move(filename));
 				}
 			} else {
