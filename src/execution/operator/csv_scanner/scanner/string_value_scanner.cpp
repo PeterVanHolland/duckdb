@@ -1759,7 +1759,7 @@ StringValueScanner::MoveBufferResult StringValueScanner::TryMoveToNextBuffer() {
 	// This means we reached the end of the file, we must add a last line if there is any to be added
 	if (states.EmptyLine() || states.NewRow() || result.added_last_line || states.IsCurrentNewRow() ||
 	    states.IsNotSet()) {
-		if (result.cur_col_id > 0 && !states.IsCurrentNewRow() && !result.IsStateCurrent(CSVState::INVALID)) {
+		if (result.cur_col_id > 0 && !states.IsCurrentNewRow()) {
 			// the last value was already added: finish the row that ends at the end of the file, padding or
 			// erroring its missing columns and handling the errors recorded for it, as a newline would.
 			// a newline state means the row was already finished: trailing empty lines leave a value that
