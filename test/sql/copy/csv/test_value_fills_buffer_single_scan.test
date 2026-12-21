@@ -1,0 +1,86 @@
+# name: test/sql/copy/csv/test_value_fills_buffer_single_scan.test
+# description: A value that fills a buffer from its first row to its end is read as a whole by one scanner
+# group: [csv]
+
+# every row is at most 4096 bytes long, the empty lines at the buffer start make room for the line end behind it
+statement ok
+COPY (SELECT (repeat('1;2' || chr(10), 1024) || chr(10) || repeat('x', 4095) || chr(10) || 'yyy' || chr(10) || '8;9' || chr(10))::BLOB) TO '{TEST_DIR}/fills_line_end.csv' (FORMAT BLOB);
+
+# the line end behind the value is the first byte of the next buffer
+query III
+SELECT count(*), count(*) FILTER (length(a) = 4095 AND b IS NULL), count(*) FILTER (b = 'yyy') FROM read_csv('{TEST_DIR}/fills_line_end.csv', auto_detect=false, delim=';', quote='', escape='', new_line='\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, null_padding=true, buffer_size=4096, parallel=false)
+----
+1027	1	0
+
+statement error
+SELECT count(*) FROM read_csv('{TEST_DIR}/fills_line_end.csv', auto_detect=false, delim=';', quote='', escape='', new_line='\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size=4096, parallel=false)
+----
+Expected Number of Columns: 2 Found: 1
+
+# the value goes on in the next buffer
+statement ok
+COPY (SELECT (repeat('1;2' || chr(10), 1024) || repeat(chr(10), 5) || repeat('x', 4093) || ';7' || chr(10) || '8;9' || chr(10))::BLOB) TO '{TEST_DIR}/fills_goes_on.csv' (FORMAT BLOB);
+
+foreach strict_mode true false
+
+query III
+SELECT count(*), max(length(a)), count(*) FILTER (length(a) = 4093 AND b = '7') FROM read_csv('{TEST_DIR}/fills_goes_on.csv', auto_detect=false, delim=';', quote='', escape='', new_line='\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, strict_mode={strict_mode}, buffer_size=4096, parallel=false)
+----
+1026	4093	1
+
+endloop
+
+# the buffer end splits the delimiter behind the value
+statement ok
+COPY (SELECT (repeat('1||2' || chr(10), 3) || repeat(chr(10), 4) || repeat('x', 12) || '||9' || chr(10) || '8||9' || chr(10))::BLOB) TO '{TEST_DIR}/fills_delimiter.csv' (FORMAT BLOB);
+
+query III
+SELECT count(*), max(length(a)), count(*) FILTER (length(a) = 12 AND b = '9') FROM read_csv('{TEST_DIR}/fills_delimiter.csv', auto_detect=false, delim='||', quote='', escape='', new_line='\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size=16, parallel=false)
+----
+5	12	1
+
+# the closing quote is the first byte of the next buffer
+statement ok
+COPY (SELECT (repeat('1;2' || chr(10), 1024) || repeat(chr(10), 6) || '"' || repeat('x', 4089) || '";7' || chr(10) || '8;9' || chr(10))::BLOB) TO '{TEST_DIR}/fills_quoted.csv' (FORMAT BLOB);
+
+query III
+SELECT count(*), max(length(a)), count(*) FILTER (length(a) = 4089 AND b = '7') FROM read_csv('{TEST_DIR}/fills_quoted.csv', auto_detect=false, delim=';', quote='"', escape='"', new_line='\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size=4096, parallel=false)
+----
+1026	4089	1
+
+# \r\n line ends
+statement ok
+COPY (SELECT (repeat('1234;7' || chr(13) || chr(10), 512) || chr(13) || chr(10) || repeat('x', 4094) || chr(13) || chr(10) || 'yyy' || chr(13) || chr(10) || '8;9' || chr(13) || chr(10))::BLOB) TO '{TEST_DIR}/fills_crlf.csv' (FORMAT BLOB);
+
+query III
+SELECT count(*), count(*) FILTER (length(a) = 4094 AND b IS NULL), count(*) FILTER (b = 'yyy') FROM read_csv('{TEST_DIR}/fills_crlf.csv', auto_detect=false, delim=';', quote='', escape='', new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, null_padding=true, buffer_size=4096, parallel=false)
+----
+515	1	0
+
+# a buffer of empty lines adds no value in front of the next row
+statement ok
+COPY (SELECT (repeat('1;2' || chr(10), 1024) || repeat(chr(10), 4096) || '8;9' || chr(10) || '5;6' || chr(10))::BLOB) TO '{TEST_DIR}/fills_empty_lines.csv' (FORMAT BLOB);
+
+query II
+SELECT count(*), count(*) FILTER (a = '8' AND b = '9') FROM read_csv('{TEST_DIR}/fills_empty_lines.csv', auto_detect=false, delim=';', quote='', escape='', new_line='\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size=4096, parallel=false)
+----
+1026	1
+
+# a comment behind the value starts the next buffer
+statement ok
+COPY (SELECT (repeat('1;2' || chr(10), 4) || repeat(chr(10), 6) || 'xxxxxxxxxx#c' || chr(10) || '8;9' || chr(10))::BLOB) TO '{TEST_DIR}/fills_comment.csv' (FORMAT BLOB);
+
+query II
+SELECT a, b FROM read_csv('{TEST_DIR}/fills_comment.csv', auto_detect=false, delim=';', quote='', escape='', comment='#', new_line='\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, null_padding=true, buffer_size=16, parallel=false) WHERE a <> '1'
+----
+xxxxxxxxxx	NULL
+8	9
+
+# a compressed file that ends with the buffer that the value fills
+statement ok
+COPY (SELECT (repeat('1;2' || chr(10), 1024) || repeat(chr(10), 3) || '"' || repeat('x', 2000) || '""' || repeat('x', 2089) || '"')::BLOB) TO '{TEST_DIR}/fills_last_buffer.csv.gz' (FORMAT BLOB, COMPRESSION gzip);
+
+query II
+SELECT count(*), max(length(a)) FROM read_csv('{TEST_DIR}/fills_last_buffer.csv.gz', auto_detect=false, delim=';', quote='"', escape='"', new_line='\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, null_padding=true, buffer_size=4096, parallel=false)
+----
+1025	4090
