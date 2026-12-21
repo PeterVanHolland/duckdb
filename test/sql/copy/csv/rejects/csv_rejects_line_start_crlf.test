@@ -1,0 +1,279 @@
+# name: test/sql/copy/csv/rejects/csv_rejects_line_start_crlf.test
+# description: The line of an error in a file with \r\n starts behind the whole line break in front of it
+# group: [rejects]
+
+require skip_reload
+
+# the second line has a value too many, it starts at byte 6
+statement ok
+COPY (SELECT ('1;2' || chr(13) || chr(10) || 'x;y;z' || chr(13) || chr(10) || '3;4' || chr(13) || chr(10))::BLOB)
+TO '{TEST_DIR}/crlf_second.csv' (FORMAT BLOB);
+
+statement ok
+SELECT * FROM read_csv('{TEST_DIR}/crlf_second.csv', auto_detect=false, delim=';', quote='', escape='',
+new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, store_rejects=true,
+parallel=false);
+
+query IIITT
+SELECT line, line_byte_position, byte_position, error_type, csv_line FROM reject_errors ORDER BY ALL;
+----
+2	6	9	TOO MANY COLUMNS	x;y;z
+
+statement ok
+DROP TABLE reject_errors;
+
+statement ok
+DROP TABLE reject_scans;
+
+# the message shows the line behind its label
+statement error
+SELECT * FROM read_csv('{TEST_DIR}/crlf_second.csv', auto_detect=false, delim=';', quote='', escape='',
+new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, parallel=false);
+----
+Original Line: x;y;z
+
+# behind 2047 lines of 8 bytes the line is the last row of a chunk, behind 2048 lines the first row of the next
+foreach rows 2047 2048
+
+statement ok
+COPY (SELECT (repeat('1234;7' || chr(13) || chr(10), {rows}) || 'x;y;z' || chr(13) || chr(10) || '3;4' || chr(13)
+|| chr(10))::BLOB) TO '{TEST_DIR}/crlf_{rows}.csv' (FORMAT BLOB);
+
+foreach reader parallel=false buffer_size=16384
+
+statement ok
+SELECT * FROM read_csv('{TEST_DIR}/crlf_{rows}.csv', auto_detect=false, delim=';', quote='', escape='',
+new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, store_rejects=true,
+{reader});
+
+query IIITT
+SELECT line - {rows}, line_byte_position - {rows} * 8, byte_position - {rows} * 8, error_type, csv_line
+FROM reject_errors ORDER BY ALL;
+----
+1	1	4	TOO MANY COLUMNS	x;y;z
+
+statement ok
+DROP TABLE reject_errors;
+
+statement ok
+DROP TABLE reject_scans;
+
+endloop
+
+endloop
+
+# behind a comment line and behind an empty line
+statement ok
+COPY (SELECT ('1;2' || chr(13) || chr(10) || '# c' || chr(13) || chr(10) || 'x;y;z' || chr(13) || chr(10) || '3;4'
+|| chr(13) || chr(10))::BLOB) TO '{TEST_DIR}/crlf_comment.csv' (FORMAT BLOB);
+
+statement ok
+SELECT * FROM read_csv('{TEST_DIR}/crlf_comment.csv', auto_detect=false, delim=';', quote='', escape='',
+new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, store_rejects=true,
+comment='#', parallel=false);
+
+query IIITT
+SELECT line, line_byte_position, byte_position, error_type, csv_line FROM reject_errors ORDER BY ALL;
+----
+3	11	14	TOO MANY COLUMNS	x;y;z
+
+statement ok
+DROP TABLE reject_errors;
+
+statement ok
+DROP TABLE reject_scans;
+
+# behind a comment line that is the first line of the file
+statement ok
+COPY (SELECT ('# c' || chr(13) || chr(10) || 'x;y;z' || chr(13) || chr(10) || '3;4' || chr(13) || chr(10))::BLOB)
+TO '{TEST_DIR}/crlf_comment_first.csv' (FORMAT BLOB);
+
+statement ok
+SELECT * FROM read_csv('{TEST_DIR}/crlf_comment_first.csv', auto_detect=false, delim=';', quote='', escape='',
+new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, store_rejects=true,
+comment='#', parallel=false);
+
+query IIITT
+SELECT line, line_byte_position, byte_position, error_type, csv_line FROM reject_errors ORDER BY ALL;
+----
+2	6	9	TOO MANY COLUMNS	x;y;z
+
+statement ok
+DROP TABLE reject_errors;
+
+statement ok
+DROP TABLE reject_scans;
+
+statement ok
+COPY (SELECT ('1;2' || chr(13) || chr(10) || chr(13) || chr(10) || 'x;y;z' || chr(13) || chr(10) || '3;4'
+|| chr(13) || chr(10))::BLOB) TO '{TEST_DIR}/crlf_empty.csv' (FORMAT BLOB);
+
+statement ok
+SELECT * FROM read_csv('{TEST_DIR}/crlf_empty.csv', auto_detect=false, delim=';', quote='', escape='',
+new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, store_rejects=true,
+parallel=false);
+
+query IIITT
+SELECT line, line_byte_position, byte_position, error_type, csv_line FROM reject_errors ORDER BY ALL;
+----
+3	8	11	TOO MANY COLUMNS	x;y;z
+
+statement ok
+DROP TABLE reject_errors;
+
+statement ok
+DROP TABLE reject_scans;
+
+# the \r of an empty line in front of the line is the last byte of a buffer of 32 bytes
+statement ok
+COPY (SELECT (repeat('1', 27) || ';2' || chr(13) || chr(10) || chr(13) || chr(10) || 'x;y;z' || chr(13)
+|| chr(10))::BLOB) TO '{TEST_DIR}/crlf_empty_buffer_end.csv' (FORMAT BLOB);
+
+statement ok
+SELECT * FROM read_csv('{TEST_DIR}/crlf_empty_buffer_end.csv', auto_detect=false, delim=';', quote='', escape='',
+new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, store_rejects=true, buffer_size=32,
+parallel=false);
+
+query IIITT
+SELECT line, line_byte_position, byte_position, error_type, csv_line FROM reject_errors ORDER BY ALL;
+----
+3	34	37	TOO MANY COLUMNS	x;y;z
+
+statement ok
+DROP TABLE reject_errors;
+
+statement ok
+DROP TABLE reject_scans;
+
+# the \r in front of the line is the last byte of a buffer of 32 bytes
+statement ok
+COPY (SELECT ('1;2' || chr(13) || chr(10) || repeat('5', 24) || ';6' || chr(13) || chr(10) || 'x;y;z' || chr(13)
+|| chr(10) || '3;4' || chr(13) || chr(10))::BLOB) TO '{TEST_DIR}/crlf_buffer_end.csv' (FORMAT BLOB);
+
+statement ok
+SELECT * FROM read_csv('{TEST_DIR}/crlf_buffer_end.csv', auto_detect=false, delim=';', quote='', escape='',
+new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, store_rejects=true,
+buffer_size=32, parallel=false);
+
+query IIITT
+SELECT line, line_byte_position, byte_position, error_type, csv_line FROM reject_errors ORDER BY ALL;
+----
+3	34	37	TOO MANY COLUMNS	x;y;z
+
+statement ok
+DROP TABLE reject_errors;
+
+statement ok
+DROP TABLE reject_scans;
+
+# the last line of a file without a line break, a value that fails its cast and a quote that is not closed
+statement ok
+COPY (SELECT ('1;2' || chr(13) || chr(10) || 'x;y' || chr(13) || chr(10) || 'a;b')::BLOB)
+TO '{TEST_DIR}/crlf_last_cast.csv' (FORMAT BLOB);
+
+statement ok
+SELECT * FROM read_csv('{TEST_DIR}/crlf_last_cast.csv', auto_detect=false, delim=';', quote='', escape='',
+new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'INTEGER'}, store_rejects=true, parallel=false);
+
+query IIITT
+SELECT line, line_byte_position, byte_position, error_type, csv_line FROM reject_errors ORDER BY ALL;
+----
+2	6	8	CAST	x;y
+3	11	13	CAST	a;b
+
+statement ok
+DROP TABLE reject_errors;
+
+statement ok
+DROP TABLE reject_scans;
+
+statement ok
+COPY (SELECT ('1;2' || chr(13) || chr(10) || 'x;"y')::BLOB) TO '{TEST_DIR}/crlf_last_quote.csv' (FORMAT BLOB);
+
+statement ok
+SELECT * FROM read_csv('{TEST_DIR}/crlf_last_quote.csv', auto_detect=false, delim=';', quote='"', escape='"',
+new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, store_rejects=true, parallel=false);
+
+query IIITT
+SELECT line, line_byte_position, byte_position, error_type, csv_line FROM reject_errors ORDER BY ALL;
+----
+2	6	8	UNQUOTED VALUE	x;"y
+
+statement ok
+DROP TABLE reject_errors;
+
+statement ok
+DROP TABLE reject_scans;
+
+# the last line of a file ends in the next buffer of 32 bytes
+statement ok
+COPY (SELECT (repeat('1' || chr(13) || chr(10), 10) || 'bad')::BLOB) TO '{TEST_DIR}/crlf_last_over_buffer.csv'
+(FORMAT BLOB);
+
+statement ok
+SELECT * FROM read_csv('{TEST_DIR}/crlf_last_over_buffer.csv', auto_detect=false, delim=';', quote='', escape='',
+new_line='\r\n', header=false, columns={'a': 'INTEGER'}, store_rejects=true, buffer_size=32, parallel=false);
+
+query IIITT
+SELECT line, line_byte_position, byte_position, error_type, csv_line FROM reject_errors ORDER BY ALL;
+----
+11	31	31	CAST	bad
+
+statement ok
+DROP TABLE reject_errors;
+
+statement ok
+DROP TABLE reject_scans;
+
+# row 2048, the last row of a chunk, ends with its line feed in the next buffer of 16384 bytes
+statement ok
+COPY (SELECT (repeat('1234;7' || chr(13) || chr(10), 2047) || '12345;7' || chr(13) || chr(10) || 'x;y;z' || chr(13)
+|| chr(10) || '3;4' || chr(13) || chr(10))::BLOB) TO '{TEST_DIR}/crlf_chunk_over_buffer.csv' (FORMAT BLOB);
+
+statement ok
+SELECT * FROM read_csv('{TEST_DIR}/crlf_chunk_over_buffer.csv', auto_detect=false, delim=';', quote='', escape='',
+new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, store_rejects=true, buffer_size=16384,
+parallel=false);
+
+query IIITT
+SELECT line, line_byte_position, byte_position, error_type, csv_line FROM reject_errors ORDER BY ALL;
+----
+2049	16386	16389	TOO MANY COLUMNS	x;y;z
+
+statement ok
+DROP TABLE reject_errors;
+
+statement ok
+DROP TABLE reject_scans;
+
+# two errors of one line behind \r\r\n in a read that is not strict report the same line
+statement ok
+COPY (SELECT ('1;2' || chr(13) || chr(13) || chr(10) || 'x;y' || chr(13) || chr(10))::BLOB)
+TO '{TEST_DIR}/crlf_two_cr.csv' (FORMAT BLOB);
+
+statement ok
+SELECT * FROM read_csv('{TEST_DIR}/crlf_two_cr.csv', auto_detect=false, delim=';', quote='', escape='',
+new_line='\r\n', strict_mode=false, header=false, columns={'a': 'INTEGER', 'b': 'INTEGER'}, store_rejects=true,
+parallel=false);
+
+query IIIT
+SELECT count(*), count(DISTINCT line_byte_position), count(DISTINCT csv_line), min(csv_line) FROM reject_errors;
+----
+2	1	1	x;y
+
+statement ok
+DROP TABLE reject_errors;
+
+statement ok
+DROP TABLE reject_scans;
+
+# the line size message gives the size of the line without a byte of the line break in front
+statement ok
+COPY (SELECT ('1;2' || chr(13) || chr(10) || repeat('x', 4093) || ';7' || chr(13) || chr(10))::BLOB)
+TO '{TEST_DIR}/crlf_long.csv' (FORMAT BLOB);
+
+statement error
+SELECT * FROM read_csv('{TEST_DIR}/crlf_long.csv', auto_detect=false, delim=';', quote='', escape='',
+new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, max_line_size=4096, parallel=false);
+----
+Maximum line size of 4096 bytes exceeded. Actual Size:4095 bytes.

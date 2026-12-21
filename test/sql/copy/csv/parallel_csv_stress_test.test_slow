@@ -72,8 +72,13 @@ FROM read_csv_auto('{file}', header=false, auto_detect=true, names=getvariable('
 statement ok
 set variable max_line_size=(SELECT COALESCE(MAX(strlen(csv_line)), 0) FROM reject_errors)
 
+# csv_line has no line break, a \r\n takes two bytes of a buffer
 statement ok
-set variable potential_buffer_sizes=(SELECT range(getvariable('max_line_size') + 3, getvariable('max_line_size') + 8))
+set variable line_break_size=(SELECT if(NewLineDelimiter = '\r\n', 2, 1) FROM sniff_csv('{file}', header=false))
+
+statement ok
+set variable potential_buffer_sizes=(SELECT range(getvariable('max_line_size') + getvariable('line_break_size') + 2,
+getvariable('max_line_size') + getvariable('line_break_size') + 7))
 
 statement ok
 create or replace table ground_truth as SELECT * FROM read_csv_auto('{file}') ORDER BY ALL;
