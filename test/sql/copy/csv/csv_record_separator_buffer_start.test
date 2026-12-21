@@ -58,16 +58,18 @@ SELECT a FROM read_csv('{TEST_DIR}/comment_fills_buffers.csv', columns = {'a': '
 7
 8
 
-# an empty line whose line break starts a buffer is counted as a line: the error is on line 3 at every buffer size
+# an empty line whose line break starts a buffer is counted as a line: the error is on line 4 at every buffer size.
+# The second line and its \r\n have 30 bytes, within the line size limit of a read with buffers of 32 bytes
 statement ok
-COPY (FROM (VALUES (repeat('0', 30) || '1'), (NULL), ('oops')) t(a)) TO '{TEST_DIR}/empty_line_before_error.csv' (HEADER false, NEW_LINE '\r\n');
+COPY (FROM (VALUES ('1'), (repeat('0', 27) || '1'), (NULL), ('oops')) t(a))
+TO '{TEST_DIR}/empty_line_before_error.csv' (HEADER false, NEW_LINE '\r\n');
 
 statement error
 SELECT * FROM read_csv('{TEST_DIR}/empty_line_before_error.csv', columns = {'a': 'INTEGER'}, header = false, auto_detect = false, new_line = '\r\n');
 ----
-CSV Error on Line: 3
+CSV Error on Line: 4
 
 statement error
 SELECT * FROM read_csv('{TEST_DIR}/empty_line_before_error.csv', columns = {'a': 'INTEGER'}, header = false, auto_detect = false, new_line = '\r\n', buffer_size = 32, parallel = false);
 ----
-CSV Error on Line: 3
+CSV Error on Line: 4
