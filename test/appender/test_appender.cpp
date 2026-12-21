@@ -439,6 +439,107 @@ TEST_CASE("Test appender with string lengths", "[appender]") {
 	REQUIRE(CHECK_COLUMN(result, 0, {"asd"}));
 }
 
+TEST_CASE("Test appending a text that is not valid UTF-8", "[appender]") {
+	duckdb::unique_ptr<QueryResult> result;
+	DuckDB db(nullptr);
+	Connection con(db);
+
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE my_table (i INTEGER, s VARCHAR)"));
+	// the bytes 6D FF: behind a valid text outside of ASCII the statistics of the storage do not look at them
+	const char *invalid = "m\xFF";
+	{
+		Appender appender(con, "my_table");
+		appender.AppendRow(1, "\xC3\xA9");
+		appender.BeginRow();
+		appender.Append<int32_t>(2);
+		REQUIRE_THROWS_WITH(appender.Append(invalid), Catch::Matchers::Contains("Invalid unicode"));
+		REQUIRE_THROWS_WITH(appender.Append(invalid, 2), Catch::Matchers::Contains("detected in appender"));
+		REQUIRE_THROWS_WITH(appender.Append(string_t(invalid, 2)), Catch::Matchers::Contains("Invalid unicode"));
+		// the column is not filled yet: a valid text completes the row
+		appender.Append("ok");
+		appender.EndRow();
+		appender.Close();
+	}
+	result = con.Query("SELECT i, hex(s), upper(s) FROM my_table ORDER BY i");
+	REQUIRE(CHECK_COLUMN(result, 0, {1, 2}));
+	REQUIRE(CHECK_COLUMN(result, 1, {"C3A9", "6F6B"}));
+	REQUIRE(CHECK_COLUMN(result, 2, {"\xC3\x89", "OK"}));
+
+	// as the first text of an appender, and with only ASCII in front
+	{
+		Appender appender(con, "my_table");
+		appender.BeginRow();
+		appender.Append<int32_t>(3);
+		REQUIRE_THROWS_WITH(appender.Append(invalid), Catch::Matchers::Contains("Invalid unicode"));
+		appender.Append("first");
+		appender.EndRow();
+		appender.BeginRow();
+		appender.Append<int32_t>(4);
+		REQUIRE_THROWS_WITH(appender.Append(invalid), Catch::Matchers::Contains("Invalid unicode"));
+		appender.Append("second");
+		appender.EndRow();
+		appender.Close();
+	}
+	result = con.Query("SELECT i, s FROM my_table WHERE i > 2 ORDER BY i");
+	REQUIRE(CHECK_COLUMN(result, 0, {3, 4}));
+	REQUIRE(CHECK_COLUMN(result, 1, {"first", "second"}));
+
+	// every kind of invalid UTF-8: a byte that only continues a character, an overlong form, a character that ends
+	// early, a surrogate, a value above U+10FFFF, a byte that starts no character, and the bytes after a NUL
+	vector<string> invalid_texts {"\x80",         "\xC0\xAF", "\xE2\x82",          "\xED\xA0\x80", "\xF4\x90\x80\x80",
+	                              "abcdefgh\xFF", "\xFF",     string("a\0\xFF", 3)};
+	// valid: the empty text, a NUL, characters of two, three and four bytes, the last code point
+	vector<string> valid_texts {
+	    "", string("a\0b", 3), "\xC3\xA9", "\xE2\x82\xAC", "\xF0\x9F\x98\x80", "\xF4\x8F\xBF\xBF"};
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE texts (i INTEGER, s VARCHAR)"));
+	{
+		Appender appender(con, "texts");
+		int32_t row = 0;
+		for (auto &text : valid_texts) {
+			appender.BeginRow();
+			appender.Append<int32_t>(row++);
+			for (auto &invalid_text : invalid_texts) {
+				auto length = NumericCast<uint32_t>(invalid_text.size());
+				REQUIRE_THROWS_WITH(appender.Append(invalid_text.c_str(), length),
+				                    Catch::Matchers::Contains("Invalid unicode"));
+			}
+			appender.Append(text.c_str(), NumericCast<uint32_t>(text.size()));
+			appender.EndRow();
+		}
+		appender.Close();
+	}
+	result = con.Query("SELECT i, hex(s) FROM texts ORDER BY i");
+	REQUIRE(CHECK_COLUMN(result, 0, {0, 1, 2, 3, 4, 5}));
+	REQUIRE(CHECK_COLUMN(result, 1, {"", "610062", "C3A9", "E282AC", "F09F9880", "F48FBFBF"}));
+
+	// a value that the appender casts to a text is not looked at, and a NULL stays a NULL
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE casts (s VARCHAR)"));
+	{
+		Appender appender(con, "casts");
+		appender.AppendRow(42);
+		appender.AppendRow(true);
+		appender.AppendRow(nullptr);
+		appender.Close();
+	}
+	result = con.Query("SELECT s FROM casts");
+	REQUIRE(CHECK_COLUMN(result, 0, {"42", "true", Value()}));
+
+	// the text as the first column of the row
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE text_first (s VARCHAR, i INTEGER)"));
+	{
+		Appender appender(con, "text_first");
+		appender.BeginRow();
+		REQUIRE_THROWS_WITH(appender.Append(invalid), Catch::Matchers::Contains("Invalid unicode"));
+		appender.Append("ok");
+		appender.Append<int32_t>(1);
+		appender.EndRow();
+		appender.Close();
+	}
+	result = con.Query("SELECT s, i FROM text_first");
+	REQUIRE(CHECK_COLUMN(result, 0, {"ok"}));
+	REQUIRE(CHECK_COLUMN(result, 1, {1}));
+}
+
 TEST_CASE("Test various appender types", "[appender]") {
 	duckdb::unique_ptr<QueryResult> result;
 	DuckDB db(nullptr);

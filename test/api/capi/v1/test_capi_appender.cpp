@@ -1475,3 +1475,39 @@ TEST_CASE("Test clear appender data in C API", "[capi]") {
 
 	tester.Cleanup();
 }
+
+TEST_CASE("Test appending a text that is not valid UTF-8 in C API", "[capi]") {
+	CAPITester tester;
+	duckdb::unique_ptr<CAPIResult> result;
+
+	REQUIRE(tester.OpenDatabase(nullptr));
+	tester.Query("CREATE TABLE test (i INTEGER, s VARCHAR)");
+	duckdb_appender appender;
+	REQUIRE(duckdb_appender_create(tester.connection, nullptr, "test", &appender) == DuckDBSuccess);
+
+	// a valid text outside of ASCII first: the statistics of the storage do not look at the texts behind it
+	REQUIRE(duckdb_append_int32(appender, 1) == DuckDBSuccess);
+	REQUIRE(duckdb_append_varchar(appender, "\xC3\xA9") == DuckDBSuccess);
+	REQUIRE(duckdb_appender_end_row(appender) == DuckDBSuccess);
+
+	REQUIRE(duckdb_append_int32(appender, 2) == DuckDBSuccess);
+	REQUIRE(duckdb_append_varchar_length(appender, "m\xFF", 2) == DuckDBError);
+	TestAppenderError(appender, DUCKDB_ERROR_INVALID_INPUT,
+	                  "Invalid unicode (byte sequence mismatch) detected in appender");
+	REQUIRE(duckdb_append_varchar(appender, "m\xFF") == DuckDBError);
+	TestAppenderError(appender, DUCKDB_ERROR_INVALID_INPUT, "Invalid unicode");
+	// the column is not filled yet: a valid text completes the row
+	REQUIRE(duckdb_append_varchar_length(appender, "ok!", 2) == DuckDBSuccess);
+	REQUIRE(duckdb_appender_end_row(appender) == DuckDBSuccess);
+	REQUIRE(duckdb_appender_close(appender) == DuckDBSuccess);
+	REQUIRE(duckdb_appender_destroy(&appender) == DuckDBSuccess);
+
+	result = tester.Query("SELECT i, hex(s), upper(s) FROM test ORDER BY i");
+	REQUIRE_NO_FAIL(*result);
+	REQUIRE(result->row_count() == 2);
+	REQUIRE(result->Fetch<int32_t>(0, 0) == 1);
+	REQUIRE(result->Fetch<string>(1, 0) == "C3A9");
+	REQUIRE(result->Fetch<int32_t>(0, 1) == 2);
+	REQUIRE(result->Fetch<string>(1, 1) == "6F6B");
+	REQUIRE(result->Fetch<string>(2, 1) == "OK");
+}
