@@ -1,0 +1,350 @@
+# name: test/sql/copy/csv/test_carriage_return_alone_range_start.test
+# description: A scan range of a lenient \r\n read starts in a row that ends at a carriage return alone
+# group: [csv]
+
+statement ok
+SET threads=4
+
+# rows of 8 bytes around a special row, the pad moves the start of a range of 4096 bytes over the special row
+statement ok
+CREATE MACRO csv_bytes(pad, rows_in_front, special, rows_behind := 600) AS encode(repeat('x', pad) || ';7' ||
+    chr(13) || chr(10) || repeat('1234;7' || chr(13) || chr(10), rows_in_front) || special || chr(13) || chr(10) ||
+    repeat('1234;7' || chr(13) || chr(10), rows_behind))
+
+# the second range starts at every byte of the row 1234;5678, also inside its first value when that one is quoted
+loop pad 1 14
+
+statement ok
+COPY (SELECT csv_bytes({pad}, 510, '1234;5678' || chr(13) || '90;12' || chr(13) || '34;56'))
+TO '{TEST_DIR}/carriage_return_row_end.csv' (FORMAT BLOB)
+
+statement ok
+COPY (SELECT csv_bytes({pad}, 510, '"1234";5678' || chr(13) || '90;12' || chr(13) || '34;56'))
+TO '{TEST_DIR}/carriage_return_row_end_quoted.csv' (FORMAT BLOB)
+
+statement ok
+COPY (SELECT csv_bytes({pad}, 510, '1234;5678' || chr(13) || '90;12' || chr(13) || '34;56', rows_behind := 0))
+TO '{TEST_DIR}/carriage_return_last_rows.csv' (FORMAT BLOB)
+
+foreach options quote='' quote='',ignore_errors=true quote='',store_rejects=true quote='"' quote='"',ignore_errors=true
+
+query IIII
+SELECT count(*), count(*) FILTER (a = '1234' AND b = '5678'), count(*) FILTER (a = '90' AND b = '12'),
+    count(*) FILTER (a = '34' AND b = '56')
+FROM read_csv('{TEST_DIR}/carriage_return_row_end.csv', auto_detect=false, delim=';', escape='', new_line='\r\n',
+    header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, strict_mode=false, buffer_size=4096, {options})
+----
+1114	1	1	1
+
+endloop
+
+foreach options parallel=true ignore_errors=true store_rejects=true
+
+query IIII
+SELECT count(*), count(*) FILTER (a = '1234' AND b = '5678'), count(*) FILTER (a = '90' AND b = '12'),
+    count(*) FILTER (a = '34' AND b = '56')
+FROM read_csv('{TEST_DIR}/carriage_return_row_end_quoted.csv', auto_detect=false, delim=';', quote='"', escape='',
+    new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, strict_mode=false, buffer_size=4096,
+    {options})
+----
+1114	1	1	1
+
+# the rows behind the carriage returns are the last ones of the file
+query IIII
+SELECT count(*), count(*) FILTER (a = '1234' AND b = '5678'), count(*) FILTER (a = '90' AND b = '12'),
+    count(*) FILTER (a = '34' AND b = '56')
+FROM read_csv('{TEST_DIR}/carriage_return_last_rows.csv', auto_detect=false, delim=';', quote='"', escape='',
+    new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, strict_mode=false, buffer_size=4096,
+    {options})
+----
+514	1	1	1
+
+endloop
+
+endloop
+
+# one thread reads the same rows
+query IIII
+SELECT count(*), count(*) FILTER (a = '1234' AND b = '5678'), count(*) FILTER (a = '90' AND b = '12'),
+    count(*) FILTER (a = '34' AND b = '56')
+FROM read_csv('{TEST_DIR}/carriage_return_row_end.csv', auto_detect=false, delim=';', quote='', escape='',
+    new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, strict_mode=false, parallel=false)
+----
+1114	1	1	1
+
+# carriage returns alone in a quoted value end no row, also when the text behind them reads as rows
+loop pad 1 14
+
+statement ok
+COPY (SELECT csv_bytes({pad}, 510, '1;"ab' || chr(13) || '12;34' || chr(13) || '56;78"'))
+TO '{TEST_DIR}/carriage_return_quoted.csv' (FORMAT BLOB)
+
+statement ok
+COPY (SELECT csv_bytes({pad}, 510, '1; "ab' || chr(13) || '12;34' || chr(13) || '56;78"'))
+TO '{TEST_DIR}/carriage_return_quoted_behind_space.csv' (FORMAT BLOB)
+
+foreach options parallel=true ignore_errors=true store_rejects=true parallel=false
+
+query III
+SELECT count(*), count(*) FILTER (a = '1' AND b = 'ab' || chr(13) || '12;34' || chr(13) || '56;78'),
+    count(*) FILTER (a = '12' OR a = '56')
+FROM read_csv('{TEST_DIR}/carriage_return_quoted.csv', auto_detect=false, delim=';', quote='"', escape='',
+    new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, strict_mode=false, buffer_size=4096,
+    {options})
+----
+1112	1	0
+
+query III
+SELECT count(*), count(*) FILTER (a = '1' AND b LIKE '%ab%12;34%56;78%'), count(*) FILTER (a = '12' OR a = '56')
+FROM read_csv('{TEST_DIR}/carriage_return_quoted_behind_space.csv', auto_detect=false, delim=';', quote='"',
+    escape='', new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, strict_mode=false,
+    buffer_size=4096, {options})
+----
+1112	1	0
+
+endloop
+
+endloop
+
+# a carriage return alone that is an empty line ends no row, the range starts at the line feed in front of it or behind
+loop pad 5 9
+
+statement ok
+COPY (SELECT csv_bytes({pad}, 510, '1234;7' || chr(13) || chr(10) || chr(13) || '90;12'))
+TO '{TEST_DIR}/carriage_return_empty_line.csv' (FORMAT BLOB)
+
+foreach options parallel=true ignore_errors=true parallel=false
+
+query II
+SELECT count(*), count(*) FILTER (a = '90' AND b = '12')
+FROM read_csv('{TEST_DIR}/carriage_return_empty_line.csv', auto_detect=false, delim=';', quote='"', escape='',
+    new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, strict_mode=false, buffer_size=4096,
+    {options})
+----
+1113	1
+
+endloop
+
+# the same in the third range, where ignored errors leave the states in front of it open
+statement ok
+COPY (SELECT csv_bytes({pad}, 1022, '1234;7' || chr(13) || chr(10) || chr(13) || '90;12'))
+TO '{TEST_DIR}/carriage_return_empty_line.csv' (FORMAT BLOB)
+
+query II
+SELECT count(*), count(*) FILTER (a = '90' AND b = '12')
+FROM read_csv('{TEST_DIR}/carriage_return_empty_line.csv', auto_detect=false, delim=';', quote='"', escape='',
+    new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, strict_mode=false, buffer_size=4096,
+    max_line_size=4096, ignore_errors=true)
+----
+1625	1
+
+endloop
+
+# the third range, with ignored errors the 4096 bytes in front of it do not tell whether it starts in a quoted value
+loop pad 4 13
+
+statement ok
+COPY (SELECT csv_bytes({pad}, 1022, '1;"ab' || chr(13) || '12;34"'))
+TO '{TEST_DIR}/carriage_return_quoted.csv' (FORMAT BLOB)
+
+statement ok
+COPY (SELECT csv_bytes({pad}, 1022, '1234;"ab' || chr(13) || '12;34"', rows_behind := 0))
+TO '{TEST_DIR}/carriage_return_quoted_last.csv' (FORMAT BLOB)
+
+statement ok
+COPY (SELECT csv_bytes({pad}, 1022, '1234;5678' || chr(13) || '12;34'))
+TO '{TEST_DIR}/carriage_return_row_end.csv' (FORMAT BLOB)
+
+statement ok
+COPY (SELECT csv_bytes({pad}, 1022,
+    '1234;5678' || chr(13) || '12;34' || chr(13) || chr(10) || '"q";7' || chr(13) || '8;9'))
+TO '{TEST_DIR}/carriage_return_quote_behind.csv' (FORMAT BLOB)
+
+statement ok
+COPY (SELECT csv_bytes({pad}, 1022, '1234;5678' || chr(13) || '12' || chr(13) || chr(10) || '"q";7'))
+TO '{TEST_DIR}/carriage_return_error_behind.csv' (FORMAT BLOB)
+
+foreach options ignore_errors=true store_rejects=true
+
+# the quoted value stays one row
+query III
+SELECT count(*), count(*) FILTER (a = '1' AND b = 'ab' || chr(13) || '12;34'), count(*) FILTER (a = '12')
+FROM read_csv('{TEST_DIR}/carriage_return_quoted.csv', auto_detect=false, delim=';', quote='"', escape='',
+    new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, strict_mode=false, buffer_size=4096,
+    max_line_size=4096, {options})
+----
+1624	1	0
+
+# also as the last row of the file, where no row behind it shows that the value ended
+query III
+SELECT count(*), count(*) FILTER (a = '1234' AND b = 'ab' || chr(13) || '12;34'), count(*) FILTER (a = '12')
+FROM read_csv('{TEST_DIR}/carriage_return_quoted_last.csv', auto_detect=false, delim=';', quote='"', escape='',
+    new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, strict_mode=false, buffer_size=4096,
+    max_line_size=4096, {options})
+----
+1024	1	0
+
+# no quote stands in the range, so the row ends at the carriage return
+query III
+SELECT count(*), count(*) FILTER (a = '1234' AND b = '5678'), count(*) FILTER (a = '12' AND b = '34')
+FROM read_csv('{TEST_DIR}/carriage_return_row_end.csv', auto_detect=false, delim=';', quote='"', escape='',
+    new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, strict_mode=false, buffer_size=4096,
+    max_line_size=4096, {options})
+----
+1625	1	1
+
+# the row behind the carriage return has one value, the rows behind that one stay
+query III
+SELECT count(*), count(*) FILTER (a = '1234' AND b = '5678'), count(*) FILTER (a = 'q' AND b = '7')
+FROM read_csv('{TEST_DIR}/carriage_return_error_behind.csv', auto_detect=false, delim=';', quote='"', escape='',
+    new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, strict_mode=false, buffer_size=4096,
+    max_line_size=4096, {options})
+----
+1625	1	1
+
+# a quoted value in a later row of the range changes nothing
+query IIIII
+SELECT count(*), count(*) FILTER (a = '1234' AND b = '5678'), count(*) FILTER (a = '12' AND b = '34'),
+    count(*) FILTER (a = 'q' AND b = '7'), count(*) FILTER (a = '8' AND b = '9')
+FROM read_csv('{TEST_DIR}/carriage_return_quote_behind.csv', auto_detect=false, delim=';', quote='"', escape='',
+    new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, strict_mode=false, buffer_size=4096,
+    max_line_size=4096, {options})
+----
+1627	1	1	1	1
+
+endloop
+
+# without ignored errors the bytes in front decide, also at the opening quote of the last row
+query III
+SELECT count(*), count(*) FILTER (a = '1234' AND b = 'ab' || chr(13) || '12;34'), count(*) FILTER (a = '12')
+FROM read_csv('{TEST_DIR}/carriage_return_quoted_last.csv', auto_detect=false, delim=';', quote='"', escape='',
+    new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, strict_mode=false, buffer_size=4096,
+    max_line_size=4096)
+----
+1024	1	0
+
+# and reads every row of the file with the quoted value in a later row
+query IIIII
+SELECT count(*), count(*) FILTER (a = '1234' AND b = '5678'), count(*) FILTER (a = '12' AND b = '34'),
+    count(*) FILTER (a = 'q' AND b = '7'), count(*) FILTER (a = '8' AND b = '9')
+FROM read_csv('{TEST_DIR}/carriage_return_quote_behind.csv', auto_detect=false, delim=';', quote='"', escape='',
+    new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, strict_mode=false, buffer_size=4096,
+    max_line_size=4096)
+----
+1627	1	1	1	1
+
+endloop
+
+# a quoted value with a carriage return alone closes two lines later, the search without it finds that end
+loop pad 6 11
+
+statement ok
+COPY (SELECT csv_bytes({pad}, 1022, '"abcx' || chr(13) || '12;34' || chr(10) || '56";78' || chr(10) || '8;9'))
+TO '{TEST_DIR}/carriage_return_quoted_lines.csv' (FORMAT BLOB)
+
+foreach options ignore_errors=true store_rejects=true
+
+query III
+SELECT count(*), count(*) FILTER (a = '12' OR a LIKE '56%'), count(*) FILTER (a = '8' AND b = '9')
+FROM read_csv('{TEST_DIR}/carriage_return_quoted_lines.csv', auto_detect=false, delim=';', quote='"', escape='',
+    new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, strict_mode=false, buffer_size=4096,
+    max_line_size=4096, {options})
+----
+1625	0	1
+
+endloop
+
+endloop
+
+# a carriage return alone behind a quote that a quoted try takes as a closing one, the last rows lie in a quoted value
+loop pad 8 13
+
+statement ok
+COPY (SELECT csv_bytes({pad}, 1022, '1234;"ab' || chr(13) || '12;"' || chr(13) || chr(10) || '8;9' || chr(13) ||
+    chr(10) || '9;10"', rows_behind := 0)) TO '{TEST_DIR}/carriage_return_quoted_try.csv' (FORMAT BLOB)
+
+foreach options ignore_errors=true store_rejects=true
+
+query III
+SELECT count(*), count(*) FILTER (a = '12'), count(*) FILTER (a = '8' AND b = '9')
+FROM read_csv('{TEST_DIR}/carriage_return_quoted_try.csv', auto_detect=false, delim=';', quote='"', escape='',
+    new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, strict_mode=false, buffer_size=4096,
+    max_line_size=4096, {options})
+----
+1026	0	1
+
+endloop
+
+endloop
+
+# a quoted value longer than the third range holds carriage returns alone, with ignored errors none of them ends a row
+statement ok
+COPY (SELECT csv_bytes(5, 1022, '1;"' || repeat('12;34' || chr(13), 800) || 'z"'))
+TO '{TEST_DIR}/carriage_return_quoted_range.csv' (FORMAT BLOB)
+
+foreach options ignore_errors=true store_rejects=true
+
+query II
+SELECT count(*), count(*) FILTER (a = '12')
+FROM read_csv('{TEST_DIR}/carriage_return_quoted_range.csv', auto_detect=false, delim=';', quote='"', escape='',
+    new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, strict_mode=false, buffer_size=4096,
+    max_line_size=4096, {options})
+----
+1623	0
+
+endloop
+
+# the third range starts around a carriage return alone that an escape character outside of quotes keeps in its value
+loop pad 6 9
+
+statement ok
+COPY (SELECT csv_bytes({pad}, 1022, '1234' || chr(92) || chr(13) || '56;78'))
+TO '{TEST_DIR}/carriage_return_escaped.csv' (FORMAT BLOB)
+
+foreach options parallel=true ignore_errors=true store_rejects=true
+
+query III
+SELECT count(*), count(*) FILTER (a = '1234' || chr(13) || '56' AND b = '78'), count(*) FILTER (a = '56')
+FROM read_csv('{TEST_DIR}/carriage_return_escaped.csv', auto_detect=false, delim=';', quote='"', escape='\',
+    new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, strict_mode=false, buffer_size=4096,
+    max_line_size=4096, {options})
+----
+1624	1	0
+
+endloop
+
+# the same behind an escaped escape character, the range starts between the two or behind them
+statement ok
+COPY (SELECT csv_bytes({pad}, 1022, '1234' || repeat(chr(92), 3) || chr(13) || '56;78'))
+TO '{TEST_DIR}/carriage_return_escaped.csv' (FORMAT BLOB)
+
+foreach options parallel=true ignore_errors=true store_rejects=true
+
+query III
+SELECT count(*), count(*) FILTER (a = '1234' || chr(92) || chr(13) || '56' AND b = '78'), count(*) FILTER (a = '56')
+FROM read_csv('{TEST_DIR}/carriage_return_escaped.csv', auto_detect=false, delim=';', quote='"', escape='\',
+    new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, strict_mode=false, buffer_size=4096,
+    max_line_size=4096, {options})
+----
+1624	1	0
+
+endloop
+
+endloop
+
+# a file with one column, where an empty line is a row, the second range starts in the row 12345
+statement ok
+COPY (SELECT encode('xx' || chr(13) || chr(10) || repeat('123456' || chr(13) || chr(10), 511) || '12345' || chr(13) ||
+    '6' || chr(13) || chr(10) || repeat('123456' || chr(13) || chr(10), 600)))
+TO '{TEST_DIR}/carriage_return_one_column.csv' (FORMAT BLOB)
+
+foreach options parallel=true ignore_errors=true parallel=false
+
+query IIII
+SELECT count(*), count(a), count(*) FILTER (a = '12345'), count(*) FILTER (a = '6')
+FROM read_csv('{TEST_DIR}/carriage_return_one_column.csv', auto_detect=false, delim=';', quote='"', escape='',
+    new_line='\r\n', header=false, columns={'a': 'VARCHAR'}, strict_mode=false, buffer_size=4096, {options})
+----
+1114	1114	1	1
+
+endloop
