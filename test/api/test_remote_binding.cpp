@@ -59,17 +59,38 @@ public:
 	}
 };
 
+template <class CATALOG = BindingTestCatalog>
 struct BindingTestStorageExtension : StorageExtension {
 	BindingTestStorageExtension() {
 		attach = [](optional_ptr<StorageExtensionInfo>, ClientContext &, AttachedDatabase &db, const string &,
 		            AttachInfo &info, AttachOptions &) -> unique_ptr<Catalog> {
 			info.path = IN_MEMORY_PATH;
-			return make_uniq_base<Catalog, BindingTestCatalog>(db);
+			return make_uniq_base<Catalog, CATALOG>(db);
 		};
 		create_transaction_manager = [](optional_ptr<StorageExtensionInfo>, AttachedDatabase &db,
 		                                Catalog &) -> unique_ptr<TransactionManager> {
 			return make_uniq<DuckTransactionManager>(db);
 		};
+	}
+};
+
+class NoDefaultSchemaTestCatalog : public BindingTestCatalog {
+public:
+	explicit NoDefaultSchemaTestCatalog(AttachedDatabase &db) : BindingTestCatalog(db) {
+	}
+
+	optional<Identifier> GetDefaultSchema() const override {
+		return optional<Identifier>();
+	}
+};
+
+class OtherDefaultSchemaTestCatalog : public BindingTestCatalog {
+public:
+	explicit OtherDefaultSchemaTestCatalog(AttachedDatabase &db) : BindingTestCatalog(db) {
+	}
+
+	optional<Identifier> GetDefaultSchema() const override {
+		return optional<Identifier>(Identifier("other"));
 	}
 };
 
@@ -118,6 +139,16 @@ struct ExpectedPushdown {
 	vector<string> pushed;
 	bool error;
 };
+
+void CheckPushdown(Connection &con, const ExpectedPushdown &expected) {
+	INFO(expected.sql);
+	// every statement runs in a transaction that is rolled back, so all statements see the same data
+	REQUIRE_NO_FAIL(con.Query("BEGIN TRANSACTION"));
+	auto outcome = RunQuery(con, expected.sql);
+	con.Query("ROLLBACK");
+	REQUIRE(outcome.pushed == expected.pushed);
+	REQUIRE(StringUtil::StartsWith(outcome.result, "ERROR") == expected.error);
+}
 
 } // namespace
 
@@ -484,8 +515,12 @@ static const vector<ExpectedPushdown> EXPECTED_UNQUALIFIED_PUSHDOWN = {
 
 TEST_CASE("The binder pushes down remote statements", "[api]") {
 	DBConfig config;
-	StorageExtension::Register(config, "test_binding", make_shared_ptr<BindingTestStorageExtension>());
+	StorageExtension::Register(config, "test_binding", make_shared_ptr<BindingTestStorageExtension<>>());
 	StorageExtension::Register(config, "test_time_travel", make_shared_ptr<TimeTravelTestStorageExtension>());
+	StorageExtension::Register(config, "test_no_default_schema",
+	                           make_shared_ptr<BindingTestStorageExtension<NoDefaultSchemaTestCatalog>>());
+	StorageExtension::Register(config, "test_other_default_schema",
+	                           make_shared_ptr<BindingTestStorageExtension<OtherDefaultSchemaTestCatalog>>());
 	DuckDB db(nullptr, &config);
 	Connection con(db);
 
@@ -503,13 +538,7 @@ TEST_CASE("The binder pushes down remote statements", "[api]") {
 	REQUIRE_NO_FAIL(con.Query("RESET disabled_optimizers"));
 
 	auto check = [&](const ExpectedPushdown &expected) {
-		INFO(expected.sql);
-		// every statement runs in a transaction that is rolled back, so all statements see the same data
-		REQUIRE_NO_FAIL(con.Query("BEGIN TRANSACTION"));
-		auto outcome = RunQuery(con, expected.sql);
-		con.Query("ROLLBACK");
-		REQUIRE(outcome.pushed == expected.pushed);
-		REQUIRE(StringUtil::StartsWith(outcome.result, "ERROR") == expected.error);
+		CheckPushdown(con, expected);
 	};
 	idx_t pushed_statements = 0;
 	for (auto &expected : EXPECTED_PUSHDOWN) {
@@ -547,7 +576,45 @@ TEST_CASE("The binder pushes down remote statements", "[api]") {
 	check({"DELETE FROM s.t3", {}, false});
 	// a schema that is written is pushed along
 	check({"SELECT * FROM s.myschema.t3", {"SELECT * FROM myschema.t3"}, false});
+	// a statement that creates, alters or drops an entry without its schema is not pushed either
+	check({"CREATE VIEW v3 AS SELECT 1 AS k", {}, false});
+	check({"CREATE VIEW s.v3 AS SELECT 1 AS k", {}, false});
+	check({"ALTER TABLE both_t ADD COLUMN j INTEGER", {}, false});
+	check({"DROP TABLE both_t", {}, false});
+	check({"DROP TABLE s.both_t", {}, false});
+	// the binder does not find "tbl" of the default schema as "s.tbl"
+	check({"DROP TABLE s.tbl", {}, true});
+	check({"DROP TABLE s.myschema.both_t", {"STATEMENT: DROP TABLE myschema.both_t;"}, false});
+	// a schema is not an entry of a schema
+	check({"CREATE SCHEMA s.other", {"STATEMENT: CREATE SCHEMA other;"}, false});
+	// the binder looks for an entry in every schema of the search path and creates one in the first
+	REQUIRE_NO_FAIL(con.Query("SET search_path = 's.main,s.myschema'"));
+	check({"DROP TABLE t3", {}, false});
+	check({"CREATE INDEX i3 ON t3 (k)", {}, false});
+	check({"CREATE VIEW t3 AS SELECT 1 AS k", {"STATEMENT: CREATE VIEW t3 AS SELECT 1 AS k;"}, false});
+	// a schema of another catalog does not count, also with the name of a schema of the remote
+	REQUIRE_NO_FAIL(con.Query("CREATE SCHEMA memory.myschema"));
+	REQUIRE_NO_FAIL(con.Query("SET search_path = 's.main,memory.myschema'"));
+	check({"DROP TABLE tbl2", {"STATEMENT: DROP TABLE tbl2;"}, false});
+	// a schema that is gone holds no entry
+	REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers = 'remote_pushdown'"));
+	REQUIRE_NO_FAIL(con.Query("CREATE SCHEMA s.gone"));
+	REQUIRE_NO_FAIL(con.Query("SET search_path = 's.main,s.gone'"));
+	REQUIRE_NO_FAIL(con.Query("DROP SCHEMA s.gone"));
+	REQUIRE_NO_FAIL(con.Query("RESET disabled_optimizers"));
+	check({"DROP TABLE tbl2", {"STATEMENT: DROP TABLE tbl2;"}, false});
+	// another connection drops the schema of the session
+	Connection other_con(db);
+	REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers = 'remote_pushdown'"));
+	REQUIRE_NO_FAIL(con.Query("CREATE SCHEMA s.gone"));
+	REQUIRE_NO_FAIL(con.Query("USE s.gone"));
+	REQUIRE_NO_FAIL(other_con.Query("DROP SCHEMA s.gone"));
+	REQUIRE_NO_FAIL(con.Query("RESET disabled_optimizers"));
+	check({"CREATE VIEW gone_v AS SELECT 1 AS k", {}, true});
+	check({"DROP TABLE s.tbl2", {}, true});
+	check({"DROP TABLE IF EXISTS s.tbl2", {}, false});
 	REQUIRE_NO_FAIL(con.Query("USE s"));
+	check({"CREATE INDEX i2 ON tbl2 (i)", {"STATEMENT: CREATE INDEX i2 ON tbl2(i);"}, false});
 
 	// the default table of a catalog, referenced by the name of the catalog, is not pushed as a table of that name
 	REQUIRE_NO_FAIL(con.Query("ATTACH 'test3' AS r (TYPE test_binding, DEFAULT_TABLE 'actual')"));
@@ -556,6 +623,24 @@ TEST_CASE("The binder pushes down remote statements", "[api]") {
 	REQUIRE_NO_FAIL(con.Query("RESET disabled_optimizers"));
 	check({"SELECT * FROM r", {}, false});
 	check({"SELECT * FROM r.actual", {"SELECT * FROM actual"}, false});
+
+	// a catalog without a default schema has no schema for an entry that names none
+	REQUIRE_NO_FAIL(con.Query("ATTACH 'test4' AS nd (TYPE test_no_default_schema)"));
+	check({"DROP TABLE nd.tbl", {}, true});
+	check({"DROP TABLE nd.main.tbl", {"STATEMENT: DROP TABLE tbl;"}, false});
+
+	// behind the schemas that were set the binder looks for an entry in the schema main of the default database
+	REQUIRE_NO_FAIL(con.Query("ATTACH 'test5' AS od (TYPE test_other_default_schema)"));
+	REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers = 'remote_pushdown'"));
+	REQUIRE_NO_FAIL(con.Query("CREATE SCHEMA od.other"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE od.main.main_only AS SELECT 1 AS k"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE od.other.other_t AS SELECT 1 AS k"));
+	REQUIRE_NO_FAIL(con.Query("RESET disabled_optimizers"));
+	REQUIRE_NO_FAIL(con.Query("USE od"));
+	check({"DROP TABLE main_only", {}, false});
+	check({"DROP TABLE od.other_t", {"STATEMENT: DROP TABLE other_t;"}, false});
+	check({"CREATE VIEW od_v AS SELECT 1 AS k", {"STATEMENT: CREATE VIEW od_v AS SELECT 1 AS k;"}, false});
+	REQUIRE_NO_FAIL(con.Query("USE s"));
 
 	// the remote catalog can be bypassed by disabling the optimizer
 	REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers = 'remote_pushdown'"));
@@ -586,6 +671,8 @@ TEST_CASE("The binder pushes down remote statements", "[api]") {
 	check({"SELECT * FROM only_nested", {}, false});
 	check({"SELECT * FROM both_n", {}, false});
 	check({"UPDATE both_n SET k = 'updated'", {}, false});
+	check({"DROP TABLE both_n", {}, false});
+	check({"CREATE VIEW nested_v AS SELECT 1 AS k", {}, false});
 	REQUIRE_NO_FAIL(con.Query("USE s"));
 
 	// an unqualified remote macro is only pushed into the catalog that defines it
@@ -642,6 +729,30 @@ TEST_CASE("The binder pushes down remote statements", "[api]") {
 	check({"SELECT * FROM s.tbl AT (TIMESTAMP => s.main.cutoff())",
 	       {"SELECT * FROM tbl AT (TIMESTAMP => main.cutoff())"},
 	       false});
+}
+
+TEST_CASE("A search path entry without a catalog is resolved in a remote default database", "[api]") {
+	DBConfig config;
+	StorageExtension::Register(config, "test_binding", make_shared_ptr<BindingTestStorageExtension<>>());
+	config.options.database_type = "test_binding";
+	DuckDB db("remote_default", &config);
+	Connection con(db);
+
+	REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers = 'remote_pushdown'"));
+	REQUIRE_NO_FAIL(con.Query("CREATE SCHEMA myschema"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE main.both_t AS SELECT 1 AS k"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE myschema.both_t AS SELECT 2 AS k"));
+	REQUIRE_NO_FAIL(con.Query("RESET disabled_optimizers"));
+	string alter = "ALTER TABLE both_t ADD COLUMN j INTEGER";
+	CheckPushdown(con, {alter, {"STATEMENT: " + alter + ";"}, false});
+	REQUIRE_NO_FAIL(con.Query("SET search_path = 'myschema'"));
+	CheckPushdown(con, {alter, {}, false});
+	// the binder does not use such an entry for a name with its catalog
+	REQUIRE_NO_FAIL(con.Query("SET search_path = 'main,remote_default.myschema'"));
+	CheckPushdown(con, {"CREATE VIEW remote_default.v AS SELECT 1 AS k", {}, false});
+	REQUIRE_NO_FAIL(con.Query("SET search_path = 'myschema,remote_default.main'"));
+	CheckPushdown(
+	    con, {"CREATE VIEW remote_default.v AS SELECT 1 AS k", {"STATEMENT: CREATE VIEW v AS SELECT 1 AS k;"}, false});
 }
 
 TEST_CASE("Time travel scans cannot prove that a column has the current table's complete key domain",
