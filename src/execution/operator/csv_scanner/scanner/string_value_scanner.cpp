@@ -1508,6 +1508,14 @@ void StringValueScanner::ProcessOverBufferValue() {
 			while (iterator.pos.buffer_pos < cur_buffer_handle->actual_size &&
 			       (buffer_handle_ptr[iterator.pos.buffer_pos] == '\n' ||
 			        buffer_handle_ptr[iterator.pos.buffer_pos] == '\r')) {
+				const bool behind_carriage_return =
+				    iterator.pos.buffer_pos == pre_carry_pos
+				        ? previous_buffer[previous_buffer_handle->actual_size - 1] == '\r'
+				        : states.IsCarriageReturn();
+				if (buffer_handle_ptr[iterator.pos.buffer_pos] == '\n' && !behind_carriage_return) {
+					// a line feed alone ends the open line or is an empty line, the scan below reads it
+					break;
+				}
 				if (buffer_handle_ptr[iterator.pos.buffer_pos] == '\r') {
 					if (line_complete && states.IsState(CSVState::RECORD_SEPARATOR)) {
 						// this carriage return starts an empty line, the scan below reads it
@@ -2102,9 +2110,24 @@ void StringValueScanner::FinalizeChunkProcess() {
 
 void StringValueScanner::FinishBoundaryScan(const bool moved) {
 	if (cur_buffer_handle) {
+		const idx_t first_pos = moved ? 0 : iterator.pos.buffer_pos;
+		const bool at_range_end = moved || first_pos == iterator.GetEndPos();
 		if (moved && result.cur_col_id > 0) {
 			ProcessExtraRow();
 		} else if (!moved) {
+			ProcessExtraRow();
+		}
+		// The next scanner of a \r\n file also skips the line behind a line feed alone at its start
+		if (at_range_end && iterator.pos.buffer_pos == first_pos + 1 &&
+		    iterator.pos.buffer_pos < cur_buffer_handle->actual_size && buffer_handle_ptr[first_pos] == '\n' &&
+		    states.IsState(CSVState::RECORD_SEPARATOR) && !states.WasState(CSVState::CARRIAGE_RETURN) &&
+		    state_machine->dialect_options.state_machine_options.new_line == NewLineIdentifier::CARRY_ON) {
+			result.last_position = {iterator.pos.buffer_idx, iterator.pos.buffer_pos, result.buffer_size};
+			if (static_cast<idx_t>(result.number_of_rows) >= result.result_size) {
+				iterator.SetEnd(first_pos);
+				iterator.done = false;
+				return;
+			}
 			ProcessExtraRow();
 		}
 		// the next scan starts without the carriage return that this scan read last
