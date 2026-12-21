@@ -218,8 +218,10 @@ public:
 	CSVIterator &iterator;
 	//! Line position of the current line
 	FullLinePosition current_line_position;
-	//! The bytes between the last line break of a chunk and the start of the next chunk, part of its first line
+	//! Bytes of the line break in front of the next line that lie in front of its start position
 	idx_t line_size_before_chunk = 0;
+	//! Whether the next line has no line break in front of it and counts its own
+	bool measure_own_line_break = false;
 	//! Used for CSV line reconstruction on flushed errors
 	unordered_map<idx_t, FullLinePosition> line_positions_per_row;
 	bool added_last_line = false;
@@ -283,6 +285,8 @@ public:
 	static inline bool EmptyLine(StringValueResult &result, const idx_t buffer_pos);
 	//! Moves the start of the current line behind an empty line
 	void StartLineAfterEmptyLine();
+	//! The size of the line break that ends the current line
+	idx_t LineBreakSize() const;
 	inline bool AddRowInternal();
 	//! Marks the columns of a borked row that were never written as NULL
 	void InvalidateUnwrittenColumns(idx_t first_unwritten_col);

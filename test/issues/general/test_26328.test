@@ -2,8 +2,9 @@
 # description: Reading a CSV whose rows have more fields than the columns projects them across buffer boundaries
 # group: [general]
 
+# the row and its line feed have 20 bytes, the line size limit of a read with buffers of 20 bytes
 statement ok
-COPY (SELECT 'a' AS col1, 'b' AS col2, 'cccccccccccccccc' AS extra) TO '{TEST_DIR}/extra_column.csv' (HEADER);
+COPY (SELECT 'a' AS col1, 'b' AS col2, 'ccccccccccccccc' AS extra) TO '{TEST_DIR}/extra_column.csv' (HEADER);
 
 query I
 SELECT col1 FROM read_csv('{TEST_DIR}/extra_column.csv', columns = {'col1': 'VARCHAR', 'col2': 'VARCHAR'}, header = true,

@@ -215,17 +215,13 @@ bool StringValueResult::UnsetComment(StringValueResult &result, idx_t buffer_pos
 	}
 	result.comment = false;
 	// The next line starts behind the line break that ended the comment
-	if (result.state_machine.dialect_options.state_machine_options.new_line == NewLineIdentifier::CARRY_ON &&
-	    result.states.states[1] != CSVState::RECORD_SEPARATOR) {
-		result.last_position.buffer_pos = buffer_pos + 2;
-	} else {
-		result.last_position.buffer_pos = buffer_pos + 1;
-	}
+	result.last_position.buffer_pos = buffer_pos + result.LineBreakSize();
 	LinePosition current_line_start = {result.iterator.pos.buffer_idx, result.iterator.pos.buffer_pos,
 	                                   result.buffer_size};
 	result.current_line_position.begin = result.current_line_position.end;
 	result.current_line_position.end = current_line_start;
 	result.line_size_before_chunk = 0;
+	result.measure_own_line_break = false;
 	result.cur_col_id = 0;
 	result.chunk_col_id = 0;
 	return done;
@@ -567,7 +563,7 @@ void StringValueResult::Reset() {
 	current_errors.Reset();
 	borked_rows.clear();
 	LinePosition chunk_start = {iterator.pos.buffer_idx, iterator.pos.buffer_pos, actual_size};
-	line_size_before_chunk = chunk_start - current_line_position.end;
+	line_size_before_chunk += chunk_start - current_line_position.end;
 	current_line_position.begin = chunk_start;
 	current_line_position.end = chunk_start;
 }
@@ -860,9 +856,19 @@ void StringValueResult::InvalidateUnwrittenColumns(idx_t first_unwritten_col) {
 	}
 }
 
+idx_t StringValueResult::LineBreakSize() const {
+	// a line feed alone ends a line of a file with \r\n as well
+	const bool carry_on = state_machine.dialect_options.state_machine_options.new_line == NewLineIdentifier::CARRY_ON;
+	return carry_on && states.states[1] != CSVState::RECORD_SEPARATOR ? 2 : 1;
+}
+
 bool StringValueResult::AddRowInternal() {
 	LinePosition current_line_start = {iterator.pos.buffer_idx, iterator.pos.buffer_pos, buffer_size};
 	idx_t current_line_size = current_line_start - current_line_position.end + line_size_before_chunk;
+	if (measure_own_line_break) {
+		current_line_size += LineBreakSize();
+		measure_own_line_break = false;
+	}
 	line_size_before_chunk = 0;
 	current_line_position.begin = current_line_position.end;
 	current_line_position.end = current_line_start;
@@ -967,16 +973,7 @@ bool StringValueResult::AddRow(StringValueResult &result, const idx_t buffer_pos
 				result.AddValueToVector(value_ptr, size);
 			}
 		}
-		if (result.state_machine.dialect_options.state_machine_options.new_line == NewLineIdentifier::CARRY_ON) {
-			if (result.states.states[1] == CSVState::RECORD_SEPARATOR) {
-				// Even though this is marked as a carry on, this is a hippie mixie
-				result.last_position.buffer_pos = buffer_pos + 1;
-			} else {
-				result.last_position.buffer_pos = buffer_pos + 2;
-			}
-		} else {
-			result.last_position.buffer_pos = buffer_pos + 1;
-		}
+		result.last_position.buffer_pos = buffer_pos + result.LineBreakSize();
 	}
 
 	// We add the value
@@ -1002,23 +999,18 @@ void StringValueResult::InvalidState(StringValueResult &result) {
 
 void StringValueResult::StartLineAfterEmptyLine() {
 	// The empty lines before a row are not part of its size: the next line starts at the last byte of this line break
-	idx_t line_break_pos = iterator.pos.buffer_pos;
-	if (states.IsCarriageReturn() &&
-	    state_machine.dialect_options.state_machine_options.new_line == NewLineIdentifier::CARRY_ON) {
-		line_break_pos++;
-	}
+	const idx_t bytes_in_front = LineBreakSize() - 1;
 	current_line_position.begin = current_line_position.end;
-	current_line_position.end = {iterator.pos.buffer_idx, line_break_pos, buffer_size};
-	line_size_before_chunk = 0;
+	current_line_position.end = {iterator.pos.buffer_idx, iterator.pos.buffer_pos + bytes_in_front, buffer_size};
+	// a carriage return in front of that byte counts for the next line
+	line_size_before_chunk = bytes_in_front;
+	measure_own_line_break = false;
 }
 
 bool StringValueResult::EmptyLine(StringValueResult &result, const idx_t buffer_pos) {
 	// We care about empty lines if this is a single column csv file
-	result.last_position = {result.iterator.pos.buffer_idx, result.iterator.pos.buffer_pos + 1, result.buffer_size};
-	if (result.states.IsCarriageReturn() &&
-	    result.state_machine.dialect_options.state_machine_options.new_line == NewLineIdentifier::CARRY_ON) {
-		result.last_position.buffer_pos++;
-	}
+	const idx_t next_line_pos = result.iterator.pos.buffer_pos + result.LineBreakSize();
+	result.last_position = {result.iterator.pos.buffer_idx, next_line_pos, result.buffer_size};
 	result.StartLineAfterEmptyLine();
 	if (result.number_of_columns == 1) {
 		bool empty_is_null = false;
@@ -1288,6 +1280,21 @@ void StringValueScanner::Initialize() {
 	result.last_position = {iterator.pos.buffer_idx, iterator.pos.buffer_pos, cur_buffer_handle->actual_size};
 	result.current_line_position.begin = result.last_position;
 	result.current_line_position.end = result.current_line_position.begin;
+	const idx_t start = iterator.pos.buffer_pos;
+	if (start > cur_buffer_handle->actual_size) {
+		// behind skipped rows the start can lie behind the buffer
+		return;
+	}
+	// every other row is measured from the line break in front of it, the first line of a file has none
+	const bool carry_on = state_machine->dialect_options.state_machine_options.new_line == NewLineIdentifier::CARRY_ON;
+	const char byte_in_front = start == 0 ? '\0' : buffer_handle_ptr[start - 1];
+	if (byte_in_front != '\n' && byte_in_front != '\r') {
+		result.measure_own_line_break = true;
+	} else if (carry_on && byte_in_front == '\n' && start > 1 && buffer_handle_ptr[start - 2] == '\r') {
+		result.line_size_before_chunk = 2;
+	} else {
+		result.line_size_before_chunk = 1;
+	}
 }
 
 void StringValueScanner::ProcessExtraRow() {

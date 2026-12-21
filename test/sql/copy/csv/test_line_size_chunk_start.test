@@ -1,10 +1,11 @@
 # name: test/sql/copy/csv/test_line_size_chunk_start.test
-# description: The first row of a chunk has the same size for max_line_size as a row at any other place
+# description: The first row of a chunk, a file or a scan has the same size for max_line_size as any other row
 # group: [csv]
 
 # {rows} lines, a line of {size} bytes and three more lines. After 2048 and 4096 lines the long line is the first
-# row of a chunk for the vector sizes 2, 512 and 2048, after 2047 lines the last row and after 2049 the second one
-foreach rows 2047 2048 2049 4096
+# row of a chunk for the vector sizes 2, 512 and 2048, after 2047 lines the last row and after 2049 the second one.
+# After 0 lines it is the first line of the file
+foreach rows 0 2047 2048 2049 4096
 
 foreach size 4094 4095 4096
 
@@ -59,18 +60,19 @@ endloop
 foreach reader parallel=false parallel=true buffer_size=16384,parallel=false
 
 query II
-SELECT count(*) - {rows}, max(length(a)) FROM read_csv('{TEST_DIR}/chunk_crlf_{rows}_4095.csv', auto_detect=false,
+SELECT count(*) - {rows}, max(length(a)) <= 4 FROM read_csv('{TEST_DIR}/chunk_crlf_{rows}_4095.csv', auto_detect=false,
 delim=';', quote='', escape='', new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'},
 max_line_size=4096, {reader}, ignore_errors=true)
 ----
-3	4
+3	true
 
 endloop
 
 endloop
 
-# a line behind an empty line or a comment line starts behind that line, also when the chunk starts in front of it
-foreach rows 2047 2048
+# a line behind an empty line or a comment line starts behind that line, also when the chunk or the file starts
+# in front of it
+foreach rows 0 2047 2048
 
 statement ok
 COPY (SELECT (repeat('1234;7' || chr(10), {rows}) || chr(10) || repeat('x', 4093) || ';7' || chr(10) || '8;9'
@@ -93,6 +95,66 @@ endloop
 
 endloop
 
+# with \r\n the line behind an empty line or a comment line counts both bytes of that line break
+foreach rows 0 2047 2048
+
+foreach size 4094 4095
+
+statement ok
+COPY (SELECT (repeat('1234;7' || chr(13) || chr(10), {rows}) || chr(13) || chr(10) || repeat('x', {size} - 2) || ';7'
+|| chr(13) || chr(10) || '8;9' || chr(13) || chr(10))::BLOB) TO '{TEST_DIR}/chunk_crlf_{rows}_empty_{size}.csv'
+(FORMAT BLOB);
+
+statement ok
+COPY (SELECT (repeat('1234;7' || chr(13) || chr(10), {rows}) || '# c' || chr(13) || chr(10)
+|| repeat('x', {size} - 2) || ';7' || chr(13) || chr(10) || '8;9' || chr(13) || chr(10))::BLOB)
+TO '{TEST_DIR}/chunk_crlf_{rows}_comment_{size}.csv' (FORMAT BLOB);
+
+endloop
+
+foreach between empty comment
+
+query II
+SELECT count(*) - {rows}, max(length(a)) FROM read_csv('{TEST_DIR}/chunk_crlf_{rows}_{between}_4094.csv',
+auto_detect=false,
+delim=';', quote='', escape='', new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'},
+max_line_size=4096, comment='#', parallel=false)
+----
+2	4092
+
+statement error
+SELECT count(*) FROM read_csv('{TEST_DIR}/chunk_crlf_{rows}_{between}_4095.csv', auto_detect=false,
+delim=';', quote='', escape='', new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'},
+max_line_size=4096, comment='#', parallel=false)
+----
+Maximum line size of 4096 bytes exceeded
+
+endloop
+
+endloop
+
+# an empty line of a file with one column is a row, as the last row of a chunk it leaves its carriage return to
+# the line behind it
+foreach size 4094 4095
+
+statement ok
+COPY (SELECT (repeat('7' || chr(13) || chr(10), 2047) || chr(13) || chr(10) || repeat('x', {size}) || chr(13)
+|| chr(10) || '8' || chr(13) || chr(10))::BLOB) TO '{TEST_DIR}/chunk_null_row_{size}.csv' (FORMAT BLOB);
+
+endloop
+
+query II
+SELECT count(*), max(length(a)) FROM read_csv('{TEST_DIR}/chunk_null_row_4094.csv', auto_detect=false, delim=';',
+quote='', escape='', new_line='\r\n', header=false, columns={'a': 'VARCHAR'}, max_line_size=4096, parallel=false)
+----
+2050	4094
+
+statement error
+SELECT count(*) FROM read_csv('{TEST_DIR}/chunk_null_row_4095.csv', auto_detect=false, delim=';', quote='',
+escape='', new_line='\r\n', header=false, columns={'a': 'VARCHAR'}, max_line_size=4096, parallel=false)
+----
+Maximum line size of 4096 bytes exceeded
+
 # with buffers of 65536 bytes the long line is line 2049 of the second scan
 foreach size 4095 4096
 
@@ -111,5 +173,215 @@ escape='', new_line='\n', header=false, columns={'a': 'VARCHAR'}, max_line_size=
 statement error
 SELECT count(*) FROM read_csv('{TEST_DIR}/chunk_scan_4096.csv', auto_detect=false, delim=';', quote='', escape='',
 new_line='\n', header=false, columns={'a': 'VARCHAR'}, max_line_size=4096, buffer_size=65536)
+----
+Maximum line size of 4096 bytes exceeded
+
+# with buffers of 16384 bytes the line behind 2049 lines with \r\n is the first line of a scan
+query II
+SELECT count(*), max(length(a)) FROM read_csv('{TEST_DIR}/chunk_crlf_2049_4094.csv', auto_detect=false, delim=';',
+quote='', escape='', new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, max_line_size=4096,
+buffer_size=16384)
+----
+2053	4092
+
+statement error
+SELECT count(*) FROM read_csv('{TEST_DIR}/chunk_crlf_2049_4095.csv', auto_detect=false, delim=';', quote='', escape='',
+new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, max_line_size=4096, buffer_size=16384)
+----
+Maximum line size of 4096 bytes exceeded
+
+# a scan has 4096 bytes with buffers of 16384 bytes, behind 586 lines with \n the long line is the first line of
+# the second scan
+foreach size 4095 4096
+
+statement ok
+COPY (SELECT (repeat('1234;7' || chr(10), 586) || repeat('x', {size} - 2) || ';7' || chr(10)
+|| repeat('8;9' || chr(10), 3))::BLOB) TO '{TEST_DIR}/chunk_lf_586_{size}.csv' (FORMAT BLOB);
+
+endloop
+
+query II
+SELECT count(*), max(length(a)) FROM read_csv('{TEST_DIR}/chunk_lf_586_4095.csv', auto_detect=false, delim=';',
+quote='', escape='', new_line='\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, max_line_size=4096,
+buffer_size=16384)
+----
+590	4093
+
+statement error
+SELECT count(*) FROM read_csv('{TEST_DIR}/chunk_lf_586_4096.csv', auto_detect=false, delim=';', quote='', escape='',
+new_line='\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, max_line_size=4096, buffer_size=16384)
+----
+Maximum line size of 4096 bytes exceeded
+
+# a read with \r\n that is not strict takes a line feed alone as a line break, of one byte also for the first line
+foreach rows 0 2047
+
+query II
+SELECT count(*) - {rows}, max(length(a)) FROM read_csv('{TEST_DIR}/chunk_lf_{rows}_4095.csv', auto_detect=false,
+delim=';', quote='', escape='', new_line='\r\n', strict_mode=false, header=false,
+columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, max_line_size=4096, parallel=false)
+----
+4	4093
+
+statement error
+SELECT count(*) FROM read_csv('{TEST_DIR}/chunk_lf_{rows}_4096.csv', auto_detect=false, delim=';', quote='',
+escape='', new_line='\r\n', strict_mode=false, header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'},
+max_line_size=4096, parallel=false)
+----
+Maximum line size of 4096 bytes exceeded
+
+endloop
+
+# the line break of a skipped line in front counts as it is, a line feed alone as one byte and \r\n as two
+foreach size 4094 4095 4096
+
+statement ok
+COPY (SELECT ('h;h' || chr(10) || repeat('x', {size} - 2) || ';7' || chr(13) || chr(10) || '8;9' || chr(13)
+|| chr(10))::BLOB) TO '{TEST_DIR}/chunk_behind_lf_{size}.csv' (FORMAT BLOB);
+
+statement ok
+COPY (SELECT ('h;h' || chr(13) || chr(10) || repeat('x', {size} - 2) || ';7' || chr(10) || '8;9'
+|| chr(10))::BLOB) TO '{TEST_DIR}/chunk_behind_crlf_{size}.csv' (FORMAT BLOB);
+
+endloop
+
+foreach skip 0 1
+
+query II
+SELECT count(*) + {skip}, max(length(a)) FROM read_csv('{TEST_DIR}/chunk_behind_lf_4095.csv', auto_detect=false,
+delim=';', quote='', escape='', new_line='\r\n', strict_mode=false, header=false, skip={skip},
+columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, max_line_size=4096, parallel=false)
+----
+3	4093
+
+statement error
+SELECT count(*) FROM read_csv('{TEST_DIR}/chunk_behind_lf_4096.csv', auto_detect=false, delim=';', quote='',
+escape='', new_line='\r\n', strict_mode=false, header=false, skip={skip},
+columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, max_line_size=4096, parallel=false)
+----
+Maximum line size of 4096 bytes exceeded
+
+query II
+SELECT count(*) + {skip}, max(length(a)) FROM read_csv('{TEST_DIR}/chunk_behind_crlf_4094.csv', auto_detect=false,
+delim=';', quote='', escape='', new_line='\r\n', strict_mode=false, header=false, skip={skip},
+columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, max_line_size=4096, parallel=false)
+----
+3	4092
+
+statement error
+SELECT count(*) FROM read_csv('{TEST_DIR}/chunk_behind_crlf_4095.csv', auto_detect=false, delim=';', quote='',
+escape='', new_line='\r\n', strict_mode=false, header=false, skip={skip},
+columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, max_line_size=4096, parallel=false)
+----
+Maximum line size of 4096 bytes exceeded
+
+endloop
+
+# a carriage return alone in front counts as one byte
+foreach size 4095 4096
+
+statement ok
+COPY (SELECT ('h;h' || chr(13) || repeat('x', {size} - 2) || ';7' || chr(13) || '8;9' || chr(13))::BLOB)
+TO '{TEST_DIR}/chunk_behind_cr_{size}.csv' (FORMAT BLOB);
+
+endloop
+
+query II
+SELECT count(*), max(length(a)) FROM read_csv('{TEST_DIR}/chunk_behind_cr_4095.csv', auto_detect=false, delim=';',
+quote='', escape='', new_line='\r', header=false, skip=1, columns={'a': 'VARCHAR', 'b': 'VARCHAR'},
+max_line_size=4096, parallel=false)
+----
+2	4093
+
+statement error
+SELECT count(*) FROM read_csv('{TEST_DIR}/chunk_behind_cr_4096.csv', auto_detect=false, delim=';', quote='',
+escape='', new_line='\r', header=false, skip=1, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, max_line_size=4096,
+parallel=false)
+----
+Maximum line size of 4096 bytes exceeded
+
+# a skipped empty line counts like one that is read
+query II
+SELECT count(*), max(length(a)) FROM read_csv('{TEST_DIR}/chunk_crlf_0_empty_4094.csv', auto_detect=false,
+delim=';', quote='', escape='', new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'},
+max_line_size=4096, skip=1, parallel=false)
+----
+2	4092
+
+statement error
+SELECT count(*) FROM read_csv('{TEST_DIR}/chunk_crlf_0_empty_4095.csv', auto_detect=false,
+delim=';', quote='', escape='', new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'},
+max_line_size=4096, skip=1, parallel=false)
+----
+Maximum line size of 4096 bytes exceeded
+
+# with buffers of 16384 bytes the \r\n of the last of 2048 skipped lines ends in the second buffer
+statement ok
+COPY (SELECT ('12345;7' || chr(13) || chr(10) || repeat('1234;7' || chr(13) || chr(10), 2047)
+|| repeat('x', 4092) || ';7' || chr(13) || chr(10) || '8;9' || chr(13) || chr(10))::BLOB)
+TO '{TEST_DIR}/chunk_skip_buffer_end.csv' (FORMAT BLOB);
+
+query II
+SELECT count(*), max(length(a)) FROM read_csv('{TEST_DIR}/chunk_skip_buffer_end.csv', auto_detect=false,
+delim=';', quote='', escape='', new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'},
+max_line_size=4096, skip=2048, buffer_size=16384, parallel=false)
+----
+2	4092
+
+# a read with \n that is not strict takes the line feed of a \r\n as an empty line, the line behind it starts there
+query II
+SELECT count(*), max(length(a)) FROM read_csv('{TEST_DIR}/chunk_behind_crlf_4095.csv', auto_detect=false, delim=';',
+quote='', escape='', new_line='\n', strict_mode=false, header=false, skip=2,
+columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, max_line_size=4096, parallel=false)
+----
+2	4093
+
+statement error
+SELECT count(*) FROM read_csv('{TEST_DIR}/chunk_behind_crlf_4096.csv', auto_detect=false, delim=';', quote='',
+escape='', new_line='\n', strict_mode=false, header=false, skip=2, columns={'a': 'VARCHAR', 'b': 'VARCHAR'},
+max_line_size=4096, parallel=false)
+----
+Maximum line size of 4096 bytes exceeded
+
+# behind a skipped empty line at the start of the file the line feed in front is the first byte of the buffer
+query II
+SELECT count(*), max(length(a)) FROM read_csv('{TEST_DIR}/chunk_lf_0_empty.csv', auto_detect=false, delim=';',
+quote='', escape='', new_line='\r\n', strict_mode=false, header=false, skip=1,
+columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, max_line_size=4096, parallel=false)
+----
+2	4093
+
+# the only line of a file counts a line break also when it has none
+foreach size 4094 4095 4096
+
+statement ok
+COPY (SELECT (repeat('x', {size} - 2) || ';7')::BLOB) TO '{TEST_DIR}/chunk_only_{size}.csv' (FORMAT BLOB);
+
+endloop
+
+query II
+SELECT count(*), max(length(a)) FROM read_csv('{TEST_DIR}/chunk_only_4095.csv', auto_detect=false, delim=';',
+quote='', escape='', new_line='\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, max_line_size=4096,
+parallel=false)
+----
+1	4093
+
+statement error
+SELECT count(*) FROM read_csv('{TEST_DIR}/chunk_only_4096.csv', auto_detect=false, delim=';', quote='', escape='',
+new_line='\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, max_line_size=4096, parallel=false)
+----
+Maximum line size of 4096 bytes exceeded
+
+# two bytes in a read with \r\n
+query II
+SELECT count(*), max(length(a)) FROM read_csv('{TEST_DIR}/chunk_only_4094.csv', auto_detect=false, delim=';',
+quote='', escape='', new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, max_line_size=4096,
+parallel=false)
+----
+1	4092
+
+statement error
+SELECT count(*) FROM read_csv('{TEST_DIR}/chunk_only_4095.csv', auto_detect=false, delim=';', quote='', escape='',
+new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, max_line_size=4096, parallel=false)
 ----
 Maximum line size of 4096 bytes exceeded
