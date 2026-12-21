@@ -1,0 +1,60 @@
+# name: test/sql/copy/csv/parallel/csv_parallel_range_start_ignored_errors.test
+# description: With ignored errors rows in front of a scan range that read in two ways leave its start unchanged
+# group: [parallel]
+
+require skip_reload
+
+statement ok
+SET threads=4
+
+statement ok
+SET VARIABLE crlf = chr(13) || chr(10)
+
+# an ignored row with text behind its closing quote ends in front of the third buffer
+statement ok
+COPY (SELECT (repeat('1234;7' || getvariable('crlf'), 1022) || '12345;7890' || getvariable('crlf') || '";"x' ||
+    getvariable('crlf') || 'a";b' || getvariable('crlf') || '8;9' || getvariable('crlf'))::BLOB)
+    TO '{TEST_DIR}/range_start_ignored_row_in_front.csv' (FORMAT BLOB)
+
+foreach options ignore_errors=true ignore_errors=true,parallel=false
+
+query II
+SELECT count(*), count(*) FILTER (a = 'a"' AND b = 'b')
+FROM read_csv('{TEST_DIR}/range_start_ignored_row_in_front.csv', auto_detect=false, delim=';', quote='"', escape='"',
+    new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size=4096, {options})
+----
+1025	1
+
+endloop
+
+# the closing quote of an ignored row over the maximum line size starts the second range, its value holds rows
+statement ok
+COPY (SELECT encode('"' || repeat('x', 4094) || chr(10) || repeat('12345;7' || chr(10), 512) || '";1' || chr(10) ||
+    'w";x y' || chr(10) || '8;9' || chr(10))) TO '{TEST_DIR}/range_start_oversized_row_of_rows.csv' (FORMAT BLOB)
+
+foreach options ignore_errors=true ignore_errors=true,parallel=false
+
+query III
+SELECT count(*), count(*) FILTER (a = 'w"' AND b = 'x y'), count(*) FILTER (a = '8' AND b = '9')
+FROM read_csv('{TEST_DIR}/range_start_oversized_row_of_rows.csv', auto_detect=false, delim=';', quote='"',
+    escape='"', new_line='\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size=32768,
+    max_line_size=4096, {options})
+----
+2	1	1
+
+endloop
+
+# with stored rejects the row over the maximum line size is the only rejected row
+query III
+SELECT count(*), count(*) FILTER (a = 'w"' AND b = 'x y'), count(*) FILTER (a = '8' AND b = '9')
+FROM read_csv('{TEST_DIR}/range_start_oversized_row_of_rows.csv', auto_detect=false, delim=';', quote='"',
+    escape='"', new_line='\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size=32768,
+    max_line_size=4096, store_rejects=true, rejects_scan='oversized_row_scans', rejects_table='oversized_row_errors')
+----
+2	1	1
+
+query IIIIIIII
+SELECT line, line_byte_position, byte_position, column_idx, column_name, error_type, length(csv_line), error_message
+FROM oversized_row_errors
+----
+1	1	1	NULL	NULL	LINE SIZE OVER MAXIMUM	8195	Maximum line size of 4096 bytes exceeded. Actual Size:8195 bytes.
