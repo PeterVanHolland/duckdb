@@ -1272,21 +1272,9 @@ void StringValueScanner::Flush(DataChunk &insert_chunk) {
 			result.borked_rows.clear();
 		}
 		insert_chunk.SetChildCardinality(insert_chunk.size());
-		if (insert_chunk.size() == 0 && cur_buffer_handle) {
-			idx_t to_pos;
-			if (iterator.IsBoundarySet()) {
-				to_pos = iterator.GetEndPos();
-				if (to_pos > cur_buffer_handle->actual_size) {
-					to_pos = cur_buffer_handle->actual_size;
-				}
-			} else {
-				to_pos = cur_buffer_handle->actual_size;
-			}
-			if (iterator.pos.buffer_pos < to_pos) {
-				// If a chunk is complete with errors, we might get to this situation where we must proceed with the
-				// scanning
-				continue_processing = true;
-			}
+		if (insert_chunk.size() == 0 && !iterator.done) {
+			// A chunk whose rows all had errors is followed by the next one
+			continue_processing = true;
 		}
 	} while (continue_processing);
 }
@@ -1300,10 +1288,7 @@ void StringValueScanner::Initialize() {
 		// a part of the file that was handed out before the file was read, which lies past its end
 		iterator.done = true;
 		start_pos = iterator.GetGlobalCurrentPos();
-		const idx_t buffer_size = cur_buffer_handle ? cur_buffer_handle->actual_size : 0;
-		result.last_position = {iterator.pos.buffer_idx, iterator.pos.buffer_pos, buffer_size};
-		result.current_line_position.begin = result.last_position;
-		result.current_line_position.end = result.current_line_position.begin;
+		SetFirstLinePosition();
 		return;
 	}
 
@@ -1313,8 +1298,12 @@ void StringValueScanner::Initialize() {
 	} else {
 		start_pos = iterator.GetGlobalCurrentPos();
 	}
+	SetFirstLinePosition();
+}
 
-	result.last_position = {iterator.pos.buffer_idx, iterator.pos.buffer_pos, cur_buffer_handle->actual_size};
+void StringValueScanner::SetFirstLinePosition() {
+	const idx_t buffer_size = cur_buffer_handle ? cur_buffer_handle->actual_size : 0;
+	result.last_position = {iterator.pos.buffer_idx, iterator.pos.buffer_pos, buffer_size};
 	result.current_line_position.begin = result.last_position;
 	result.current_line_position.end = result.current_line_position.begin;
 }
@@ -2039,6 +2028,7 @@ void StringValueScanner::SetStart() {
 		if (is_this_the_end) {
 			iterator.pos.buffer_pos = best_row.start_pos;
 			iterator.done = true;
+			start_not_found = true;
 		} else {
 			bool mock;
 			if (!SkipUntilState(CSVState::STANDARD_NEWLINE, CSVState::RECORD_SEPARATOR, iterator, mock)) {
@@ -2060,7 +2050,53 @@ void StringValueScanner::SetStart() {
 	start_pos = iterator.GetGlobalCurrentPos();
 }
 
+bool StringValueScanner::StartBehind(const ValidatorLine &previous_scan) {
+	const idx_t buffer_start = iterator.buffer_size * iterator.pos.buffer_idx;
+	const idx_t range_end = ScanEndPos();
+	// A scan that read nothing lies inside a row of an earlier scan
+	if (previous_scan.start_pos == previous_scan.end_pos || previous_scan.end_pos < buffer_start) {
+		return false;
+	}
+	idx_t position = previous_scan.end_pos - buffer_start;
+	auto next_states = previous_scan.end_states;
+	// The scan in front can end inside a row, the rest of it is skipped and counted as a line
+	const bool inside_row = !next_states.IsCurrentNewRow();
+	while (position < range_end && !next_states.IsCurrentNewRow()) {
+		state_machine->Transition(next_states, buffer_handle_ptr[position++]);
+	}
+	if (position < range_end && next_states.IsCarriageReturn()) {
+		// The line feed of the line break that ended that row
+		auto line_feed_states = next_states;
+		state_machine->Transition(line_feed_states, buffer_handle_ptr[position]);
+		if (line_feed_states.IsState(CSVState::RECORD_SEPARATOR)) {
+			next_states = line_feed_states;
+			position++;
+		}
+	}
+	// A scan in front that ended behind this range has read it
+	if (position >= range_end) {
+		return false;
+	}
+	iterator.pos.buffer_pos = position;
+	iterator.done = false;
+	start_not_found = false;
+	states = next_states;
+	lines_read += inside_row;
+	SetFirstLinePosition();
+	start_pos = previous_scan.end_pos;
+	return true;
+}
+
 void StringValueScanner::FinalizeChunkProcess() {
+	if (iterator.IsBoundarySet() && !result.try_row) {
+		// A scan that stopped at an invalid state goes on in its range
+		while (!iterator.done && cur_buffer_handle && static_cast<idx_t>(result.number_of_rows) < result.result_size &&
+		       iterator.pos.buffer_pos < ScanEndPos()) {
+			const idx_t bytes_read_before = bytes_read;
+			Process(result);
+			bytes_read += bytes_read_before;
+		}
+	}
 	if (static_cast<idx_t>(result.number_of_rows) >= result.result_size || iterator.done) {
 		// We are done
 		if (!sniffing) {
@@ -2074,10 +2110,7 @@ void StringValueScanner::FinalizeChunkProcess() {
 	// If we are not done we have two options.
 	// 1) If a boundary is set.
 	if (iterator.IsBoundarySet()) {
-		if (!result.current_errors.HasErrorType(UNTERMINATED_QUOTES) &&
-		    !result.current_errors.HasErrorType(INVALID_STATE)) {
-			iterator.done = true;
-		}
+		iterator.done = true;
 		// We read until the next line or until we have nothing else to read.
 		// Move to next buffer
 		if (!cur_buffer_handle) {
@@ -2126,12 +2159,6 @@ void StringValueScanner::FinishBoundaryScan(const bool moved) {
 		result.InvalidateUnwrittenColumns(chunk_col_id_before);
 		result.number_of_rows++;
 	}
-	if (!iterator.done) {
-		if (iterator.pos.buffer_pos >= iterator.GetEndPos() || iterator.pos.buffer_idx > iterator.GetBufferIdx() ||
-		    FinishedFile()) {
-			iterator.done = true;
-		}
-	}
 }
 
 void StringValueScanner::ProcessRemainingBuffers() {
@@ -2158,7 +2185,7 @@ void StringValueScanner::ProcessRemainingBuffers() {
 }
 
 ValidatorLine StringValueScanner::GetValidationLine() {
-	return {start_pos, result.iterator.GetGlobalCurrentPos()};
+	return {start_pos, result.iterator.GetGlobalCurrentPos(), states};
 }
 
 } // namespace duckdb
