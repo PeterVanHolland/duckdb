@@ -140,7 +140,7 @@ private:
 	[[nodiscard]] bool ResolveQualification(const QualifiedName &name, Identifier &catalog_name,
 	                                        vector<Identifier> &schema_path,
 	                                        CatalogType type = CatalogType::TABLE_ENTRY);
-	//! Look an entry up in a catalog, defaulting to the main schema when the name carries no schema
+	//! Look an entry up in a catalog, where the binder looks when the name carries no schema
 	optional_ptr<CatalogEntry> LookupEntry(const Identifier &catalog_name, const EntryLookupInfo &lookup,
 	                                       const vector<Identifier> &schema_path);
 	//! Whether any non-remote catalog in the search path holds this entry
