@@ -21,7 +21,7 @@ void SkipResult::QuotedNewLine(SkipResult &result) {
 
 void SkipResult::SetComment(SkipResult &result, idx_t buffer_pos) {
 	// The rule of the sniffer, which counts the lines to skip: a comment behind a delimiter does not start the line
-	if (!result.states.WasStandard() && !result.states.WasState(CSVState::DELIMITER) &&
+	if (!result.cur_line_is_invalid && !result.states.WasStandard() && !result.states.WasState(CSVState::DELIMITER) &&
 	    !result.states.IsDelimiterBytes()) {
 		result.cur_line_starts_as_comment = true;
 	}
@@ -40,6 +40,7 @@ bool SkipResult::UnsetComment(SkipResult &result, idx_t buffer_pos) {
 }
 
 bool SkipResult::AddRow(SkipResult &result, const idx_t buffer_pos) {
+	result.cur_line_is_invalid = false;
 	result.InternalAddRow();
 	if (result.row_count >= result.rows_to_skip) {
 		// We skipped enough rows
@@ -49,7 +50,8 @@ bool SkipResult::AddRow(SkipResult &result, const idx_t buffer_pos) {
 }
 
 void SkipResult::InvalidState(SkipResult &result) {
-	// nop
+	// an invalid line still counts when a comment follows
+	result.cur_line_is_invalid = true;
 }
 
 bool SkipResult::EmptyLine(SkipResult &result, const idx_t buffer_pos) {
@@ -78,6 +80,11 @@ void SkipScanner::Initialize() {
 void SkipScanner::FinalizeChunkProcess() {
 	// We continue skipping until we skipped enough rows, or we have nothing else to read.
 	while (!FinishedFile() && result.row_count < result.rows_to_skip) {
+		if (cur_buffer_handle && iterator.pos.buffer_pos < cur_buffer_handle->actual_size) {
+			// resume this buffer behind an invalid state
+			Process(result);
+			continue;
+		}
 		cur_buffer_handle = buffer_manager->GetBuffer(++iterator.pos.buffer_idx);
 		if (cur_buffer_handle) {
 			iterator.pos.buffer_pos = 0;
