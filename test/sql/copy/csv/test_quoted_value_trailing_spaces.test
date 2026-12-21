@@ -1,0 +1,228 @@
+# name: test/sql/copy/csv/test_quoted_value_trailing_spaces.test
+# description: Spaces behind a quoted value are no escape, an escaped value fails the cast on its own line
+# group: [csv]
+
+statement ok
+COPY (SELECT ('1;"8"   ' || chr(10))::BLOB) TO '{TEST_DIR}/quoted_spaces.csv' (FORMAT BLOB)
+
+statement ok
+COPY (SELECT ('"1"  ;"2.5" ;"2020-01-02"   ;"true" ' || chr(10))::BLOB)
+TO '{TEST_DIR}/quoted_spaces_types.csv' (FORMAT BLOB)
+
+statement ok
+COPY (SELECT ('0;0' || chr(10) || 'x;"50"   ' || chr(10) || '7;8' || chr(10))::BLOB)
+TO '{TEST_DIR}/quoted_spaces_error.csv' (FORMAT BLOB)
+
+statement ok
+COPY (SELECT ('0;0' || chr(10) || '1;"50"   ' || chr(10) || '7;8' || chr(10))::BLOB)
+TO '{TEST_DIR}/quoted_spaces_rows.csv' (FORMAT BLOB)
+
+statement ok
+COPY (SELECT ('0||0||0' || chr(10) || '1||"50"   ||7' || chr(10) || '8||9||9' || chr(10))::BLOB)
+TO '{TEST_DIR}/quoted_spaces_delimiter.csv' (FORMAT BLOB)
+
+statement ok
+COPY (SELECT ('0;0' || chr(10) || '1;"5""0"' || chr(10) || '7;8' || chr(10))::BLOB)
+TO '{TEST_DIR}/escaped_quote.csv' (FORMAT BLOB)
+
+statement ok
+COPY (SELECT encode('0;0' || chr(10) || '1;5\"0' || chr(10) || '7;8' || chr(10)))
+TO '{TEST_DIR}/escaped_unquoted.csv' (FORMAT BLOB)
+
+statement ok
+COPY (SELECT ('0;0;0' || chr(10) || '1;"5""0";3' || chr(10) || '7;8;9' || chr(10))::BLOB)
+TO '{TEST_DIR}/escaped_quote_middle.csv' (FORMAT BLOB)
+
+statement ok
+COPY (SELECT ('0;0' || chr(10) || '1;"abcdefghijklmnopqrstuvwxyz"   ' || chr(10) || '7;8' || chr(10))::BLOB)
+TO '{TEST_DIR}/quoted_spaces_long.csv' (FORMAT BLOB)
+
+statement ok
+COPY (SELECT ('0;0' || chr(10) || '1;"abcdefghijklm""nopqrstuvwxyz"' || chr(10) || '7;8' || chr(10))::BLOB)
+TO '{TEST_DIR}/escaped_quote_long.csv' (FORMAT BLOB)
+
+# a quoted number followed by spaces is a number
+query II
+SELECT * FROM read_csv('{TEST_DIR}/quoted_spaces.csv', auto_detect=false, delim=';', quote='"', escape='"',
+    new_line='\n', header=false, columns={'a': 'BIGINT', 'b': 'BIGINT'})
+----
+1	8
+
+query II
+SELECT * FROM read_csv('{TEST_DIR}/quoted_spaces.csv', auto_detect=false, delim=';', quote='"', escape='\',
+    new_line='\n', header=false, columns={'a': 'BIGINT', 'b': 'BIGINT'}, strict_mode=false)
+----
+1	8
+
+query IIII
+SELECT * FROM read_csv('{TEST_DIR}/quoted_spaces_types.csv', auto_detect=false, delim=';', quote='"', escape='"',
+    new_line='\n', header=false, columns={'a': 'BIGINT', 'b': 'DOUBLE', 'c': 'DATE', 'd': 'BOOLEAN'})
+----
+1	2.5	2020-01-02	true
+
+# also when the value crosses two buffers
+loop buffer_size 11 20
+
+query II
+SELECT * FROM read_csv('{TEST_DIR}/quoted_spaces_rows.csv', auto_detect=false, delim=';', quote='"', escape='"',
+    new_line='\n', header=false, columns={'a': 'BIGINT', 'b': 'BIGINT'}, parallel=false, max_line_size=10,
+    buffer_size={buffer_size})
+----
+0	0
+1	50
+7	8
+
+endloop
+
+# and in front of a delimiter of two bytes
+loop buffer_size 16 33
+
+query III
+SELECT * FROM read_csv('{TEST_DIR}/quoted_spaces_delimiter.csv', auto_detect=false, delim='||', quote='"',
+    escape='"', new_line='\n', header=false, columns={'a': 'BIGINT', 'b': 'BIGINT', 'c': 'BIGINT'}, parallel=false,
+    max_line_size=15, buffer_size={buffer_size})
+----
+0	0	0
+1	50	7
+8	9	9
+
+endloop
+
+# the cast error of another value of its line stays on that line
+loop buffer_size 11 20
+
+statement error
+SELECT * FROM read_csv('{TEST_DIR}/quoted_spaces_error.csv', auto_detect=false, delim=';', quote='"', escape='"',
+    new_line='\n', header=false, columns={'a': 'BIGINT', 'b': 'BIGINT'}, parallel=false, max_line_size=10,
+    buffer_size={buffer_size})
+----
+CSV Error on Line: 2
+
+query II
+SELECT * FROM read_csv('{TEST_DIR}/quoted_spaces_error.csv', auto_detect=false, delim=';', quote='"', escape='"',
+    new_line='\n', header=false, columns={'a': 'BIGINT', 'b': 'BIGINT'}, parallel=false, max_line_size=10,
+    buffer_size={buffer_size}, ignore_errors=true)
+----
+0	0
+7	8
+
+endloop
+
+# a quoted value with an escaped quote is no number, its error names its own line and value
+loop buffer_size 10 19
+
+statement error
+SELECT * FROM read_csv('{TEST_DIR}/escaped_quote.csv', auto_detect=false, delim=';', quote='"', escape='"',
+    new_line='\n', header=false, columns={'a': 'BIGINT', 'b': 'BIGINT'}, parallel=false, max_line_size=9,
+    buffer_size={buffer_size})
+----
+CSV Error on Line: 2
+
+statement error
+SELECT * FROM read_csv('{TEST_DIR}/escaped_quote.csv', auto_detect=false, delim=';', quote='"', escape='"',
+    new_line='\n', header=false, columns={'a': 'BIGINT', 'b': 'BIGINT'}, parallel=false, max_line_size=9,
+    buffer_size={buffer_size})
+----
+Could not convert string "5""0" to 'BIGINT'
+
+query II
+SELECT * FROM read_csv('{TEST_DIR}/escaped_quote.csv', auto_detect=false, delim=';', quote='"', escape='"',
+    new_line='\n', header=false, columns={'a': 'BIGINT', 'b': 'BIGINT'}, parallel=false, max_line_size=9,
+    buffer_size={buffer_size}, ignore_errors=true)
+----
+0	0
+7	8
+
+query II
+SELECT * FROM read_csv('{TEST_DIR}/escaped_quote.csv', auto_detect=false, delim=';', quote='"', escape='"',
+    new_line='\n', header=false, columns={'a': 'BIGINT', 'b': 'VARCHAR'}, parallel=false, max_line_size=9,
+    buffer_size={buffer_size})
+----
+0	0
+1	5"0
+7	8
+
+endloop
+
+# the same for a value without quotes that holds an escape
+loop buffer_size 8 17
+
+statement error
+SELECT * FROM read_csv('{TEST_DIR}/escaped_unquoted.csv', auto_detect=false, delim=';', quote='"', escape='\',
+    new_line='\n', header=false, columns={'a': 'BIGINT', 'b': 'BIGINT'}, parallel=false, max_line_size=7,
+    buffer_size={buffer_size}, strict_mode=false)
+----
+CSV Error on Line: 2
+
+statement error
+SELECT * FROM read_csv('{TEST_DIR}/escaped_unquoted.csv', auto_detect=false, delim=';', quote='"', escape='\',
+    new_line='\n', header=false, columns={'a': 'BIGINT', 'b': 'BIGINT'}, parallel=false, max_line_size=7,
+    buffer_size={buffer_size}, strict_mode=false)
+----
+Could not convert string "5\"0" to 'BIGINT'
+
+query II
+SELECT * FROM read_csv('{TEST_DIR}/escaped_unquoted.csv', auto_detect=false, delim=';', quote='"', escape='\',
+    new_line='\n', header=false, columns={'a': 'BIGINT', 'b': 'BIGINT'}, parallel=false, max_line_size=7,
+    buffer_size={buffer_size}, strict_mode=false, ignore_errors=true)
+----
+0	0
+7	8
+
+query II
+SELECT * FROM read_csv('{TEST_DIR}/escaped_unquoted.csv', auto_detect=false, delim=';', quote='"', escape='\',
+    new_line='\n', header=false, columns={'a': 'BIGINT', 'b': 'VARCHAR'}, parallel=false, max_line_size=7,
+    buffer_size={buffer_size}, strict_mode=false)
+----
+0	0
+1	5"0
+7	8
+
+endloop
+
+# a row with such a value in the middle column leaves one reject
+loop buffer_size 12 25
+
+query III
+SELECT * FROM read_csv('{TEST_DIR}/escaped_quote_middle.csv', auto_detect=false, delim=';', quote='"', escape='"',
+    new_line='\n', header=false, columns={'a': 'BIGINT', 'b': 'BIGNUM', 'c': 'BIGINT'}, parallel=false,
+    max_line_size=11, buffer_size={buffer_size}, store_rejects=true)
+----
+0	0	0
+7	8	9
+
+query IIT
+SELECT line, column_idx, error_type FROM reject_errors
+----
+2	2	CAST
+
+statement ok
+DROP TABLE reject_errors
+
+statement ok
+DROP TABLE reject_scans
+
+endloop
+
+# a text too long to be stored inside its string_t stays whole in a VARCHAR column
+loop buffer_size 35 44
+
+query IT
+SELECT * FROM read_csv('{TEST_DIR}/quoted_spaces_long.csv', auto_detect=false, delim=';', quote='"', escape='"',
+    new_line='\n', header=false, columns={'a': 'BIGINT', 'b': 'VARCHAR'}, parallel=false, max_line_size=34,
+    buffer_size={buffer_size})
+----
+0	0
+1	abcdefghijklmnopqrstuvwxyz
+7	8
+
+query IT
+SELECT * FROM read_csv('{TEST_DIR}/escaped_quote_long.csv', auto_detect=false, delim=';', quote='"', escape='"',
+    new_line='\n', header=false, columns={'a': 'BIGINT', 'b': 'VARCHAR'}, parallel=false, max_line_size=34,
+    buffer_size={buffer_size})
+----
+0	0
+1	abcdefghijklm"nopqrstuvwxyz
+7	8
+
+endloop
