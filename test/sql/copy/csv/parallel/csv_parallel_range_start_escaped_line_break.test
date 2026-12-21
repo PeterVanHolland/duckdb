@@ -1,0 +1,447 @@
+# name: test/sql/copy/csv/parallel/csv_parallel_range_start_escaped_line_break.test
+# description: A scan range of a reader with escapes outside of quotes starts in the state of the bytes in front of it
+# group: [parallel]
+
+statement ok
+SET threads=4
+
+statement ok
+SET VARIABLE crlf = chr(13) || chr(10)
+
+statement ok
+SET VARIABLE esc = chr(92)
+
+# the second buffer starts at an escaped line break, quoted values lie in front of it
+statement ok
+COPY (SELECT encode(repeat('"12";7' || getvariable('crlf'), 510) || '12345;7' || getvariable('crlf') || '1234;x' ||
+    getvariable('esc') || getvariable('crlf') || '5' || getvariable('crlf') || '5;6' || getvariable('crlf')))
+    TO '{TEST_DIR}/escaped_line_break.csv' (FORMAT BLOB)
+
+foreach quote_option quote='"' quote=''
+
+foreach options parallel=true ignore_errors=true store_rejects=true parallel=false
+
+query II
+SELECT count(*), count(*) FILTER (a = '1234' AND b = 'x' || getvariable('crlf') || '5')
+FROM read_csv('{TEST_DIR}/escaped_line_break.csv', auto_detect=false, delim=';', {quote_option}, escape='\',
+    new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, strict_mode=false, buffer_size=4096,
+    {options})
+----
+513	1
+
+endloop
+
+endloop
+
+# a range that starts inside a buffer
+query II
+SELECT count(*), count(*) FILTER (a = '1234' AND b = 'x' || getvariable('crlf') || '5')
+FROM read_csv('{TEST_DIR}/escaped_line_break.csv', auto_detect=false, delim=';', quote='"', escape='\',
+    new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, strict_mode=false, buffer_size=16384,
+    max_line_size=4096)
+----
+513	1
+
+# the range is not the last one of the file
+statement ok
+COPY (SELECT encode(repeat('"12";7' || getvariable('crlf'), 510) || '12345;7' || getvariable('crlf') || '1234;x' ||
+    getvariable('esc') || getvariable('crlf') || '5' || getvariable('crlf') ||
+    repeat('5;6' || getvariable('crlf'), 1001))) TO '{TEST_DIR}/escaped_line_break_rows.csv' (FORMAT BLOB)
+
+foreach options parallel=true parallel=false
+
+query II
+SELECT count(*), count(*) FILTER (a = '1234' AND b = 'x' || getvariable('crlf') || '5')
+FROM read_csv('{TEST_DIR}/escaped_line_break_rows.csv', auto_detect=false, delim=';', quote='"', escape='\',
+    new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, strict_mode=false, buffer_size=4096,
+    {options})
+----
+1513	1
+
+endloop
+
+# a row with an error behind the escaped line break is the only reject
+statement ok
+COPY (SELECT encode(repeat('"12";7' || getvariable('crlf'), 510) || '12345;7' || getvariable('crlf') || '1234;x' ||
+    getvariable('esc') || getvariable('crlf') || '5' || getvariable('crlf') || 'bad' || getvariable('crlf') ||
+    '5;6' || getvariable('crlf'))) TO '{TEST_DIR}/escaped_line_break_error_row.csv' (FORMAT BLOB)
+
+query II
+SELECT count(*), count(*) FILTER (a = '1234' AND b = 'x' || getvariable('crlf') || '5')
+FROM read_csv('{TEST_DIR}/escaped_line_break_error_row.csv', auto_detect=false, delim=';', quote='"', escape='\',
+    new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, strict_mode=false, buffer_size=4096,
+    store_rejects=true)
+----
+513	1
+
+query III
+SELECT count(*), min(line), min(csv_line) FROM reject_errors
+----
+1	513	bad
+
+# the bytes in front of the range do not reach the file start
+statement ok
+COPY (SELECT encode(repeat('"12";7' || getvariable('crlf'), 1022) || '12345;7' || getvariable('crlf') || '1234;x' ||
+    getvariable('esc') || getvariable('crlf') || '5' || getvariable('crlf') || '5;6' || getvariable('crlf')))
+    TO '{TEST_DIR}/escaped_line_break_context.csv' (FORMAT BLOB)
+
+foreach options parallel=true parallel=false
+
+query II
+SELECT count(*), count(*) FILTER (a = '1234' AND b = 'x' || getvariable('crlf') || '5')
+FROM read_csv('{TEST_DIR}/escaped_line_break_context.csv', auto_detect=false, delim=';', quote='"', escape='\',
+    new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, strict_mode=false, buffer_size=16384,
+    max_line_size=4096, {options})
+----
+1025	1
+
+endloop
+
+# line feeds
+statement ok
+COPY (SELECT encode(repeat('"12";7' || chr(10), 583) || '12345;7' || chr(10) || '1234;x' || getvariable('esc') ||
+    chr(10) || '5' || chr(10) || '5;6' || chr(10))) TO '{TEST_DIR}/escaped_line_feed.csv' (FORMAT BLOB)
+
+foreach options parallel=true ignore_errors=true parallel=false
+
+query II
+SELECT count(*), count(*) FILTER (a = '1234' AND b = 'x' || chr(10) || '5')
+FROM read_csv('{TEST_DIR}/escaped_line_feed.csv', auto_detect=false, delim=';', quote='"', escape='\',
+    new_line='\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, strict_mode=false, buffer_size=4096,
+    {options})
+----
+586	1
+
+endloop
+
+# a delimiter of two bytes, every row in front of the range ends on an escaped escape character
+statement ok
+COPY (SELECT encode(repeat('12||7' || getvariable('esc') || getvariable('esc') || getvariable('crlf'), 454) ||
+    '123456||x' || getvariable('esc') || getvariable('crlf') || '5' || getvariable('crlf') || '5||6' ||
+    getvariable('crlf'))) TO '{TEST_DIR}/escaped_line_break_two_bytes.csv' (FORMAT BLOB)
+
+foreach quote_option quote='"' quote=''
+
+foreach options parallel=true parallel=false
+
+query II
+SELECT count(*), count(*) FILTER (a = '123456' AND b = 'x' || getvariable('crlf') || '5')
+FROM read_csv('{TEST_DIR}/escaped_line_break_two_bytes.csv', auto_detect=false, delim='||', {quote_option},
+    escape='\', new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, strict_mode=false,
+    buffer_size=4096, {options})
+----
+456	1
+
+endloop
+
+endloop
+
+# the same rows in front of a range inside a buffer, the first line break of the bytes read can be escaped
+statement ok
+COPY (SELECT encode('123||7' || getvariable('esc') || getvariable('esc') || getvariable('crlf') ||
+    repeat('12||7' || getvariable('esc') || getvariable('esc') || getvariable('crlf'), 908) || '123456||x' ||
+    getvariable('esc') || getvariable('crlf') || '5' || getvariable('crlf') || '5||6' ||
+    getvariable('crlf'))) TO '{TEST_DIR}/escaped_line_break_two_bytes_context.csv' (FORMAT BLOB)
+
+foreach quote_option quote='"' quote=''
+
+foreach options parallel=true parallel=false
+
+query II
+SELECT count(*), count(*) FILTER (a = '123456' AND b = 'x' || getvariable('crlf') || '5')
+FROM read_csv('{TEST_DIR}/escaped_line_break_two_bytes_context.csv', auto_detect=false, delim='||',
+    {quote_option}, escape='\', new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'},
+    strict_mode=false, buffer_size=16384, max_line_size=4096, {options})
+----
+911	1
+
+endloop
+
+endloop
+
+# without a quote character the bytes in front of the range have one reading
+query II
+SELECT count(*), count(*) FILTER (a = '123456' AND b = 'x' || getvariable('crlf') || '5')
+FROM read_csv('{TEST_DIR}/escaped_line_break_two_bytes_context.csv', auto_detect=false, delim='||', quote='',
+    escape='\', new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, strict_mode=false,
+    buffer_size=16384, max_line_size=4096, ignore_errors=true)
+----
+911	1
+
+# the range starts at the second byte of the delimiter, an escape character follows it
+statement ok
+COPY (SELECT encode(repeat('12||7' || getvariable('crlf'), 584) || '1234567||' || getvariable('esc') ||
+    getvariable('crlf') || 'a' || getvariable('crlf') || repeat('5||6' || getvariable('crlf'), 3)))
+    TO '{TEST_DIR}/escape_behind_delimiter.csv' (FORMAT BLOB)
+
+foreach options parallel=true parallel=false
+
+query II
+SELECT count(*), count(*) FILTER (a = '1234567' AND b = getvariable('crlf') || 'a')
+FROM read_csv('{TEST_DIR}/escape_behind_delimiter.csv', auto_detect=false, delim='||', quote='"', escape='\',
+    new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, strict_mode=false, buffer_size=4096,
+    {options})
+----
+588	1
+
+endloop
+
+# the range starts at the second or the third byte of a delimiter of three bytes
+foreach first 1234567 123456
+
+statement ok
+COPY (SELECT encode(repeat('12|||7' || getvariable('crlf'), 511) || '{first}|||' || getvariable('esc') ||
+    getvariable('crlf') || 'a' || getvariable('crlf') || repeat('5|||6' || getvariable('crlf'), 3)))
+    TO '{TEST_DIR}/escape_behind_delimiter_three_bytes.csv' (FORMAT BLOB)
+
+foreach options parallel=true parallel=false
+
+query II
+SELECT count(*), count(*) FILTER (a = '{first}' AND b = getvariable('crlf') || 'a')
+FROM read_csv('{TEST_DIR}/escape_behind_delimiter_three_bytes.csv', auto_detect=false, delim='|||', quote='"',
+    escape='\', new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, strict_mode=false,
+    buffer_size=4096, {options})
+----
+515	1
+
+endloop
+
+endloop
+
+# the range starts at the last byte of a delimiter of four bytes
+statement ok
+COPY (SELECT encode(repeat('12||||7' || getvariable('crlf'), 454) || '1234567||||' || getvariable('esc') ||
+    getvariable('crlf') || 'a' || getvariable('crlf') || repeat('5||||6' || getvariable('crlf'), 3)))
+    TO '{TEST_DIR}/escape_behind_delimiter_four_bytes.csv' (FORMAT BLOB)
+
+foreach options parallel=true parallel=false
+
+query II
+SELECT count(*), count(*) FILTER (a = '1234567' AND b = getvariable('crlf') || 'a')
+FROM read_csv('{TEST_DIR}/escape_behind_delimiter_four_bytes.csv', auto_detect=false, delim='||||', quote='"',
+    escape='\', new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, strict_mode=false,
+    buffer_size=4096, {options})
+----
+458	1
+
+endloop
+
+# the range starts inside a delimiter of other bytes, the quote behind it opens a value with a line break
+statement ok
+COPY (SELECT encode(repeat('12-=>7' || getvariable('crlf'), 511) || '1234567-=>"a' || getvariable('crlf') || 'b"' ||
+    getvariable('crlf') || repeat('5-=>6' || getvariable('crlf'), 3)))
+    TO '{TEST_DIR}/quote_behind_delimiter.csv' (FORMAT BLOB)
+
+foreach options parallel=true parallel=false
+
+query II
+SELECT count(*), count(*) FILTER (a = '1234567' AND b = 'a' || getvariable('crlf') || 'b')
+FROM read_csv('{TEST_DIR}/quote_behind_delimiter.csv', auto_detect=false, delim='-=>', quote='"', escape='\',
+    new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, strict_mode=false, buffer_size=4096,
+    {options})
+----
+515	1
+
+endloop
+
+# the range starts at the second character of an escaped escape character, the line break behind it ends the row
+statement ok
+COPY (SELECT encode(repeat('12;7' || getvariable('esc') || getvariable('esc') || getvariable('crlf'), 510) ||
+    '1234555;7' || getvariable('crlf') || '12;7' || getvariable('esc') || getvariable('esc') || getvariable('crlf') ||
+    '51;6' || getvariable('crlf') || '52;6' || getvariable('crlf') || '53;6' || getvariable('crlf')))
+    TO '{TEST_DIR}/escaped_escape.csv' (FORMAT BLOB)
+
+foreach options parallel=true ignore_errors=true store_rejects=true parallel=false
+
+query II
+SELECT count(*), string_agg(a, ' ' ORDER BY a) FILTER (b = '6')
+FROM read_csv('{TEST_DIR}/escaped_escape.csv', auto_detect=false, delim=';', quote='"', escape='\',
+    new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, strict_mode=false, buffer_size=4096,
+    {options})
+----
+515	51 52 53
+
+endloop
+
+query II
+SELECT count(*), string_agg(a, ' ' ORDER BY a) FILTER (b = '6')
+FROM read_csv('{TEST_DIR}/escaped_escape.csv', auto_detect=false, delim=';', quote='"', escape='\',
+    new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, strict_mode=false, buffer_size=16384,
+    max_line_size=4096)
+----
+515	51 52 53
+
+# the same range start inside a buffer, without a quote character the bytes in front of it have one reading
+statement ok
+COPY (SELECT encode(repeat('12;7' || getvariable('esc') || getvariable('esc') || getvariable('crlf'), 1022) ||
+    '1234555;7' || getvariable('crlf') || '12;7' || getvariable('esc') || getvariable('esc') || getvariable('crlf') ||
+    '51;6' || getvariable('crlf') || '52;6' || getvariable('crlf') || '53;6' || getvariable('crlf')))
+    TO '{TEST_DIR}/escaped_escape_context.csv' (FORMAT BLOB)
+
+foreach options parallel=true ignore_errors=true store_rejects=true parallel=false
+
+query II
+SELECT count(*), string_agg(a, ' ' ORDER BY a) FILTER (b = '6')
+FROM read_csv('{TEST_DIR}/escaped_escape_context.csv', auto_detect=false, delim=';', quote='', escape='\',
+    new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, strict_mode=false, buffer_size=16384,
+    max_line_size=4096, {options})
+----
+1027	51 52 53
+
+endloop
+
+query II
+SELECT count(*), string_agg(a, ' ' ORDER BY a) FILTER (b = '6')
+FROM read_csv('{TEST_DIR}/escaped_escape_context.csv', auto_detect=false, delim=';', quote='"', escape='\',
+    new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, strict_mode=false, buffer_size=16384,
+    max_line_size=4096)
+----
+1027	51 52 53
+
+# the range starts at an escaped comment character, the escape character behind it escapes a line break
+statement ok
+COPY (SELECT encode(repeat('"12";7' || getvariable('crlf'), 510) || '12345;7' || getvariable('crlf') || '1234;x' ||
+    getvariable('esc') || '#a' || getvariable('esc') || getvariable('crlf') || 'b' || getvariable('crlf') || '5;6' ||
+    getvariable('crlf'))) TO '{TEST_DIR}/escaped_comment_character.csv' (FORMAT BLOB)
+
+foreach options parallel=true parallel=false
+
+query II
+SELECT count(*), count(*) FILTER (a = '1234' AND b = 'x#a' || getvariable('crlf') || 'b')
+FROM read_csv('{TEST_DIR}/escaped_comment_character.csv', auto_detect=false, delim=';', quote='"', escape='\',
+    comment='#', new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, strict_mode=false,
+    buffer_size=4096, {options})
+----
+513	1
+
+endloop
+
+# the range starts at the line break behind an escaped escape character
+statement ok
+COPY (SELECT encode(repeat('"12";7' || getvariable('crlf'), 510) || '1234;7' || getvariable('crlf') || '1234;x' ||
+    getvariable('esc') || getvariable('esc') || getvariable('crlf') || '5;6' || getvariable('crlf') || '5;6' ||
+    getvariable('crlf'))) TO '{TEST_DIR}/line_break_behind_escaped_escape.csv' (FORMAT BLOB)
+
+foreach options parallel=true ignore_errors=true parallel=false
+
+query II
+SELECT count(*), count(*) FILTER (a = '1234' AND b = 'x' || getvariable('esc'))
+FROM read_csv('{TEST_DIR}/line_break_behind_escaped_escape.csv', auto_detect=false, delim=';', quote='"',
+    escape='\', new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, strict_mode=false,
+    buffer_size=4096, {options})
+----
+514	1
+
+endloop
+
+# the first line break of the bytes in front of the range is escaped and a quote follows it
+foreach filler 10 7 6
+
+statement ok
+COPY (SELECT encode(repeat('1234;7' || getvariable('crlf'), 1535) || repeat('a', {filler}) || getvariable('esc') ||
+    getvariable('crlf') || '"' || getvariable('esc') || '"' || repeat('c', 4098 - {filler}) || ';7' ||
+    getvariable('crlf') || 'w";x y' || getvariable('crlf') || '8;9' || getvariable('crlf')))
+    TO '{TEST_DIR}/escaped_line_break_first.csv' (FORMAT BLOB)
+
+foreach options parallel=true parallel=false
+
+query II
+SELECT count(*), count(*) FILTER (a = 'w"' AND b = 'x y')
+FROM read_csv('{TEST_DIR}/escaped_line_break_first.csv', auto_detect=false, delim=';', quote='"', escape='\',
+    new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, strict_mode=false, buffer_size=16384,
+    {options})
+----
+1538	1
+
+endloop
+
+endloop
+
+# the range starts at a quoted value with a line break
+statement ok
+COPY (SELECT encode(repeat('1234;7' || getvariable('crlf'), 512) || '"5' || getvariable('crlf') || '5";6' ||
+    getvariable('crlf') || '8;9' || getvariable('crlf'))) TO '{TEST_DIR}/quoted_line_break.csv' (FORMAT BLOB)
+
+foreach options parallel=true ignore_errors=true parallel=false
+
+query II
+SELECT count(*), count(*) FILTER (a = '5' || getvariable('crlf') || '5' AND b = '6')
+FROM read_csv('{TEST_DIR}/quoted_line_break.csv', auto_detect=false, delim=';', quote='"', escape='\',
+    new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, strict_mode=false, buffer_size=4096,
+    {options})
+----
+514	1
+
+endloop
+
+# the range starts inside a quoted value with a line break
+statement ok
+COPY (SELECT encode(repeat('1234;7' || getvariable('crlf'), 511) || '123;7' || getvariable('crlf') || '"' ||
+    getvariable('crlf') || '3.5";def' || getvariable('crlf') || '8;9' || getvariable('crlf')))
+    TO '{TEST_DIR}/quoted_line_break_inside.csv' (FORMAT BLOB)
+
+foreach options parallel=true ignore_errors=true parallel=false
+
+query II
+SELECT count(*), count(*) FILTER (a = getvariable('crlf') || '3.5' AND b = 'def')
+FROM read_csv('{TEST_DIR}/quoted_line_break_inside.csv', auto_detect=false, delim=';', quote='"', escape='\',
+    new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, strict_mode=false, buffer_size=4096,
+    {options})
+----
+514	1
+
+endloop
+
+# the range starts at an escaped quote inside a quoted value with a line break
+statement ok
+COPY (SELECT encode(repeat('1234;7' || getvariable('crlf'), 510) || '12345;7' || getvariable('crlf') || '"12345' ||
+    getvariable('esc') || '"y' || getvariable('crlf') || 'w";6' || getvariable('crlf') || '5;6' ||
+    getvariable('crlf'))) TO '{TEST_DIR}/escaped_quote.csv' (FORMAT BLOB)
+
+foreach options parallel=true ignore_errors=true parallel=false
+
+query II
+SELECT count(*), count(*) FILTER (a = '12345"y' || getvariable('crlf') || 'w' AND b = '6')
+FROM read_csv('{TEST_DIR}/escaped_quote.csv', auto_detect=false, delim=';', quote='"', escape='\',
+    new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, strict_mode=false, buffer_size=4096,
+    {options})
+----
+513	1
+
+endloop
+
+# a rejected row that is longer than the maximum line size, a range starts behind an escape character inside its
+# quoted value, where the bytes in front read as rows and prove nothing
+statement ok
+COPY (SELECT encode('"' || repeat('x', 4094) || chr(10) || '12345;7' || chr(10) || repeat('1234;7' || chr(10), 583) ||
+    '1234;x' || getvariable('esc') || chr(10) || '5' || chr(10) || repeat('1234;7' || chr(10), 100) || 'zz' ||
+    chr(10) || 'w";x y' || chr(10) || '8;9' || chr(10))) TO '{TEST_DIR}/escape_inside_oversized_row.csv' (FORMAT BLOB)
+
+foreach options parallel=true parallel=false
+
+query III
+SELECT count(*), count(*) FILTER (a = '8' AND b = '9'), count(*) FILTER (a = 'w"')
+FROM read_csv('{TEST_DIR}/escape_inside_oversized_row.csv', auto_detect=false, delim=';', quote='"', escape='\',
+    new_line='\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, strict_mode=false, buffer_size=32768,
+    max_line_size=4096, store_rejects=true, {options})
+----
+1	1	0
+
+endloop
+
+# the closing quote of such a row starts a range, the row behind it is a row of the file
+statement ok
+COPY (SELECT encode('"' || repeat('x', 4094) || chr(10) || repeat('12345;7' || chr(10), 512) || '";1' || chr(10) ||
+    'w";x y' || chr(10) || '8;9' || chr(10))) TO '{TEST_DIR}/closing_quote_of_oversized_row.csv' (FORMAT BLOB)
+
+foreach options store_rejects=true ignore_errors=true ignore_errors=true,parallel=false
+
+query III
+SELECT count(*), count(*) FILTER (a = 'w"' AND b = 'x y'), count(*) FILTER (a = '8' AND b = '9')
+FROM read_csv('{TEST_DIR}/closing_quote_of_oversized_row.csv', auto_detect=false, delim=';', quote='"', escape='\',
+    new_line='\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, strict_mode=false, buffer_size=32768,
+    max_line_size=4096, {options})
+----
+2	1	1
+
+endloop

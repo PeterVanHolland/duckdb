@@ -33,6 +33,11 @@ struct CSVStateMachineOptions {
 	//! How Strict the parser should be
 	CSVOption<bool> strict_mode = true;
 
+	//! Whether the escape character also escapes outside of a quoted value
+	bool UnquotedEscape() const {
+		return strict_mode.GetValue() == false && quote != escape && escape != '\0';
+	}
+
 	bool operator==(const CSVStateMachineOptions &other) const {
 		return delimiter == other.delimiter && quote == other.quote && escape == other.escape &&
 		       new_line == other.new_line && comment == other.comment && strict_mode == other.strict_mode;
