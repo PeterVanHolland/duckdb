@@ -1,0 +1,149 @@
+# name: test/sql/copy/csv/parallel/csv_parallel_ignored_errors_range_start.test
+# description: A parallel CSV scan that ignores errors starts its ranges in the exact state of the bytes in front
+# group: [parallel]
+
+statement ok
+SET threads=4
+
+statement ok
+SET VARIABLE crlf = chr(13) || chr(10)
+
+# a range starts inside a rejected quoted value that is longer than the maximum line size, its lines read as rows
+statement ok
+COPY (SELECT encode('"' || repeat('x', 4094) || chr(10) || repeat('12345;7' || chr(10), 612) || 'w";x y' || chr(10) ||
+    '8;9' || chr(10))) TO '{TEST_DIR}/rows_in_oversized_value.csv' (FORMAT BLOB)
+
+foreach options ignore_errors=true store_rejects=true ignore_errors=true,parallel=false
+
+query III
+SELECT count(*), count(*) FILTER (a = '8' AND b = '9'), count(*) FILTER (a = '12345' AND b = '7')
+FROM read_csv('{TEST_DIR}/rows_in_oversized_value.csv', auto_detect=false, delim=';', quote='"', escape='"',
+    new_line='\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size=32768, max_line_size=4096,
+    {options})
+----
+1	1	0
+
+endloop
+
+query ITI
+SELECT line, error_type, length(csv_line) FROM reject_errors
+----
+1	LINE SIZE OVER MAXIMUM	8998
+
+statement ok
+DROP TABLE reject_errors
+
+statement ok
+DROP TABLE reject_scans
+
+# a range starts at the opening quote of a value with a line break
+statement ok
+COPY (SELECT encode(repeat('1234;7' || getvariable('crlf'), 512) || '"5' || getvariable('crlf') || '5";6' ||
+    getvariable('crlf') || '8;9' || getvariable('crlf'))) TO '{TEST_DIR}/range_at_quote.csv' (FORMAT BLOB)
+
+# a range starts inside such a value, a row with an error follows
+statement ok
+COPY (SELECT encode(repeat('1234;7' || getvariable('crlf'), 510) || '12345678901;7' || getvariable('crlf') || '"' ||
+    getvariable('crlf') || '3.5";def' || getvariable('crlf') || '8;9' || getvariable('crlf') || 'x;y;z' ||
+    getvariable('crlf') || '8;9' || getvariable('crlf'))) TO '{TEST_DIR}/range_in_quoted_value.csv' (FORMAT BLOB)
+
+# the same bytes as one gzip stream, whose parts are handed out before they are decoded
+statement ok
+COPY (SELECT system.compression.gzip_compress(content) FROM read_blob('{TEST_DIR}/range_in_quoted_value.csv'))
+    TO '{TEST_DIR}/range_in_quoted_value.csv.gz' (FORMAT BLOB, COMPRESSION none)
+
+# the ranges start at buffer starts and inside a buffer
+foreach sizes buffer_size=4096 buffer_size=16384,max_line_size=4096
+
+foreach options ignore_errors=true store_rejects=true ignore_errors=true,parallel=false
+
+query II
+SELECT count(*), count(*) FILTER (a = '5' || getvariable('crlf') || '5' AND b = '6')
+FROM read_csv('{TEST_DIR}/range_at_quote.csv', auto_detect=false, delim=';', quote='"', escape='"', new_line='\r\n',
+    header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, {sizes}, {options})
+----
+514	1
+
+foreach file range_in_quoted_value.csv range_in_quoted_value.csv.gz
+
+query II
+SELECT count(*), count(*) FILTER (a = getvariable('crlf') || '3.5' AND b = 'def')
+FROM read_csv('{TEST_DIR}/{file}', auto_detect=false, delim=';', quote='"', escape='"', new_line='\r\n',
+    header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, {sizes}, {options})
+----
+514	1
+
+endloop
+
+endloop
+
+endloop
+
+# the row with the error keeps its line
+query ITI
+SELECT line, error_type, count(*) FROM reject_errors GROUP BY ALL
+----
+514	TOO MANY COLUMNS	4
+
+# the scan starts behind skipped rows
+query I
+SELECT count(*)
+FROM read_csv('{TEST_DIR}/range_at_quote.csv', auto_detect=false, delim=';', quote='"', escape='"', new_line='\r\n',
+    header=false, skip=2, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size=4096, ignore_errors=true)
+----
+512
+
+# the dialect is detected
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/range_at_quote.csv', buffer_size=4096, ignore_errors=true)
+----
+514
+
+# every file has its own buffer ends
+query II
+SELECT count(*), count(*) FILTER (b = 'def')
+FROM read_csv(['{TEST_DIR}/range_at_quote.csv', '{TEST_DIR}/range_in_quoted_value.csv'], auto_detect=false, delim=';',
+    quote='"', escape='"', new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size=4096,
+    ignore_errors=true)
+----
+1028	1
+
+# the second range of the default sizes starts at the opening quote
+statement ok
+COPY (SELECT encode(repeat('12345;7' || chr(10), 1048448) || '"5' || chr(10) || '5";6' || chr(10) || '8;9' ||
+    chr(10))) TO '{TEST_DIR}/range_at_quote_default_sizes.csv' (FORMAT BLOB)
+
+query II
+SELECT count(*), count(*) FILTER (b = '6')
+FROM read_csv('{TEST_DIR}/range_at_quote_default_sizes.csv', auto_detect=false, delim=';', quote='"', escape='"',
+    new_line='\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, ignore_errors=true)
+----
+1048450	1
+
+statement ok
+DROP TABLE reject_errors
+
+statement ok
+DROP TABLE reject_scans
+
+# without a quote character every line break ends a row
+statement ok
+COPY (SELECT encode(repeat('1234;7' || chr(10), 584) || 'x;7' || chr(10) || repeat('1234;7' || chr(10), 584) ||
+    'y;7' || chr(10) || '8;9' || chr(10))) TO '{TEST_DIR}/cast_errors_without_quote.csv' (FORMAT BLOB)
+
+foreach options ignore_errors=true store_rejects=true ignore_errors=true,parallel=false
+
+query II
+SELECT count(*), sum(a)
+FROM read_csv('{TEST_DIR}/cast_errors_without_quote.csv', auto_detect=false, delim=';', quote='', escape='',
+    new_line='\n', header=false, columns={'a': 'INTEGER', 'b': 'INTEGER'}, buffer_size=4096, {options})
+----
+1169	1441320
+
+endloop
+
+query IT
+SELECT line, error_type FROM reject_errors ORDER BY line
+----
+585	CAST
+1170	CAST

@@ -119,6 +119,8 @@ public:
 	idx_t ScanStartIn(idx_t buffer_idx);
 	//! Whether buffer ends can be read exactly under the dialect, which takes an escape that works outside quotes
 	static bool ReadsExactEnds(const CSVStateMachineOptions &options);
+	//! Whether a scan reads its buffer ends exactly, under such a dialect or when it ignores errors
+	static bool ReadsExactEnds(const CSVStateMachine &state_machine);
 	//! How the bytes before size read on, scan_start where the scan starts inside them, else INVALID_INDEX
 	static CSVBufferEnd ScanBufferEnd(const char *bytes, idx_t size, idx_t scan_start,
 	                                  const CSVStateMachine &state_machine);
