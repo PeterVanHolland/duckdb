@@ -258,11 +258,7 @@ void ArraySliceFunction(DataChunk &args, ExpressionState &state, Vector &result)
 	D_ASSERT(args.data.size() == 3 || args.data.size() == 4);
 	auto count = args.size();
 
-	Vector &list_or_str_vector = result;
-	// this ensures that we do not change the input chunk
-	VectorOperations::Copy(args.data[0], list_or_str_vector, count, 0, 0);
-
-	if (list_or_str_vector.GetType().id() == LogicalTypeId::SQLNULL) {
+	if (result.GetType().id() == LogicalTypeId::SQLNULL) {
 		ConstantVector::SetNull(result, count_t(count));
 		return;
 	}
@@ -281,21 +277,25 @@ void ArraySliceFunction(DataChunk &args, ExpressionState &state, Vector &result)
 	auto end_is_empty = info.end_is_empty;
 	switch (result.GetType().id()) {
 	case LogicalTypeId::LIST: {
+		Vector &list_vector = result;
+		// this ensures that we do not change the input chunk
+		VectorOperations::Copy(args.data[0], list_vector, count, 0, 0);
 		// Share the value dictionary as we are just going to slice it
-		if (list_or_str_vector.GetVectorType() != VectorType::FLAT_VECTOR &&
-		    list_or_str_vector.GetVectorType() != VectorType::CONSTANT_VECTOR) {
-			list_or_str_vector.Flatten();
+		if (list_vector.GetVectorType() != VectorType::FLAT_VECTOR &&
+		    list_vector.GetVectorType() != VectorType::CONSTANT_VECTOR) {
+			list_vector.Flatten();
 		}
-		ExecuteSlice<list_entry_t, int64_t, ListSliceOperations>(result, list_or_str_vector, begin_vector, end_vector,
+		ExecuteSlice<list_entry_t, int64_t, ListSliceOperations>(result, list_vector, begin_vector, end_vector,
 		                                                         step_vector, count, begin_is_empty, end_is_empty);
 		break;
 	}
+	// a slice of a string is copied into the result, the input is only read
 	case LogicalTypeId::BLOB:
-		ExecuteSlice<string_t, int64_t, BlobSliceOperations>(result, list_or_str_vector, begin_vector, end_vector,
+		ExecuteSlice<string_t, int64_t, BlobSliceOperations>(result, args.data[0], begin_vector, end_vector,
 		                                                     step_vector, count, begin_is_empty, end_is_empty);
 		break;
 	case LogicalTypeId::VARCHAR:
-		ExecuteSlice<string_t, int64_t, StringSliceOperations>(result, list_or_str_vector, begin_vector, end_vector,
+		ExecuteSlice<string_t, int64_t, StringSliceOperations>(result, args.data[0], begin_vector, end_vector,
 		                                                       step_vector, count, begin_is_empty, end_is_empty);
 		break;
 	default:

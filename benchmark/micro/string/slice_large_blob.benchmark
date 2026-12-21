@@ -1,0 +1,13 @@
+# name: benchmark/micro/string/slice_large_blob.benchmark
+# description: Slice 258 pieces of 65280 bytes out of one blob of 16 MiB
+# group: [string]
+
+name Slice Large Blob
+group string
+
+run
+SELECT count(*), sum(octet_length(b[m * 65280 + 1:(m + 1) * 65280]))
+FROM (SELECT repeat('x', 16777217)::BLOB AS b), range(258) t(m);
+
+result II
+258	16777217
