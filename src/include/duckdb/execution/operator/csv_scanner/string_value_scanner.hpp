@@ -320,6 +320,12 @@ public:
 	inline void AddValueToVector(const char *value_ptr, idx_t size, bool allocate = false);
 	static inline void SetComment(StringValueResult &result, idx_t buffer_pos);
 	static inline bool UnsetComment(StringValueResult &result, idx_t buffer_pos);
+	//! Ends the comment after the caller handles the row
+	static inline void EndComment(StringValueResult &result, idx_t buffer_pos);
+	//! The bytes between the start of the open value and its comment
+	idx_t TextSizeBeforeComment() const;
+	//! Whether the line of the open comment holds a row
+	bool IsRowBeforeComment() const;
 
 	inline idx_t HandleMultiDelimiter(const idx_t buffer_pos) const;
 
@@ -335,6 +341,8 @@ public:
 	//! Removes last added line, usually because we figured out later on that it's an ill-formed line
 	//! or that it does not fit our schema
 	void RemoveLastLine();
+	//! Forgets the values of a row that is not added
+	void DiscardRow();
 };
 
 struct ValidRowInfo {
@@ -425,6 +433,8 @@ private:
 	void FinishMoveToNextBuffer(shared_ptr<CSVBufferHandle> next_buffer);
 	//! Tail of the boundary chunk finalization, runs after the move past the boundary end
 	void FinishBoundaryScan(bool moved);
+	//! The file position behind the last line break and the empty lines that follow it
+	idx_t OpenRowStart() const;
 	//! Processes buffers until the chunk is full or the file ends
 	void ProcessRemainingBuffers();
 

@@ -1,0 +1,93 @@
+# name: test/sql/copy/csv/parallel/csv_parallel_comment_behind_delimiter_buffer_end.test
+# description: A comment right behind a delimiter at a buffer end leaves an empty last value
+# group: [parallel]
+
+statement ok
+SET threads=4
+
+statement ok
+SET VARIABLE crlf = chr(13) || chr(10)
+
+# the comment character is the last byte of the first buffer, the line break starts the second
+statement ok
+COPY (SELECT (repeat('1234;7' || getvariable('crlf'), 511) || '123456;#' || getvariable('crlf') || '5;6' ||
+    getvariable('crlf'))::BLOB) TO '{TEST_DIR}/comment_behind_delimiter.csv' (FORMAT BLOB)
+
+foreach options parallel=true ignore_errors=true store_rejects=true null_padding=true parallel=false
+
+query III
+SELECT count(*), count(b), max(b) FILTER (a = '123456')
+FROM read_csv('{TEST_DIR}/comment_behind_delimiter.csv', auto_detect=false, delim=';', quote='', escape='',
+    comment='#', new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size=4096,
+    {options})
+----
+513	512	NULL
+
+endloop
+
+# a quote character is set
+query III
+SELECT count(*), count(b), max(b) FILTER (a = '123456')
+FROM read_csv('{TEST_DIR}/comment_behind_delimiter.csv', auto_detect=false, delim=';', quote='"', escape='"',
+    comment='#', new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size=4096)
+----
+513	512	NULL
+
+# the last column is a number
+query III
+SELECT count(*), count(b), sum(b)
+FROM read_csv('{TEST_DIR}/comment_behind_delimiter.csv', auto_detect=false, delim=';', quote='', escape='',
+    comment='#', new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'BIGINT'}, buffer_size=4096)
+----
+513	512	3583
+
+# the comment has text
+statement ok
+COPY (SELECT (repeat('1234;7' || getvariable('crlf'), 511) || '5678;#ab' || getvariable('crlf') || '5;6' ||
+    getvariable('crlf'))::BLOB) TO '{TEST_DIR}/comment_text_behind_delimiter.csv' (FORMAT BLOB)
+
+query III
+SELECT count(*), count(b), max(b) FILTER (a = '5678')
+FROM read_csv('{TEST_DIR}/comment_text_behind_delimiter.csv', auto_detect=false, delim=';', quote='', escape='',
+    comment='#', new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size=4096)
+----
+513	512	NULL
+
+# three columns
+statement ok
+COPY (SELECT (repeat('12;3;4' || getvariable('crlf'), 511) || '5678;6;#' || getvariable('crlf') || '5;6;7' ||
+    getvariable('crlf'))::BLOB) TO '{TEST_DIR}/comment_behind_second_delimiter.csv' (FORMAT BLOB)
+
+query IIII
+SELECT count(*), count(c), max(b) FILTER (a = '5678'), max(c) FILTER (a = '5678')
+FROM read_csv('{TEST_DIR}/comment_behind_second_delimiter.csv', auto_detect=false, delim=';', quote='', escape='',
+    comment='#', new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR', 'c': 'VARCHAR'},
+    buffer_size=4096)
+----
+513	512	6	NULL
+
+# both values of the row are empty
+statement ok
+COPY (SELECT (repeat('1234;7' || getvariable('crlf'), 510) || '123456789;12' || getvariable('crlf') || ';#' ||
+    getvariable('crlf') || '5;6' || getvariable('crlf'))::BLOB) TO '{TEST_DIR}/comment_behind_first_delimiter.csv'
+    (FORMAT BLOB)
+
+query III
+SELECT count(*), count(b), count(*) FILTER (a IS NULL AND b IS NULL)
+FROM read_csv('{TEST_DIR}/comment_behind_first_delimiter.csv', auto_detect=false, delim=';', quote='', escape='',
+    comment='#', new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size=4096)
+----
+513	512	1
+
+# the buffer end splits the line break behind the comment
+statement ok
+COPY (SELECT (repeat('1234;7' || getvariable('crlf'), 511) || '12345;#' || getvariable('crlf') || '5;6' ||
+    getvariable('crlf'))::BLOB) TO '{TEST_DIR}/comment_behind_delimiter_split_line_break.csv' (FORMAT BLOB)
+
+query III
+SELECT count(*), count(b), max(b) FILTER (a = '12345')
+FROM read_csv('{TEST_DIR}/comment_behind_delimiter_split_line_break.csv', auto_detect=false, delim=';', quote='',
+    escape='', comment='#', new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'},
+    buffer_size=4096)
+----
+513	512	NULL
