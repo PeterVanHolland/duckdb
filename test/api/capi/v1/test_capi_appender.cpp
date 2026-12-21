@@ -1485,7 +1485,7 @@ TEST_CASE("Test appending a text that is not valid UTF-8 in C API", "[capi]") {
 	duckdb_appender appender;
 	REQUIRE(duckdb_appender_create(tester.connection, nullptr, "test", &appender) == DuckDBSuccess);
 
-	// a valid text outside of ASCII first: the statistics of the storage do not look at the texts behind it
+	// a valid text outside of ASCII first, since the statistics of the storage do not look at the texts behind it
 	REQUIRE(duckdb_append_int32(appender, 1) == DuckDBSuccess);
 	REQUIRE(duckdb_append_varchar(appender, "\xC3\xA9") == DuckDBSuccess);
 	REQUIRE(duckdb_appender_end_row(appender) == DuckDBSuccess);
@@ -1496,7 +1496,7 @@ TEST_CASE("Test appending a text that is not valid UTF-8 in C API", "[capi]") {
 	                  "Invalid unicode (byte sequence mismatch) detected in appender");
 	REQUIRE(duckdb_append_varchar(appender, "m\xFF") == DuckDBError);
 	TestAppenderError(appender, DUCKDB_ERROR_INVALID_INPUT, "Invalid unicode");
-	// the column is not filled yet: a valid text completes the row
+	// the column is not filled yet, a valid text completes the row
 	REQUIRE(duckdb_append_varchar_length(appender, "ok!", 2) == DuckDBSuccess);
 	REQUIRE(duckdb_appender_end_row(appender) == DuckDBSuccess);
 	REQUIRE(duckdb_appender_close(appender) == DuckDBSuccess);

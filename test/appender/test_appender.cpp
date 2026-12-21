@@ -445,7 +445,7 @@ TEST_CASE("Test appending a text that is not valid UTF-8", "[appender]") {
 	Connection con(db);
 
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE my_table (i INTEGER, s VARCHAR)"));
-	// the bytes 6D FF: behind a valid text outside of ASCII the statistics of the storage do not look at them
+	// the bytes 6D FF, behind a valid text outside of ASCII the statistics of the storage do not look at them
 	const char *invalid = "m\xFF";
 	{
 		Appender appender(con, "my_table");
@@ -455,7 +455,7 @@ TEST_CASE("Test appending a text that is not valid UTF-8", "[appender]") {
 		REQUIRE_THROWS_WITH(appender.Append(invalid), Catch::Matchers::Contains("Invalid unicode"));
 		REQUIRE_THROWS_WITH(appender.Append(invalid, 2), Catch::Matchers::Contains("detected in appender"));
 		REQUIRE_THROWS_WITH(appender.Append(string_t(invalid, 2)), Catch::Matchers::Contains("Invalid unicode"));
-		// the column is not filled yet: a valid text completes the row
+		// the column is not filled yet, a valid text completes the row
 		appender.Append("ok");
 		appender.EndRow();
 		appender.Close();
@@ -484,11 +484,11 @@ TEST_CASE("Test appending a text that is not valid UTF-8", "[appender]") {
 	REQUIRE(CHECK_COLUMN(result, 0, {3, 4}));
 	REQUIRE(CHECK_COLUMN(result, 1, {"first", "second"}));
 
-	// every kind of invalid UTF-8: a byte that only continues a character, an overlong form, a character that ends
+	// every kind of invalid UTF-8, a byte that only continues a character, an overlong form, a character that ends
 	// early, a surrogate, a value above U+10FFFF, a byte that starts no character, and the bytes after a NUL
 	vector<string> invalid_texts {"\x80",         "\xC0\xAF", "\xE2\x82",          "\xED\xA0\x80", "\xF4\x90\x80\x80",
 	                              "abcdefgh\xFF", "\xFF",     string("a\0\xFF", 3)};
-	// valid: the empty text, a NUL, characters of two, three and four bytes, the last code point
+	// valid texts, the empty text, a NUL, characters of two, three and four bytes, the last code point
 	vector<string> valid_texts {
 	    "", string("a\0b", 3), "\xC3\xA9", "\xE2\x82\xAC", "\xF0\x9F\x98\x80", "\xF4\x8F\xBF\xBF"};
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE texts (i INTEGER, s VARCHAR)"));
