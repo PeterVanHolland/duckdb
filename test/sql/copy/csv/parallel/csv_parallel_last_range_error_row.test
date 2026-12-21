@@ -1,0 +1,234 @@
+# name: test/sql/copy/csv/parallel/csv_parallel_last_range_error_row.test
+# description: The last scan range of a parallel read is read when the first row its scanner tries has an error
+# group: [parallel]
+
+# with one thread the scanner in front has ended when the last one starts, with four it mostly has not
+foreach threads 4 1
+
+statement ok
+SET threads={threads}
+
+# a value that is no number in the row behind the first line break of the last range
+statement ok
+COPY (SELECT encode(repeat('1234;7' || chr(13) || chr(10), 512) || '5;6' || chr(13) || chr(10) || 'x;9' || chr(13) ||
+    chr(10) || '8;9' || chr(13) || chr(10))) TO '{TEST_DIR}/cast_error_last_range.csv' (FORMAT BLOB)
+
+foreach options strict_mode=false strict_mode=true strict_mode=false,parallel=false
+
+statement error
+SELECT count(a) FROM read_csv('{TEST_DIR}/cast_error_last_range.csv', auto_detect=false, delim=';', quote='"',
+    escape='"', new_line='\r\n', header=false, columns={'a': 'INTEGER', 'b': 'INTEGER'}, buffer_size=4096, {options})
+----
+CSV Error on Line: 514
+
+endloop
+
+foreach options store_rejects=true ignore_errors=true store_rejects=true,parallel=false
+
+query II
+SELECT count(a), count(*) FILTER (a = 8)
+FROM read_csv('{TEST_DIR}/cast_error_last_range.csv', auto_detect=false, delim=';', quote='"', escape='"',
+    new_line='\r\n', header=false, columns={'a': 'INTEGER', 'b': 'INTEGER'}, buffer_size=4096, {options})
+----
+514	1
+
+endloop
+
+query IIII
+SELECT count(*), min(line), max(line), count(*) FILTER (contains(error_message, 'convert string "x" to'))
+FROM reject_errors
+----
+2	514	514	2
+
+statement ok
+TRUNCATE reject_errors
+
+# a row with one value there
+statement ok
+COPY (SELECT encode(repeat('1234;7' || chr(10), 585) || '5;6' || chr(10) || '9' || chr(10) || '8;9' || chr(10)))
+    TO '{TEST_DIR}/short_row_last_range.csv' (FORMAT BLOB)
+
+foreach options strict_mode=false strict_mode=true strict_mode=false,parallel=false
+
+statement error
+SELECT count(*) FROM read_csv('{TEST_DIR}/short_row_last_range.csv', auto_detect=false, delim=';', quote='"',
+    escape='"', new_line='\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size=4096, {options})
+----
+CSV Error on Line: 587
+
+endloop
+
+foreach options store_rejects=true ignore_errors=true store_rejects=true,parallel=false
+
+query II
+SELECT count(*), count(*) FILTER (a = '8' AND b = '9')
+FROM read_csv('{TEST_DIR}/short_row_last_range.csv', auto_detect=false, delim=';', quote='"', escape='"',
+    new_line='\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size=4096, {options})
+----
+587	1
+
+endloop
+
+query III
+SELECT count(*), min(line), max(line) FROM reject_errors
+----
+2	587	587
+
+statement ok
+TRUNCATE reject_errors
+
+# the scanner in front has a range of 524288 bytes to read while the last one has 15
+statement ok
+COPY (SELECT encode(repeat('1234;7' || chr(13) || chr(10), 262144) || '5;6' || chr(13) || chr(10) || 'x;9' ||
+    chr(13) || chr(10) || '8;9' || chr(13) || chr(10))) TO '{TEST_DIR}/cast_error_last_range_large.csv' (FORMAT BLOB)
+
+statement error
+SELECT count(a) FROM read_csv('{TEST_DIR}/cast_error_last_range_large.csv', auto_detect=false, delim=';', quote='"',
+    escape='"', new_line='\r\n', header=false, columns={'a': 'INTEGER', 'b': 'INTEGER'}, buffer_size=2097152,
+    max_line_size=4096, strict_mode=false)
+----
+CSV Error on Line: 262146
+
+query II
+SELECT count(a), count(*) FILTER (a = 8)
+FROM read_csv('{TEST_DIR}/cast_error_last_range_large.csv', auto_detect=false, delim=';', quote='"', escape='"',
+    new_line='\r\n', header=false, columns={'a': 'INTEGER', 'b': 'INTEGER'}, buffer_size=2097152, max_line_size=4096,
+    store_rejects=true)
+----
+262146	1
+
+query III
+SELECT count(*), min(line), max(line) FROM reject_errors
+----
+1	262146	262146
+
+statement ok
+TRUNCATE reject_errors
+
+# the last range lies in a quoted value that is never closed, the scanner in front reads it to the end of the file
+statement ok
+COPY (SELECT encode(repeat('1234;7' || chr(13) || chr(10), 511) || '5;"67890123' || chr(13) || chr(10) || 'x'))
+    TO '{TEST_DIR}/open_quote_last_range.csv' (FORMAT BLOB)
+
+foreach options strict_mode=false strict_mode=false,parallel=false
+
+query II
+SELECT count(*), count(*) FILTER (a = '5' AND b = '67890123' || chr(13) || chr(10))
+FROM read_csv('{TEST_DIR}/open_quote_last_range.csv', auto_detect=false, delim=';', quote='"', escape='"',
+    new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size=4096, {options})
+----
+512	1
+
+endloop
+
+foreach options store_rejects=true store_rejects=true,parallel=false
+
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/open_quote_last_range.csv', auto_detect=false, delim=';', quote='"',
+    escape='"', new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size=4096, {options})
+----
+511
+
+endloop
+
+query II
+SELECT count(*), count(DISTINCT line) FROM reject_errors
+----
+2	1
+
+statement ok
+TRUNCATE reject_errors
+
+# the last range holds the line feed of a line break alone, its scanner goes on in the state of the one in front
+statement ok
+COPY (SELECT encode(repeat('a' || chr(13) || chr(10), 1364) || 'abc' || chr(13) || chr(10)))
+    TO '{TEST_DIR}/line_feed_alone_last_range.csv' (FORMAT BLOB)
+
+foreach options parallel=true parallel=false
+
+query II
+SELECT count(*), count(a) FROM read_csv('{TEST_DIR}/line_feed_alone_last_range.csv', auto_detect=false, delim=';',
+    quote='"', escape='"', new_line='\r\n', header=false, columns={'a': 'VARCHAR'}, buffer_size=4096, {options})
+----
+1365	1365
+
+endloop
+
+# the scanner in front stops at the text behind a closing quote, the rest of that row is no row
+foreach rows_behind 0 1
+
+statement ok
+COPY (SELECT encode(repeat('1;2' || chr(10), 255) || '5;"a"x8;9' || chr(10) || 'bad' || chr(10) ||
+    repeat('10;11' || chr(10), {rows_behind}))) TO '{TEST_DIR}/invalid_row_over_last_range.csv' (FORMAT BLOB)
+
+foreach options ignore_errors=true store_rejects=true ignore_errors=true,parallel=false
+
+query III
+SELECT count(*) = 255 + {rows_behind}, count(*) FILTER (a = '10' AND b = '11') = {rows_behind},
+    count(*) FILTER (a = '8')
+FROM read_csv('{TEST_DIR}/invalid_row_over_last_range.csv', auto_detect=false, delim=';', quote='"', escape='"',
+    new_line='\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size=4096, max_line_size=1024,
+    {options})
+----
+true	true	0
+
+endloop
+
+endloop
+
+query II
+SELECT min(line), max(line) FROM reject_errors WHERE csv_line = 'bad'
+----
+257	257
+
+statement ok
+TRUNCATE reject_errors
+
+# the scanner in front ends behind the range of a scanner that found no row, that range is read and the scanner
+# of the range behind it starts where the scanner in front ended
+foreach text_behind_quote '' 'x'
+
+statement ok
+COPY (SELECT encode(repeat('1234;7' || chr(10), 500) || '5;"' || repeat('abc' || chr(10), 1170) || repeat('e', 19) ||
+    ';"' || {text_behind_quote} || ';7' || chr(10) || repeat('8;9' || chr(10), 100)))
+    TO '{TEST_DIR}/scanner_in_front_ends_behind_range.csv' (FORMAT BLOB)
+
+foreach options ignore_errors=true ignore_errors=true,parallel=false
+
+query II
+SELECT count(*), count(*) FILTER (a = '8' AND b = '9')
+FROM read_csv('{TEST_DIR}/scanner_in_front_ends_behind_range.csv', auto_detect=false, delim=';', quote='"',
+    escape='"', new_line='\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size=16384,
+    max_line_size=4096, {options})
+----
+600	100
+
+endloop
+
+endloop
+
+# the scanners of the last two ranges find no row, a quoted value that is never closed fills them
+statement ok
+COPY (SELECT encode(repeat('1234;7' || chr(10), 149797) || '5;"abc' || chr(10) || repeat('abc' || chr(10), 140000)))
+    TO '{TEST_DIR}/open_quote_last_two_ranges.csv' (FORMAT BLOB)
+
+foreach options ignore_errors=true store_rejects=true store_rejects=true,parallel=false
+
+query II
+SELECT count(*), count(*) FILTER (a = '1234') FROM read_csv('{TEST_DIR}/open_quote_last_two_ranges.csv',
+    auto_detect=false, delim=';', quote='"', escape='"', new_line='\n', header=false,
+    columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size=2097152, max_line_size=524288, {options})
+----
+149797	149797
+
+endloop
+
+query III
+SELECT count(*), min(line), max(line) FROM reject_errors
+----
+2	149798	149798
+
+statement ok
+TRUNCATE reject_errors
+
+endloop
