@@ -1,0 +1,110 @@
+# name: test/sql/copy/csv/parallel/csv_parallel_empty_line_behind_full_buffer.test
+# description: An empty line starts a buffer behind a row that fills the buffer in front of it with its line break
+# group: [parallel]
+
+statement ok
+SET VARIABLE crlf = chr(13) || chr(10)
+
+# 512 short rows fill the first buffer, a long row and its line break fill the second
+statement ok
+SET VARIABLE two_buffers = repeat('1234;7' || getvariable('crlf'), 512) || repeat('x', 4092) || ';7' ||
+    getvariable('crlf')
+
+# an empty line starts the third buffer
+statement ok
+COPY (SELECT (getvariable('two_buffers') || getvariable('crlf') || '8;9' || getvariable('crlf'))::BLOB)
+    TO '{TEST_DIR}/empty_line_behind_buffer.csv' (FORMAT BLOB)
+
+# three empty lines
+statement ok
+COPY (SELECT (getvariable('two_buffers') || repeat(getvariable('crlf'), 3) || '8;9' || getvariable('crlf'))::BLOB)
+    TO '{TEST_DIR}/empty_lines_behind_buffer.csv' (FORMAT BLOB)
+
+# the empty line ends the file
+statement ok
+COPY (SELECT (getvariable('two_buffers') || getvariable('crlf'))::BLOB)
+    TO '{TEST_DIR}/empty_line_ends_file.csv' (FORMAT BLOB)
+
+# buffers of 16 bytes
+statement ok
+COPY (SELECT ('1;2' || getvariable('crlf') || '1;2' || getvariable('crlf') || '12;3' || getvariable('crlf') ||
+    repeat('x', 12) || ';7' || getvariable('crlf') || getvariable('crlf') || '8;9' || getvariable('crlf'))::BLOB)
+    TO '{TEST_DIR}/empty_line_behind_buffer_16.csv' (FORMAT BLOB)
+
+# one column, the empty line is a row
+statement ok
+COPY (SELECT (repeat('123456' || getvariable('crlf'), 512) || repeat('x', 4094) || getvariable('crlf') ||
+    getvariable('crlf') || '8' || getvariable('crlf'))::BLOB) TO '{TEST_DIR}/empty_line_one_column.csv' (FORMAT BLOB)
+
+# a carriage return alone starts the third buffer
+statement ok
+COPY (SELECT (getvariable('two_buffers') || chr(13) || '8;9' || getvariable('crlf'))::BLOB)
+    TO '{TEST_DIR}/carriage_return_behind_buffer.csv' (FORMAT BLOB)
+
+# one thread waits for the next buffer, with four threads it is usually loaded
+foreach threads 4 1
+
+statement ok
+SET threads={threads}
+
+foreach options parallel=true null_padding=true ignore_errors=true store_rejects=true
+
+query III
+SELECT count(*), count(*) FILTER (a IS NULL AND b IS NULL), count(*) FILTER (a = '8' AND b = '9')
+FROM read_csv('{TEST_DIR}/empty_line_behind_buffer.csv', auto_detect=false, delim=';', quote='', escape='',
+    new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size=4096, {options})
+----
+514	0	1
+
+query III
+SELECT count(*), count(*) FILTER (a IS NULL AND b IS NULL), count(*) FILTER (a = '8' AND b = '9')
+FROM read_csv('{TEST_DIR}/empty_lines_behind_buffer.csv', auto_detect=false, delim=';', quote='', escape='',
+    new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size=4096, {options})
+----
+514	0	1
+
+query II
+SELECT count(*), count(*) FILTER (a IS NULL AND b IS NULL)
+FROM read_csv('{TEST_DIR}/empty_line_ends_file.csv', auto_detect=false, delim=';', quote='', escape='',
+    new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size=4096, {options})
+----
+513	0
+
+query III
+SELECT count(*), count(*) FILTER (a IS NULL AND b IS NULL), count(*) FILTER (a = '8' AND b = '9')
+FROM read_csv('{TEST_DIR}/empty_line_behind_buffer_16.csv', auto_detect=false, delim=';', quote='', escape='',
+    new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size=16, {options})
+----
+5	0	1
+
+# a strict read refuses the carriage return alone as the read in one buffer does
+statement error
+SELECT count(*) FROM read_csv('{TEST_DIR}/carriage_return_behind_buffer.csv', auto_detect=false, delim=';', quote='',
+    escape='', new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size=4096, {options})
+----
+state machine reached an invalid state
+
+endloop
+
+query III
+SELECT count(*), count(*) FILTER (a IS NULL), count(*) FILTER (a = '8')
+FROM read_csv('{TEST_DIR}/empty_line_one_column.csv', auto_detect=false, delim=';', quote='', escape='',
+    new_line='\r\n', header=false, columns={'a': 'VARCHAR'}, buffer_size=4096)
+----
+515	1	1
+
+query III
+SELECT count(*), count(*) FILTER (a IS NULL AND b IS NULL), count(*) FILTER (b = '9')
+FROM read_csv('{TEST_DIR}/carriage_return_behind_buffer.csv', auto_detect=false, delim=';', quote='', escape='',
+    new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, null_padding=true, strict_mode=false,
+    buffer_size=4096)
+----
+514	0	1
+
+endloop
+
+# the empty lines leave no reject
+query I
+SELECT count(*) FROM reject_errors
+----
+0
