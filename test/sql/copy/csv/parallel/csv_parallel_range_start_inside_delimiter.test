@@ -1,0 +1,402 @@
+# name: test/sql/copy/csv/parallel/csv_parallel_range_start_inside_delimiter.test
+# description: A CSV scan range that starts inside a delimiter of several bytes takes the state of the bytes in front
+# group: [parallel]
+
+statement ok
+SET threads=4
+
+statement ok
+SET VARIABLE crlf = chr(13) || chr(10)
+
+# the second buffer starts at the second byte of a delimiter, the quoted value behind it holds a line break
+statement ok
+COPY (SELECT encode(repeat('12||7' || getvariable('crlf'), 584) || '1234567||"a' || getvariable('crlf') || 'b"' ||
+    getvariable('crlf') || repeat('5||6' || getvariable('crlf'), 3))) TO '{TEST_DIR}/delimiter_quote.csv' (FORMAT BLOB)
+
+foreach options parallel=true ignore_errors=true store_rejects=true parallel=false
+
+query II
+SELECT count(*), count(*) FILTER (a = '1234567' AND b = 'a' || getvariable('crlf') || 'b')
+FROM read_csv('{TEST_DIR}/delimiter_quote.csv', auto_detect=false, delim='||', quote='"', escape='"',
+    new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size=4096, {options})
+----
+588	1
+
+endloop
+
+query I
+SELECT count(*) FROM reject_errors
+----
+0
+
+# a range that starts inside a buffer
+query II
+SELECT count(*), count(*) FILTER (a = '1234567' AND b = 'a' || getvariable('crlf') || 'b')
+FROM read_csv('{TEST_DIR}/delimiter_quote.csv', auto_detect=false, delim='||', quote='"', escape='"',
+    new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size=16384, max_line_size=4096)
+----
+588	1
+
+# the dialect is detected
+query II
+SELECT count(*), count(*) FILTER (column0 = 1234567 AND column1 = 'a' || getvariable('crlf') || 'b')
+FROM read_csv('{TEST_DIR}/delimiter_quote.csv', delim='||', header=false, buffer_size=4096)
+----
+588	1
+
+# the range is not the first one behind the file start, the bytes in front of it hold no quote
+statement ok
+COPY (SELECT encode(repeat('12||7' || getvariable('crlf'), 1169) || '12345678||"a' || getvariable('crlf') || 'b"' ||
+    getvariable('crlf') || repeat('5||6' || getvariable('crlf'), 3)))
+    TO '{TEST_DIR}/delimiter_quote_later.csv' (FORMAT BLOB)
+
+foreach options parallel=true ignore_errors=true store_rejects=true parallel=false
+
+query II
+SELECT count(*), count(*) FILTER (a = '12345678' AND b = 'a' || getvariable('crlf') || 'b')
+FROM read_csv('{TEST_DIR}/delimiter_quote_later.csv', auto_detect=false, delim='||', quote='"', escape='"',
+    new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size=4096, {options})
+----
+1173	1
+
+endloop
+
+query I
+SELECT count(*) FROM reject_errors
+----
+0
+
+# the quoted value holds a line that reads as a row
+statement ok
+COPY (SELECT encode(repeat('12||7' || getvariable('crlf'), 584) || '1234567||"a' || getvariable('crlf') || '5||6' ||
+    getvariable('crlf') || 'b"' || getvariable('crlf') || repeat('5||6' || getvariable('crlf'), 3)))
+    TO '{TEST_DIR}/delimiter_quote_row.csv' (FORMAT BLOB)
+
+foreach options parallel=true ignore_errors=true parallel=false
+
+query II
+SELECT count(*), count(*) FILTER (a = '1234567' AND b = concat_ws(getvariable('crlf'), 'a', '5||6', 'b'))
+FROM read_csv('{TEST_DIR}/delimiter_quote_row.csv', auto_detect=false, delim='||', quote='"', escape='"',
+    new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size=4096, {options})
+----
+588	1
+
+endloop
+
+# the value in front of the delimiter is a quoted one with a line break, also right in front of its closing quote
+foreach value 1^34 123^
+
+statement ok
+COPY (SELECT encode(repeat('12||7' || getvariable('crlf'), 584) || '"' ||
+    replace('{value}', '^', getvariable('crlf')) || '"||"a' || getvariable('crlf') || 'b"' || getvariable('crlf') ||
+    repeat('5||6' || getvariable('crlf'), 3))) TO '{TEST_DIR}/delimiter_behind_quoted_line_break.csv' (FORMAT BLOB)
+
+foreach options parallel=true ignore_errors=true parallel=false
+
+query II
+SELECT count(*), count(*) FILTER (a = replace('{value}', '^', getvariable('crlf')) AND length(b) = 4)
+FROM read_csv('{TEST_DIR}/delimiter_behind_quoted_line_break.csv', auto_detect=false, delim='||', quote='"',
+    escape='"', new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size=4096,
+    {options})
+----
+588	1
+
+endloop
+
+endloop
+
+# the quoted value ends with a line break, the rows behind it hold quoted values with line breaks
+statement ok
+COPY (SELECT encode(repeat('12||7' || getvariable('crlf'), 584) || '1234567||"a' || getvariable('crlf') || '"' ||
+    getvariable('crlf') || repeat('5||"x' || getvariable('crlf') || 'y"' || getvariable('crlf'), 3)))
+    TO '{TEST_DIR}/delimiter_quoted_line_break.csv' (FORMAT BLOB)
+
+foreach options parallel=true ignore_errors=true parallel=false
+
+query II
+SELECT count(*), count(*) FILTER (a = '5' AND b = 'x' || getvariable('crlf') || 'y')
+FROM read_csv('{TEST_DIR}/delimiter_quoted_line_break.csv', auto_detect=false, delim='||', quote='"', escape='"',
+    new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size=4096, {options})
+----
+588	3
+
+endloop
+
+statement ok
+COPY (SELECT encode(repeat('12||7' || getvariable('crlf'), 1169) || '12345678||"a' || getvariable('crlf') || '"' ||
+    getvariable('crlf') || repeat('5||"x' || getvariable('crlf') || 'y"' || getvariable('crlf'), 3)))
+    TO '{TEST_DIR}/delimiter_quoted_line_break_later.csv' (FORMAT BLOB)
+
+foreach sizes buffer_size=4096 buffer_size=32768,max_line_size=4096
+
+foreach options parallel=true ignore_errors=true parallel=false
+
+query II
+SELECT count(*), count(*) FILTER (a = '5' AND b = 'x' || getvariable('crlf') || 'y')
+FROM read_csv('{TEST_DIR}/delimiter_quoted_line_break_later.csv', auto_detect=false, delim='||', quote='"',
+    escape='"', new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, {sizes}, {options})
+----
+1173	3
+
+endloop
+
+endloop
+
+# the range starts at the second and at the third byte of a delimiter of three bytes
+foreach first 1234567 123456
+
+statement ok
+COPY (SELECT encode(repeat('12|||7' || getvariable('crlf'), 511) || '{first}|||"a' || getvariable('crlf') || 'b"' ||
+    getvariable('crlf') || repeat('5|||6' || getvariable('crlf'), 3)))
+    TO '{TEST_DIR}/delimiter_three_bytes.csv' (FORMAT BLOB)
+
+foreach options parallel=true ignore_errors=true parallel=false
+
+query II
+SELECT count(*), count(*) FILTER (a = '{first}' AND b = 'a' || getvariable('crlf') || 'b')
+FROM read_csv('{TEST_DIR}/delimiter_three_bytes.csv', auto_detect=false, delim='|||', quote='"', escape='"',
+    new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size=4096, {options})
+----
+515	1
+
+endloop
+
+endloop
+
+# the range starts at the last byte of a delimiter of four bytes
+statement ok
+COPY (SELECT encode(repeat('12||||7' || getvariable('crlf'), 454) || '1234567||||"a' || getvariable('crlf') || 'b"' ||
+    getvariable('crlf') || repeat('5||||6' || getvariable('crlf'), 3)))
+    TO '{TEST_DIR}/delimiter_four_bytes.csv' (FORMAT BLOB)
+
+foreach options parallel=true parallel=false
+
+query II
+SELECT count(*), count(*) FILTER (a = '1234567' AND b = 'a' || getvariable('crlf') || 'b')
+FROM read_csv('{TEST_DIR}/delimiter_four_bytes.csv', auto_detect=false, delim='||||', quote='"', escape='"',
+    new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size=4096, {options})
+----
+458	1
+
+endloop
+
+# delimiters of other bytes in a file with line feeds, the reader has no escape character
+foreach first 1234567 123456
+
+statement ok
+COPY (SELECT encode(repeat('123-=>7' || chr(10), 511) || '{first}-=>"a' || chr(10) || 'b"' || chr(10) ||
+    repeat('5-=>6' || chr(10), 3))) TO '{TEST_DIR}/delimiter_other_bytes.csv' (FORMAT BLOB)
+
+foreach options parallel=true parallel=false
+
+query II
+SELECT count(*), count(*) FILTER (a = '{first}' AND b = 'a' || chr(10) || 'b')
+FROM read_csv('{TEST_DIR}/delimiter_other_bytes.csv', auto_detect=false, delim='-=>', quote='"', escape='',
+    new_line='\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size=4096, {options})
+----
+515	1
+
+endloop
+
+endloop
+
+statement ok
+COPY (SELECT encode(repeat('12-=*>7' || chr(10), 511) || '12345-=*>"a' || chr(10) || 'b"' || chr(10) ||
+    repeat('5-=*>6' || chr(10), 3))) TO '{TEST_DIR}/delimiter_four_other_bytes.csv' (FORMAT BLOB)
+
+foreach options parallel=true parallel=false
+
+query II
+SELECT count(*), count(*) FILTER (a = '12345' AND b = 'a' || chr(10) || 'b')
+FROM read_csv('{TEST_DIR}/delimiter_four_other_bytes.csv', auto_detect=false, delim='-=*>', quote='"', escape='',
+    new_line='\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size=4096, {options})
+----
+515	1
+
+endloop
+
+# an empty value, the range starts at the last byte of its second delimiter and at the byte in front of it
+foreach first 1234567 12345678
+
+statement ok
+COPY (SELECT encode(repeat('1||2||3' || getvariable('crlf'), 454) || '{first}||||"a' || getvariable('crlf') || 'b"' ||
+    getvariable('crlf') || repeat('5||6||7' || getvariable('crlf'), 3)))
+    TO '{TEST_DIR}/delimiter_empty_value.csv' (FORMAT BLOB)
+
+foreach options parallel=true ignore_errors=true parallel=false
+
+query II
+SELECT count(*), count(*) FILTER (a = '{first}' AND b IS NULL AND c = 'a' || getvariable('crlf') || 'b')
+FROM read_csv('{TEST_DIR}/delimiter_empty_value.csv', auto_detect=false, delim='||', quote='"', escape='"',
+    new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR', 'c': 'VARCHAR'}, buffer_size=4096,
+    {options})
+----
+458	1
+
+endloop
+
+endloop
+
+# the bytes of a delimiter at the range start lie inside a quoted value
+statement ok
+COPY (SELECT encode(repeat('12||7' || getvariable('crlf'), 584) || '"123456||x||y"||7' || getvariable('crlf') ||
+    repeat('5||6' || getvariable('crlf'), 3))) TO '{TEST_DIR}/delimiter_inside_quotes.csv' (FORMAT BLOB)
+
+foreach options parallel=true ignore_errors=true parallel=false
+
+query II
+SELECT count(*), count(*) FILTER (a = '123456||x||y' AND b = '7')
+FROM read_csv('{TEST_DIR}/delimiter_inside_quotes.csv', auto_detect=false, delim='||', quote='"', escape='"',
+    new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size=4096, {options})
+----
+588	1
+
+endloop
+
+# the bytes of a delimiter at the range start lie inside a comment
+statement ok
+COPY (SELECT encode(repeat('12||7' || getvariable('crlf'), 584) || '#123456||"a' || getvariable('crlf') ||
+    repeat('5||6' || getvariable('crlf'), 600))) TO '{TEST_DIR}/delimiter_inside_comment.csv' (FORMAT BLOB)
+
+foreach options parallel=true ignore_errors=true parallel=false
+
+query II
+SELECT count(*), count(*) FILTER (a = '5' AND b = '6')
+FROM read_csv('{TEST_DIR}/delimiter_inside_comment.csv', auto_detect=false, delim='||', quote='"', escape='"',
+    new_line='\r\n', comment='#', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size=4096,
+    {options})
+----
+1184	600
+
+endloop
+
+# a row with an error behind the comment is reported
+statement ok
+COPY (SELECT encode(repeat('12||7' || getvariable('crlf'), 584) || '#123456||"a' || getvariable('crlf') || 'b"' ||
+    getvariable('crlf') || repeat('5||6' || getvariable('crlf'), 3)))
+    TO '{TEST_DIR}/delimiter_inside_comment_error_row.csv' (FORMAT BLOB)
+
+foreach options parallel=true parallel=false
+
+statement error
+SELECT count(*)
+FROM read_csv('{TEST_DIR}/delimiter_inside_comment_error_row.csv', auto_detect=false, delim='||', quote='"',
+    escape='"', new_line='\r\n', comment='#', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'},
+    buffer_size=4096, {options})
+----
+Expected Number of Columns: 2 Found: 1
+
+endloop
+
+query I
+SELECT count(*)
+FROM read_csv('{TEST_DIR}/delimiter_inside_comment_error_row.csv', auto_detect=false, delim='||', quote='"',
+    escape='"', new_line='\r\n', comment='#', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'},
+    buffer_size=4096, ignore_errors=true)
+----
+587
+
+# the line of the comment starts inside a quoted value and the comment holds a quote
+statement ok
+COPY (SELECT encode(repeat('12||7' || chr(10), 681) || '"a' || chr(10) || '"||v#"||"a' || chr(10) ||
+    repeat('5||6' || chr(10), 600))) TO '{TEST_DIR}/delimiter_inside_comment_quotes.csv' (FORMAT BLOB)
+
+foreach options parallel=true ignore_errors=true parallel=false
+
+query II
+SELECT count(*), count(*) FILTER (a = '5' AND b = '6')
+FROM read_csv('{TEST_DIR}/delimiter_inside_comment_quotes.csv', auto_detect=false, delim='||', quote='"',
+    escape='"', new_line='\n', comment='#', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'},
+    buffer_size=4096, {options})
+----
+1282	600
+
+endloop
+
+# rows with an error behind that comment are rejected and the row between them is read
+statement ok
+COPY (SELECT encode(repeat('12||7' || chr(10), 681) || '"a' || chr(10) || '"||v#"||"a' || chr(10) || 'bad' ||
+    chr(10) || '5||6' || chr(10) || 'b"' || chr(10) || repeat('7||8' || chr(10), 600)))
+    TO '{TEST_DIR}/delimiter_inside_comment_quotes_error_rows.csv' (FORMAT BLOB)
+
+query II
+SELECT count(*), count(*) FILTER (a = '5' AND b = '6')
+FROM read_csv('{TEST_DIR}/delimiter_inside_comment_quotes_error_rows.csv', auto_detect=false, delim='||',
+    quote='"', escape='"', new_line='\n', comment='#', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'},
+    buffer_size=4096, store_rejects=true)
+----
+1283	1
+
+query I
+SELECT count(*) FROM reject_errors
+----
+2
+
+# a comment that fills a buffer, its line starts in front of the bytes that tell the state of the delimiter
+statement ok
+COPY (SELECT encode(repeat('12||7' || chr(10), 681) || '#' || repeat('x', 4104) || '||"a' || chr(10) || 'bad' ||
+    chr(10) || '5||6' || chr(10) || 'b"' || chr(10) || repeat('7||8' || chr(10), 600)))
+    TO '{TEST_DIR}/delimiter_inside_long_comment.csv' (FORMAT BLOB)
+
+query II
+SELECT count(*), count(*) FILTER (a = '5' AND b = '6')
+FROM read_csv('{TEST_DIR}/delimiter_inside_long_comment.csv', auto_detect=false, delim='||', quote='"', escape='"',
+    new_line='\n', comment='#', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size=4096,
+    store_rejects=true)
+----
+1282	1
+
+query I
+SELECT count(*) FROM reject_errors
+----
+4
+
+# the last row is a quoted value that holds a line with the delimiter at the range start and the bytes of a row
+statement ok
+COPY (SELECT encode(repeat('12||7' || chr(10), 682) || '"a' || chr(10) || '||"||"||""' || chr(10) || '5||6' ||
+    chr(10) || '"')) TO '{TEST_DIR}/delimiter_inside_last_quoted_row.csv' (FORMAT BLOB)
+
+foreach options parallel=true ignore_errors=true parallel=false
+
+query II
+SELECT count(*), count(*) FILTER (a = '5')
+FROM read_csv('{TEST_DIR}/delimiter_inside_last_quoted_row.csv', auto_detect=false, delim='||', quote='"',
+    escape='"', new_line='\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size=4096, {options})
+----
+683	0
+
+endloop
+
+# a row with an error behind that quoted value leaves the bytes of the row inside it
+statement ok
+COPY (SELECT encode(repeat('12||7' || chr(10), 682) || '"a' || chr(10) || '||"||"||""' || chr(10) || '5||6' ||
+    chr(10) || '"' || chr(10) || '"bad"x||7' || chr(10)))
+    TO '{TEST_DIR}/delimiter_inside_quoted_row_error_row.csv' (FORMAT BLOB)
+
+foreach options parallel=true parallel=false
+
+query II
+SELECT count(*), count(*) FILTER (a = '5')
+FROM read_csv('{TEST_DIR}/delimiter_inside_quoted_row_error_row.csv', auto_detect=false, delim='||', quote='"',
+    escape='"', new_line='\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size=4096,
+    ignore_errors=true, {options})
+----
+683	0
+
+endloop
+
+# the byte at the range start is the first one of a value behind a whole delimiter
+statement ok
+COPY (SELECT encode(repeat('12||7' || getvariable('crlf'), 584) || '123456|||"a' || getvariable('crlf') ||
+    repeat('5||6' || getvariable('crlf'), 3))) TO '{TEST_DIR}/delimiter_byte_as_value.csv' (FORMAT BLOB)
+
+foreach options parallel=true parallel=false
+
+query II
+SELECT count(*), count(*) FILTER (a = '123456' AND b = '|"a')
+FROM read_csv('{TEST_DIR}/delimiter_byte_as_value.csv', auto_detect=false, delim='||', quote='', escape='',
+    new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size=4096, {options})
+----
+588	1
+
+endloop

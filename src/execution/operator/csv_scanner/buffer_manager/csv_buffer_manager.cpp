@@ -315,6 +315,32 @@ void CSVBufferManager::ReadBufferEndsUpTo(idx_t buffer_idx, bool through_inexact
 	}
 }
 
+//! Reads CSVBufferEnd::delimiter_state from the last line of the bytes
+static CSVState ReadDelimiterEnd(const char *bytes, const idx_t size, const CSVStateMachine &state_machine) {
+	const auto &delimiter = state_machine.state_machine_options.delimiter.GetValue();
+	if (delimiter.size() == 1 || size == 0 || delimiter.find(bytes[size - 1]) == string::npos) {
+		return CSVState::STANDARD;
+	}
+	idx_t from = size;
+	while (from > 0 && bytes[from - 1] != '\n' && bytes[from - 1] != '\r') {
+		from--;
+	}
+	if (from == 0) {
+		// the line starts in front of the bytes
+		return CSVState::STANDARD;
+	}
+	// the last line break may lie inside a quoted value, a reading that ends inside quotes is left to the search
+	const auto row_end = CSVBufferManager::ReadBufferEnd(bytes, from, size, CSVState::RECORD_SEPARATOR, state_machine);
+	const auto quoted_end = CSVBufferManager::ReadBufferEnd(bytes, from, size, CSVState::QUOTED, state_machine);
+	auto state = row_end.state;
+	if (CSVStates::IsQuotedCurrent(row_end.state)) {
+		state = quoted_end.state;
+	} else if (!CSVStates::IsQuotedCurrent(quoted_end.state) && quoted_end.state != row_end.state) {
+		return CSVState::STANDARD;
+	}
+	return CSVStates::IsDelimiterBytes(state) ? state : CSVState::STANDARD;
+}
+
 CSVBufferEnd CSVBufferManager::ScanBufferEnd(const char *bytes, const idx_t size, const idx_t scan_start,
                                              const CSVStateMachine &state_machine) {
 	vector<CSVState> range_states;
@@ -328,9 +354,10 @@ CSVBufferEnd CSVBufferManager::ScanBufferEnd(const char *bytes, const idx_t size
 	const char escape = options.escape.GetValue();
 	const char quote = options.quote.GetValue();
 	if (!ReadsExactEnds(options)) {
-		// without unquoted escapes the start search needs no more than the last byte
+		// without unquoted escapes the start search needs no more than the last byte and the delimiter state
 		CSVBufferEnd result;
 		result.last_byte = size > 0 ? bytes[size - 1] : '\0';
+		result.delimiter_state = ReadDelimiterEnd(bytes, size, state_machine);
 		result.known = true;
 		result.read = true;
 		return result;
