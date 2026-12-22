@@ -123,9 +123,16 @@ public:
 	optional_ptr<AttachedDatabase> GetRenamedDatabase(const Identifier &name, optional_ptr<AttachedDatabase> attached);
 	shared_ptr<AttachedDatabase> GetReferencedDatabaseOwning(const Identifier &name);
 	AttachedDatabase &UseDatabase(shared_ptr<AttachedDatabase> &database);
+	//! Use the databases of a catalog listing, throws if a listed name refers to another database of the transaction.
+	//! The caller holds the lock of the database manager
+	void UseListedDatabases(vector<shared_ptr<AttachedDatabase>> &databases);
 	void DetachDatabase(AttachedDatabase &database);
 
 private:
+	//! UseDatabase for a caller that holds referenced_database_lock
+	AttachedDatabase &UseDatabaseInternal(shared_ptr<AttachedDatabase> &database);
+	//! The databases in use that the transaction did not detach by current name, only those named `name` if given
+	identifier_map_t<optional_ptr<AttachedDatabase>> GetRenamedDatabases(optional_ptr<const Identifier> name);
 	friend class SecretManager;
 
 	//! Lock to prevent all_transactions and transactions from getting out of sync.

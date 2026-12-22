@@ -98,6 +98,12 @@ shared_ptr<AttachedDatabase> DatabaseManager::GetDatabase(const Identifier &name
 	return GetDatabaseInternal(guard, name);
 }
 
+void DatabaseManager::UseListedDatabases(ClientContext &context, vector<shared_ptr<AttachedDatabase>> &databases) {
+	// the lock protects the names of the databases
+	lock_guard<mutex> guard(databases_lock);
+	MetaTransaction::Get(context).UseListedDatabases(databases);
+}
+
 shared_ptr<AttachedDatabase> DatabaseManager::GetDatabaseInternal(const lock_guard<mutex> &, const Identifier &name) {
 	if (name == SYSTEM_CATALOG) {
 		return system;

@@ -1,0 +1,48 @@
+# name: test/sql/attach/attach_alias_listing_filter.test
+# description: A catalog listing with a filter on the database name leaves the other databases alone
+# group: [attach]
+
+statement ok
+ATTACH '{TEST_DIR}/alias_listing_filter_first.db' AS spare
+
+statement ok
+CREATE TABLE spare.t AS SELECT 1 AS i
+
+statement ok
+ATTACH '{TEST_DIR}/alias_listing_filter_second.db' AS second
+
+statement ok
+CREATE TABLE second.u AS SELECT 2 AS i
+
+statement ok con1
+BEGIN
+
+query II con1
+SELECT (SELECT i FROM spare.t), (SELECT i FROM second.u)
+----
+1	2
+
+statement ok con2
+ALTER DATABASE spare SET ALIAS TO moved
+
+statement ok con2
+ALTER DATABASE second SET ALIAS TO spare
+
+# the scan skips the database whose name means another one here
+query II con1
+SELECT database_name, table_name FROM duckdb_tables() WHERE database_name = 'moved'
+----
+moved	t
+
+query I con1
+SELECT count(*) FROM duckdb_tables() WHERE database_name = 'memory'
+----
+0
+
+statement error con1
+SELECT database_name, table_name FROM duckdb_tables() WHERE database_name = 'spare'
+----
+Database name "spare" was already used by a different database in this transaction
+
+statement ok con1
+ROLLBACK

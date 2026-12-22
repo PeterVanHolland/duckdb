@@ -56,6 +56,8 @@ public:
 	optional_ptr<AttachedDatabase> GetDatabaseOfPlan(ClientContext &context, const Identifier &name,
 	                                                 optional_idx plan_oid, bool &bind_again);
 	shared_ptr<AttachedDatabase> GetDatabase(const Identifier &name);
+	//! Use the databases of a catalog listing in the transaction, see MetaTransaction::UseListedDatabases
+	void UseListedDatabases(ClientContext &context, vector<shared_ptr<AttachedDatabase>> &databases);
 	//! Attach a new database
 	shared_ptr<AttachedDatabase> AttachDatabase(ClientContext &context, AttachInfo &info, AttachOptions &options);
 
