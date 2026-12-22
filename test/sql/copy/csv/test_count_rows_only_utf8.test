@@ -866,3 +866,35 @@ query I
 SELECT count(*) FROM read_csv('{TEST_DIR}/count_utf8_w8_comment.csv', delim=',', comment='#', new_line='\n', quote='"', escape='"', header=false, auto_detect=false, columns={'a':'VARCHAR','b':'VARCHAR','c':'VARCHAR','d':'VARCHAR','e':'VARCHAR','f':'VARCHAR','g':'VARCHAR','h':'VARCHAR'}, ignore_errors=true, parallel=false)
 ----
 195
+
+# first values that fill whole blocks: ASCII blocks around one with an invalid byte (row 40) or a valid character
+# (row 60), and the invalid byte in a second column (row 80), which a count does not validate
+statement ok
+COPY (SELECT string_agg(CASE i WHEN 40 THEN repeat('a', 100) || '\xFF' || repeat('a', 100) || ',b'
+                               WHEN 60 THEN repeat('a', 100) || '\xC3\xA9' || repeat('a', 100) || ',b'
+                               WHEN 80 THEN 'a,' || repeat('b', 100) || '\xFF' || repeat('b', 100)
+                               ELSE 'a' || i || ',b' END || chr(10), '' ORDER BY i)::BLOB
+      FROM range(1, 101) t(i)) TO '{TEST_DIR}/count_rows_utf8_long.csv' (FORMAT BLOB)
+
+statement error
+SELECT count(*) FROM read_csv('{TEST_DIR}/count_rows_utf8_long.csv', delim=',', new_line='\n', quote='"', escape='"', header=false, auto_detect=false, columns={'a':'VARCHAR','b':'VARCHAR'})
+----
+Invalid Input Error: CSV Error on Line: 40
+
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/count_rows_utf8_long.csv', delim=',', new_line='\n', quote='"', escape='"', header=false, auto_detect=false, columns={'a':'VARCHAR','b':'VARCHAR'}, ignore_errors=true)
+----
+99
+
+statement ok
+CREATE OR REPLACE TEMP TABLE r_utf8_long AS SELECT count(*) AS c FROM read_csv('{TEST_DIR}/count_rows_utf8_long.csv', delim=',', new_line='\n', quote='"', escape='"', header=false, auto_detect=false, columns={'a':'VARCHAR','b':'VARCHAR'}, store_rejects=true, rejects_table='rej_utf8_long', rejects_scan='scan_utf8_long')
+
+query I
+SELECT c FROM r_utf8_long
+----
+99
+
+query III
+SELECT line, column_idx, error_type FROM rej_utf8_long ORDER BY ALL
+----
+40	1	INVALID ENCODING
