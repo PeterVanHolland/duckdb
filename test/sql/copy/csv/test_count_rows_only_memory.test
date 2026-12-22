@@ -6,6 +6,10 @@
 statement ok
 COPY (SELECT '"' || repeat('x', 1000) || '\z"' || ',b' AS line FROM range(24000)) TO '{TEST_DIR}/count_escaped_memory.csv' (FORMAT CSV, HEADER false, QUOTE '', DELIMITER '|')
 
+# one scanner reads the whole file and reports its progress at the end, which the progress verification flags as a stall
+statement ok
+SET debug_verify_progress_ignore='STALLED:READ_CSV'
+
 statement ok
 SET memory_limit='12MB'
 
