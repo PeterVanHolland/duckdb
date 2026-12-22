@@ -1314,9 +1314,10 @@ void StringValueScanner::ProcessExtraRow() {
 		state_machine->Transition(states, buffer_handle_ptr[iterator.pos.buffer_pos]);
 		switch (states.states[1]) {
 		case CSVState::INVALID:
+			// the rest of the row is read so that its error is reported with its line
 			result.InvalidState(result);
 			iterator.pos.buffer_pos++;
-			return;
+			break;
 		case CSVState::RECORD_SEPARATOR:
 			if (states.states[0] == CSVState::RECORD_SEPARATOR) {
 				result.EmptyLine(result, iterator.pos.buffer_pos);
