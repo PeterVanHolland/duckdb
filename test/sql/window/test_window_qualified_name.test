@@ -1,0 +1,84 @@
+# name: test/sql/window/test_window_qualified_name.test
+# description: The name of a window function is resolved like the name of a scalar function
+# group: [window]
+
+statement ok
+ATTACH ':memory:' AS wdb;
+
+statement ok
+CREATE TABLE wdb.tv AS SELECT range AS v FROM range(4);
+
+statement ok
+CREATE SCHEMA wdb.s1;
+
+statement ok
+CREATE SCHEMA wdb.s1.s2;
+
+statement ok
+CREATE MACRO wdb.s1.s2.wm(x) AS max(x) + 100;
+
+statement ok
+CREATE MACRO wdb.main.wm(x) AS max(x) + 200;
+
+# a view stores the path of a nested schema without the catalog
+statement ok
+CREATE VIEW wdb.vw AS SELECT wdb.s1.s2.wm(v) OVER () AS m FROM wdb.tv;
+
+query I
+SELECT DISTINCT m FROM wdb.vw;
+----
+103
+
+# a lone qualifier that is a database
+query I
+SELECT DISTINCT wdb.wm(v) OVER () FROM wdb.tv;
+----
+203
+
+statement ok
+USE wdb;
+
+query I
+SELECT DISTINCT s1.s2.wm(v) OVER () FROM tv;
+----
+103
+
+# a lone qualifier that is a schema of the search path and a database
+statement ok
+ATTACH ':memory:' AS other;
+
+statement ok
+CREATE MACRO other.main.wm(x) AS max(x) + 300;
+
+statement ok
+CREATE SCHEMA wdb.other;
+
+statement ok
+CREATE MACRO wdb.other.wm(x) AS max(x) + 400;
+
+query I
+SELECT DISTINCT other.wm(v) OVER () FROM tv;
+----
+403
+
+# an aggregate of MATCH_RECOGNIZE that is computed as a window function
+statement ok
+CREATE SCHEMA wdb.s2;
+
+statement ok
+CREATE MACRO wdb.s2.wm(x) AS max(x) + 500;
+
+query I
+SELECT m FROM tv MATCH_RECOGNIZE (MEASURES wdb.s1.s2.wm(DISTINCT v) AS m PATTERN (A+) DEFINE A AS true);
+----
+103
+
+statement error
+SELECT s1.s2.nosuchfn(v) OVER () FROM tv;
+----
+<REGEX>:Catalog Error.*Aggregate Function with name nosuchfn does not exist.*
+
+statement error
+SELECT nosuch.main.wm(v) OVER () FROM tv;
+----
+<REGEX>:Catalog Error.*"nosuch.main.wm" does not exist because schema "nosuch.main" does not exist.*
