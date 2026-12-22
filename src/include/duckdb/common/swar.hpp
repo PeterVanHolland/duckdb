@@ -60,6 +60,7 @@ struct SwarWord {
 		return static_cast<idx_t>((word * LSB) >> 56);
 #endif
 	}
+
 	//! The number of flagged bytes in a mask
 	static inline idx_t CountFlagged(uint64_t mask) {
 		// every flagged byte has its high bit set, shifted down each byte is a zero or a one
