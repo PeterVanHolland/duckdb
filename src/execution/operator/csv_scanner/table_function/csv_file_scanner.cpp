@@ -111,8 +111,12 @@ void CSVFileScan::SetNamesAndTypes(const vector<Identifier> &names_p, const vect
 
 void CSVFileScan::InitializeFileNamesTypes() {
 	if (column_ids.empty()) {
-		// the columns of this file are irrelevant, the scan only counts rows
+		// This means that the columns from this file are irrelevant, the scan only counts rows.
+		// the first column is validated, it stays in the types although no value of it is stored
+		file_types.emplace_back(LogicalType::VARCHAR);
+		projected_columns.insert(0);
 		only_counts_rows = true;
+		projection_ids.emplace_back(0, 0);
 		return;
 	}
 
@@ -179,8 +183,7 @@ double CSVFileScan::GetProgressInFile(ClientContext &context) {
 		return 100.0;
 	}
 	auto &file_handle = *manager->file_handle;
-	if (file_handle.compression_type == FileCompressionType::GZIP ||
-	    file_handle.compression_type == FileCompressionType::ZSTD) {
+	if (file_handle.compression_type.IsCompressed()) {
 		// compressed file: the file is decompressed ahead of parsing - the progress is the fraction of the file that
 		// was decompressed, times the fraction of the decompressed bytes that was parsed
 		auto decompressed_fraction = file_handle.GetProgress() / static_cast<double>(file_size);

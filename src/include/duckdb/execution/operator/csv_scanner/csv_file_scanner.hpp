@@ -90,9 +90,9 @@ public:
 
 	//! Variables to handle projection pushdown
 	set<idx_t> projected_columns;
-	std::vector<std::pair<idx_t, idx_t>> projection_ids;
-	//! The scan reads no column, it only counts rows (count(*)); the first column is still validated as before
+	//! No column of the file is projected: the scan only counts rows, and validates the first column
 	bool only_counts_rows = false;
+	std::vector<std::pair<idx_t, idx_t>> projection_ids;
 
 	//! Options for this CSV Reader
 	CSVReaderOptions options;
