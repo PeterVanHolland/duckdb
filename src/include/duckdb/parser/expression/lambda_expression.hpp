@@ -51,13 +51,13 @@ public:
 		return expr;
 	}
 
-	//! Whether this is a -> (b ->> c) of a database file with a b that ->> gets no value from, which is how
-	//! DuckDB 2.0.0 stored the chain a -> b ->> c
+	//! Whether this is a -> (b ->> c) of a database file or an export with a b that ->> gets no value from, which is
+	//! how DuckDB 2.0.0 stored the chain a -> b ->> c
 	bool IsStoredChain() const {
 		return stored_chain;
 	}
-	//! Marks such arrows in an info read from a database file or its write-ahead log, in what DuckDB 2.0.0 could
-	//! store there, a view, a macro, a default, a CHECK constraint and the conversion of a column type change
+	//! Marks such arrows in an info read from a database file, its write-ahead log or an export, in what DuckDB 2.0.0
+	//! could store there, a view, a macro, a default, a CHECK constraint and the conversion of a column type change
 	static void MarkStoredChains(ParseInfo &info);
 	//! Returns the chain (a -> b) ->> c of a stored a -> (b ->> c)
 	unique_ptr<ParsedExpression> RestoreStoredChain() const;

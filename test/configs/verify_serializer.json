@@ -28,6 +28,12 @@
       "paths": [
         "test/sql/cte/materialized/cte_buffered_consumer_cycle_demotion.test"
       ]
+    },
+    {
+      "reason": "The mark of a JSON arrow chain that v2.0.0 exported is not serialized with its CREATE statement",
+      "paths": [
+        "test/sql/export/import_json_arrow_chain_v2_0.test"
+      ]
     }
   ]
 }

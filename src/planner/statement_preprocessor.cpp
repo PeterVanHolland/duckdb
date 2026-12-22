@@ -4,6 +4,8 @@
 
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/catalog/catalog_entry/pragma_function_catalog_entry.hpp"
+#include "duckdb/parser/expression/lambda_expression.hpp"
+#include "duckdb/parser/statement/create_statement.hpp"
 #include "duckdb/parser/statement/multi_statement.hpp"
 #include "duckdb/parser/parsed_data/bound_pragma_info.hpp"
 #include "duckdb/function/function.hpp"
@@ -31,6 +33,14 @@ vector<unique_ptr<SQLStatement>> StatementPreprocessor::TryReparsePragma(unique_
 		const auto query_to_reparse = bound_info->function.query(context, parameters);
 		Parser parser(context);
 		parser.ParseQuery(query_to_reparse);
+		if (bound_info->function.name == "import_database") {
+			// DuckDB 2.0.0 exported a JSON arrow chain as it stored it, and an export does not name its release
+			for (auto &reparsed : parser.statements) {
+				if (reparsed->type == StatementType::CREATE_STATEMENT) {
+					LambdaExpression::MarkStoredChains(*reparsed->Cast<CreateStatement>().info);
+				}
+			}
+		}
 		return std::move(parser.statements);
 	}
 	vector<unique_ptr<SQLStatement>> res;
