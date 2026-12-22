@@ -111,8 +111,7 @@ void CSVFileScan::SetNamesAndTypes(const vector<Identifier> &names_p, const vect
 
 void CSVFileScan::InitializeFileNamesTypes() {
 	if (column_ids.empty()) {
-		// This means that the columns from this file are irrelevant, the scan only counts rows.
-		// the first column is validated, it stays in the types although no value of it is stored
+		// This means that the columns from this file are irrelevant, the first one is validated but not stored
 		file_types.emplace_back(LogicalType::VARCHAR);
 		projected_columns.insert(0);
 		only_counts_rows = true;

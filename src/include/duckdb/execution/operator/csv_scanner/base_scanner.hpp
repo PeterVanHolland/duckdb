@@ -15,8 +15,7 @@
 #include "duckdb/common/helper.hpp"
 #include "duckdb/execution/operator/csv_scanner/csv_byte_skipper.hpp"
 
-// the block scan loop's speed depends on where its code starts within a 64 byte line, so the function is aligned; the
-// hooks it calls per structural byte are inlined into it
+// the block scan loop's speed depends on where its code starts within a 64 byte line, so the function is aligned
 #if defined(__GNUC__)
 #define DUCKDB_BLOCK_SCAN_ALIGNED __attribute__((aligned(64)))
 #define DUCKDB_BLOCK_SCAN_INLINE  inline __attribute__((always_inline))
@@ -530,10 +529,7 @@ protected:
 		return below_to & ~((uint64_t(1) << from) - 1);
 	}
 
-	//! The state pair right after the structural byte at `at` (a delimiter when `delimiter`, else a row end), given
-	//! the structural byte `previous` before it in the same block (`none` when there is none, then the pair before
-	//! `last` applies) and whether that previous byte was a delimiter
-	//! `pair_consumed` is false when the line feed of a CRLF row end at `at` is left to the next chunk
+	//! The state pair after the structural byte at `at`, `previous` is the one before it in the block unless `none`
 	CSVStates StatesAfterStructural(const idx_t at, const bool delimiter, const idx_t previous, const bool none,
 	                                const bool previous_delimiter, const idx_t last, const bool pair_consumed) const {
 		CSVStates after;
@@ -544,7 +540,7 @@ protected:
 		after.states[1] =
 		    delimiter ? CSVState::DELIMITER : (block_crlf ? CSVState::CARRIAGE_RETURN : CSVState::RECORD_SEPARATOR);
 		if (!delimiter && block_crlf && pair_consumed) {
-			// the pair after the line feed of the pair
+			// the line feed is consumed too, a full result leaves it to the next chunk
 			after.states[0] = CSVState::CARRIAGE_RETURN;
 			after.states[1] = CSVState::RECORD_SEPARATOR;
 		}
@@ -571,16 +567,13 @@ protected:
 	};
 	CheckedValue checked_value;
 
-	//! The blocks left to the block scan before the next attempt to count rows from masks, and the wait after the
-	//! next attempt that counts nothing, so that a file whose blocks never qualify does not pay for an attempt per
-	//! block
+	//! The blocks left to the block scan before the next attempt to count rows from masks
 	idx_t count_wait = 0;
+	//! The wait after the next attempt that counts nothing
 	idx_t next_count_wait = 0;
 	static constexpr idx_t MAX_COUNT_WAIT = 32;
 
-	//! The state pair after the last structural byte of the counted blocks and the position after that byte, from
-	//! the last two counted blocks with structural bytes; `last` is the hand-over position before the counting. When
-	//! the result is full, a CRLF row end hands over after its carriage return, as the byte path does
+	//! The state pair and the position after the last structural byte of the counted blocks `earlier` and `latest`
 	void StatesAfterCountedBlocks(const CountedBlock &latest, const CountedBlock &earlier, const idx_t last,
 	                              const bool full, CSVStates &after, idx_t &after_pos) const {
 		const uint64_t structural = latest.delimiters | latest.row_ends;
@@ -607,8 +600,7 @@ protected:
 		after_pos = latest.pos + at_bit + (delimiter ? 1 : (block_crlf && !full ? 2 : 1));
 	}
 
-	//! The exact delimiter and row end masks of a block for the row count. False when a carriage return or a line
-	//! feed of a CRLF file does not pair inside the block; the row ends of such a file are the carriage returns
+	//! The delimiter and row end masks of a block, false when a CRLF pair is not complete inside the block
 	bool RowCountBlockMasks(const_data_ptr_t window, const uint8_t row_end_byte, const uint8_t other_byte,
 	                        uint64_t &delimiters, uint64_t &row_ends) const {
 		uint64_t line_feeds;
@@ -627,12 +619,8 @@ protected:
 		return true;
 	}
 
-	//! Counts the rows of the plain 64 byte blocks from `pos` on for a scan that reads no column: a block without a
-	//! quote, a stray row end byte or a non ASCII byte in a first column, whose rows all have the right number of
-	//! fields, no empty line and no line over the maximum size, is counted from its delimiter and row end masks
-	//! without a visit to its other bytes. Stops at the first block or row that needs the byte by byte path and
-	//! leaves `states`, `last` and the result positioned for it. Returns the position reached, which is `pos` when
-	//! nothing was counted; `full` is set when the result is full
+	//! Counts the rows of the plain blocks from `pos` on from their delimiter and row end masks. Stops at the first
+	//! block or row that needs the byte path and returns the position reached, `pos` when nothing was counted
 	template <class T>
 	idx_t CountRowsInPlainBlocks(T &result, idx_t pos, const idx_t to_pos, idx_t &last, bool &full) {
 		const auto buffer = buffer_handle_ptr;
@@ -640,13 +628,11 @@ protected:
 		const idx_t max_line_size = state_machine->options.maximum_line_size.GetValue();
 		const idx_t row_end_bytes = block_crlf ? 2 : 1;
 		if (result.current_errors.IsErrorInLine() || result.quoted_new_line) {
-			// the open row already has an error on record, or a quoted newline waits for the byte path's check of
-			// the next row: the byte path finishes and reports it
+			// the byte path finishes a row with an error on record or behind a quoted newline
 			return pos;
 		}
 		if (result.cur_col_id == 0 && result.last_position.buffer_pos < pos) {
-			// the first value of the open row began before `pos`, in bytes the byte path has not validated yet; the
-			// bytes checked are remembered, so a long value is checked once and not once per block
+			// the open first value began before `pos`: its bytes are looked at once, non ASCII ones are the byte path's
 			if (result.last_position.buffer_idx != iterator.pos.buffer_idx) {
 				return pos;
 			}
@@ -671,11 +657,9 @@ protected:
 		// the row end byte is the carriage return of a pair; a line feed is then the other byte, exact mask needed
 		const uint8_t row_end_byte = block_cr || block_crlf ? '\r' : '\n';
 		const uint8_t other_byte = block_cr || block_crlf ? '\n' : '\r';
-		// the byte besides the quote that a countable block may not hold: the other row end byte, which a CRLF file
-		// has in every pair and checks with the pairs
+		// the byte besides the quote that a countable block may not hold, a CRLF file checks its line feeds as pairs
 		const uint8_t stray_byte = block_crlf ? block_quote : other_byte;
-		// the open row: the fields it has done, its start (the hand-over position, when no field is done yet) and
-		// the row end before it for the line size, when that lies in this buffer
+		// the open row: the fields it has done, its start, and the row end before it when that lies in this buffer
 		idx_t fields_done = result.cur_col_id;
 		idx_t row_start_pos = last;
 		bool have_previous_end = result.current_line_position.end.buffer_idx == iterator.pos.buffer_idx;
@@ -715,11 +699,10 @@ protected:
 				if (!RowCountBlockMasks(window, row_end_byte, other_byte, delimiters, row_ends)) {
 					break;
 				}
-				// a non ASCII byte does so only in a first column, the one column this scan validates. Its bytes run
-				// from every row start (and from the block start, when the open row has no field yet) to the next
-				// structural byte, which the subtraction borrows from
+				// a non ASCII byte does so only in a first column, the one column this scan validates
 				const uint64_t structural = delimiters | row_ends;
 				const uint64_t row_starts = (row_ends << row_end_bytes) | (fields_done == 0 ? 1 : 0);
+				// every row start borrows from the next structural byte, which sets the bits between them
 				const uint64_t first_column = (structural - row_starts) & ~structural;
 				if (first_column != 0 && (SwarBlock::HighBitMask(window) & first_column) != 0) {
 					break;
@@ -735,9 +718,8 @@ protected:
 				pending &= pending - 1;
 				const idx_t fields = fields_done + SwarWord::CountSetBits(delimiters & BitRange(row_start, end)) + 1;
 				const idx_t end_pos = pos + end;
-				// an empty line is a row end at the start of its row; the line size is the byte path's, from the line
-				// break before the row
 				const bool empty_line = fields_done == 0 && end_pos == row_start_pos;
+				// from the line break before the row, as the byte path measures it
 				idx_t line_size;
 				if (have_previous_end) {
 					line_size = end_pos - previous_end;
@@ -767,8 +749,7 @@ protected:
 				lines_read += rows;
 				T::AddCountedRows(result, rows, pos + last_row_end, pos + last_row_end + row_end_bytes);
 			}
-			// the delimiters after the last row end add fields to the open row; a row that reaches the declared width
-			// before its end has surplus fields, which the byte path checks value by value
+			// the byte path checks the surplus fields of a row that reaches the declared width before its end
 			const idx_t trailing_fields = SwarWord::CountSetBits(delimiters & BitRange(row_start, SwarBlock::SIZE));
 			if (fields_done + trailing_fields >= columns) {
 				stop = true;

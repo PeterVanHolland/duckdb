@@ -858,8 +858,7 @@ void StringValueResult::ValidateCountedFirstValue(const char *value_ptr, const i
 }
 
 void StringValueResult::ValidateCountedFirstValue(const idx_t buffer_pos, const bool row_end) {
-	// the raw bytes of the value: the quotes around it and one quote of a doubled pair are ASCII bytes, which do not
-	// change the validity of what is between them
+	// the raw bytes: quotes are ASCII, they do not change the validity of the bytes between them
 	const idx_t begin = last_position.buffer_pos;
 	const idx_t end = buffer_pos - (row_end ? 0 : extra_delimiter_bytes);
 	if (end > begin) {

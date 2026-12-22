@@ -323,8 +323,7 @@ public:
 		return result.projecting_columns && result.cur_col_id < result.number_of_columns &&
 		       !result.projected_columns[result.cur_col_id];
 	}
-	//! Whether the current value is the first one of a row of a scan that only counts rows: it takes the path of a
-	//! value that is read, with its quotes and escapes, up to the point where it would be stored
+	//! Whether the current value is the first of a row that is only counted, which is validated but not stored
 	inline bool IsCountedFirstValue() const {
 		return only_counts_rows && cur_col_id == 0;
 	}
@@ -340,8 +339,7 @@ public:
 	static inline bool CountsRowsOnly(const StringValueResult &result) {
 		return result.only_counts_rows;
 	}
-	//! Adds `rows` complete rows counted from the masks; `row_end` is the position of the last row's end byte and
-	//! `after_row_end` the position after it. Returns true when the result is full
+	//! Adds `rows` complete rows, the last of which ends at `row_end`; returns true when the result is full
 	static inline bool AddCountedRows(StringValueResult &result, const idx_t rows, const idx_t row_end,
 	                                  const idx_t after_row_end);
 	//! How many values to skip with one call, starting with the one that ends at buffer_pos; 0 when that one is read
@@ -356,8 +354,7 @@ public:
 	}
 	//! The bookkeeping of `count` unprojected values, the last one ending at the delimiter at buffer_pos
 	static inline void SkipValues(StringValueResult &result, const idx_t count, const idx_t buffer_pos);
-	//! The first value of a row of a scan that reads no column is validated before the block scan skips it; the
-	//! value ends at buffer_pos, at a delimiter or at the row end
+	//! Validates the first value of a row that is only counted, which ends at buffer_pos, before it is skipped
 	static inline void ValidateSkippedFirstValue(StringValueResult &result, const idx_t buffer_pos,
 	                                             const bool row_end) {
 		D_ASSERT(result.only_counts_rows);

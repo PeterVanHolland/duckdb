@@ -154,8 +154,7 @@ struct SwarBlock {
 		return TransposeBits(transposed);
 	}
 
-	//! Whether a byte of the block has its high bit set or equals `a` or `b`; a byte loop, which the compiler
-	//! vectorizes
+	//! Whether a byte of the block has its high bit set or equals `a` or `b`, in a loop that compilers vectorize
 	static inline bool HasHighBitOrBytes(const_data_ptr_t block, const uint8_t a, const uint8_t b) {
 		uint8_t any = 0;
 		for (idx_t i = 0; i < SIZE; i++) {
@@ -164,8 +163,7 @@ struct SwarBlock {
 		return any != 0;
 	}
 
-	//! The exact bit masks of the bytes of the block equal to `delimiter` and to `row_end`, and with OTHER_MASK to
-	//! `other`; byte loops, which the compiler vectorizes
+	//! The bit masks of the bytes of the block equal to `delimiter`, to `row_end` and, with OTHER_MASK, to `other`
 	template <bool OTHER_MASK>
 	static inline void RowCountMasks(const_data_ptr_t block, const uint8_t delimiter, const uint8_t row_end,
 	                                 const uint8_t other, uint64_t &delimiters, uint64_t &row_ends, uint64_t &others) {
@@ -199,8 +197,7 @@ struct SwarBlock {
 		return (bits & 0x8080808080808080ULL) != 0;
 	}
 
-	//! Whether a byte of the block equals `a` or `b` (`first`), and whether one equals `c`, `d` or `e` (`second`); a
-	//! byte loop, which the compiler vectorizes
+	//! Whether a byte of the block equals `a` or `b` (`first`), and whether one equals `c`, `d` or `e` (`second`)
 	static inline void HasBytes(const_data_ptr_t block, const uint8_t a, const uint8_t b, const uint8_t c,
 	                            const uint8_t d, const uint8_t e, bool &first, bool &second) {
 		uint8_t flags[SIZE];
