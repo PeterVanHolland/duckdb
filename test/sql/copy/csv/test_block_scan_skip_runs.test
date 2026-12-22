@@ -1495,9 +1495,9 @@ h
 query I
 SELECT a FROM read_csv('{DATA_DIR}/csv/block_scan_runs_replay.csv', delim=',', new_line='\r\n', quote='"', escape='"', header=false, auto_detect=false, columns={'a':'VARCHAR','b':'VARCHAR','c':'VARCHAR','d':'VARCHAR','e':'VARCHAR','f':'VARCHAR','g':'VARCHAR','h':'VARCHAR'}) ORDER BY ALL
 ----
- "a
- "a
- "a
+  "a
+  "a
+  "a
 a
 a
 a
@@ -1506,9 +1506,9 @@ a
 query I
 SELECT a FROM read_csv('{DATA_DIR}/csv/block_scan_runs_replay.csv', delim=',', new_line='\r\n', quote='"', escape='"', header=false, auto_detect=false, columns={'a':'VARCHAR','b':'VARCHAR','c':'VARCHAR','d':'VARCHAR','e':'VARCHAR','f':'VARCHAR','g':'VARCHAR','h':'VARCHAR'}, parallel=false) ORDER BY ALL
 ----
- "a
- "a
- "a
+  "a
+  "a
+  "a
 a
 a
 a
@@ -1517,9 +1517,9 @@ a
 query I
 SELECT a FROM read_csv('{DATA_DIR}/csv/block_scan_runs_replay.csv', delim=',', new_line='\r\n', quote='"', escape='"', header=false, auto_detect=false, columns={'a':'VARCHAR','b':'VARCHAR','c':'VARCHAR','d':'VARCHAR','e':'VARCHAR','f':'VARCHAR','g':'VARCHAR','h':'VARCHAR'}, ignore_errors=true) ORDER BY ALL
 ----
- "a
- "a
- "a
+  "a
+  "a
+  "a
 a
 a
 a
@@ -1579,9 +1579,9 @@ h
 query I
 SELECT a FROM read_csv('{DATA_DIR}/csv/block_scan_runs_replay_pipe2.csv', delim='||', new_line='\r\n', quote='"', escape='"', header=false, auto_detect=false, columns={'a':'VARCHAR','b':'VARCHAR','c':'VARCHAR','d':'VARCHAR','e':'VARCHAR','f':'VARCHAR','g':'VARCHAR','h':'VARCHAR'}) ORDER BY ALL
 ----
- "a
- "a
- "a
+  "a
+  "a
+  "a
 a
 a
 a
@@ -1590,9 +1590,9 @@ a
 query I
 SELECT a FROM read_csv('{DATA_DIR}/csv/block_scan_runs_replay_pipe2.csv', delim='||', new_line='\r\n', quote='"', escape='"', header=false, auto_detect=false, columns={'a':'VARCHAR','b':'VARCHAR','c':'VARCHAR','d':'VARCHAR','e':'VARCHAR','f':'VARCHAR','g':'VARCHAR','h':'VARCHAR'}, parallel=false) ORDER BY ALL
 ----
- "a
- "a
- "a
+  "a
+  "a
+  "a
 a
 a
 a
@@ -1601,9 +1601,9 @@ a
 query I
 SELECT a FROM read_csv('{DATA_DIR}/csv/block_scan_runs_replay_pipe2.csv', delim='||', new_line='\r\n', quote='"', escape='"', header=false, auto_detect=false, columns={'a':'VARCHAR','b':'VARCHAR','c':'VARCHAR','d':'VARCHAR','e':'VARCHAR','f':'VARCHAR','g':'VARCHAR','h':'VARCHAR'}, ignore_errors=true) ORDER BY ALL
 ----
- "a
- "a
- "a
+  "a
+  "a
+  "a
 a
 a
 a
