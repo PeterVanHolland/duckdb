@@ -391,7 +391,7 @@ protected:
 		candidates &= ~(((uint64_t(1) << (to - from)) - 1) << (from - pos));
 	}
 
-	//! The delimiter at `at`: `before` is the state before it, `ascii` and `skip` whether its value is ASCII or skipped
+	//! The delimiter at `at`, `before` is the state before it, `ascii` whether the value lies in ASCII blocks
 	template <class T, bool TRACK_ASCII, bool SKIP_RUNS = false, bool COUNT_ROWS = false>
 	DUCKDB_BLOCK_SCAN_INLINE void BlockDelimiter(T &result, const idx_t at, const CSVState before, const bool ascii,
 	                                             const bool skip = false) {
@@ -415,7 +415,7 @@ protected:
 		}
 	}
 
-	//! Skips the value ending at `at` and the next ones of its run in this block, returns where the last one ended
+	//! Skips the value ending at `at` and the next ones of its run in this block, returns the position after them
 	template <class T, bool MULTI_BYTE_DELIMITER, bool COMMENT, bool COUNT_ROWS = false>
 	idx_t BlockDelimiterRun(T &result, const idx_t at, const CSVState before, const idx_t run, const idx_t last,
 	                        uint64_t &candidates, const idx_t pos, const idx_t limit) {
