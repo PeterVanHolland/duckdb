@@ -703,9 +703,20 @@ protected:
 					break;
 				}
 			} else {
-				// a quote or a stray row end byte makes the block the byte path's
-				if (SwarBlock::HasBytes(window, block_quote, stray_byte) ||
-				    !RowCountBlockMasks(window, row_end_byte, other_byte, delimiters, row_ends)) {
+				bool byte_path;
+				bool structural_byte;
+				SwarBlock::HasBytes(window, block_quote, stray_byte, block_delimiter, row_end_byte, other_byte,
+				                    byte_path, structural_byte);
+				if (byte_path) {
+					// a quote or a stray row end byte makes the block the byte path's
+					break;
+				}
+				if (!structural_byte && fields_done > 0 && fields_done < columns) {
+					// the block lies inside a value of a later column, which this scan does not validate
+					pos += SwarBlock::SIZE;
+					continue;
+				}
+				if (!RowCountBlockMasks(window, row_end_byte, other_byte, delimiters, row_ends)) {
 					break;
 				}
 				// a non ASCII byte does so only in a first column, the one column this scan validates. Its bytes run
@@ -714,7 +725,7 @@ protected:
 				const uint64_t structural = delimiters | row_ends;
 				const uint64_t row_starts = (row_ends << row_end_bytes) | (fields_done == 0 ? 1 : 0);
 				const uint64_t first_column = (structural - row_starts) & ~structural;
-				if ((SwarBlock::HighBitMask(window) & first_column) != 0) {
+				if (first_column != 0 && (SwarBlock::HighBitMask(window) & first_column) != 0) {
 					break;
 				}
 			}

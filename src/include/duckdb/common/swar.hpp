@@ -199,13 +199,21 @@ struct SwarBlock {
 		return (bits & 0x8080808080808080ULL) != 0;
 	}
 
-	//! Whether a byte of the block equals `a` or `b`; a byte loop, which the compiler vectorizes
-	static inline bool HasBytes(const_data_ptr_t block, const uint8_t a, const uint8_t b) {
+	//! Whether a byte of the block equals `a` or `b` (`first`), and whether one equals `c`, `d` or `e` (`second`); a
+	//! byte loop, which the compiler vectorizes
+	static inline void HasBytes(const_data_ptr_t block, const uint8_t a, const uint8_t b, const uint8_t c,
+	                            const uint8_t d, const uint8_t e, bool &first, bool &second) {
 		uint8_t flags[SIZE];
 		for (idx_t i = 0; i < SIZE; i++) {
-			flags[i] = block[i] == a || block[i] == b ? 0x80 : 0;
+			flags[i] = static_cast<uint8_t>((block[i] == a || block[i] == b ? 2 : 0) |
+			                                (block[i] == c || block[i] == d || block[i] == e ? 1 : 0));
 		}
-		return HasHighBits(flags);
+		uint64_t bits = 0;
+		for (idx_t i = 0; i < WORDS; i++) {
+			bits |= Load<uint64_t>(const_data_ptr_cast(flags + i * SwarWord::SIZE));
+		}
+		first = (bits & 0x0202020202020202ULL) != 0;
+		second = (bits & 0x0101010101010101ULL) != 0;
 	}
 
 	//! Mask of the bytes matching any pattern plus possibly bytes right above a match, no match is ever missed
