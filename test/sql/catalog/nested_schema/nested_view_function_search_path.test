@@ -73,7 +73,8 @@ statement ok
 CREATE MACRO s.twice(x) AS x * 2;
 
 statement ok
-CREATE VIEW kv AS WITH RECURSIVE r(k, v) USING KEY (k, max(s.twice(v)) AS v) AS (SELECT 1, 1 UNION SELECT 1, 2) SELECT v FROM r;
+CREATE VIEW kv AS WITH RECURSIVE r(k, v) USING KEY (k, max(s.twice(v)) AS v) AS (SELECT 1, 1 UNION SELECT 1, 2)
+SELECT v FROM r;
 
 statement ok
 USE memory;
