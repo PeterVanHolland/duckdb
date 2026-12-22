@@ -1,0 +1,38 @@
+# name: test/sql/export/import_json_arrow_chain_v2_0.test
+# description: JSON arrow chains that v2.0.0 exported as a -> (b ->> c) are imported as the chain
+# group: [export]
+
+require json
+
+# data/storage/json_arrow_chain_export_v2_0_0 is an EXPORT DATABASE of DuckDB v2.0.0, which wrote j->'a'->>'b' as
+# j -> ('a' ->> 'b')
+statement ok
+IMPORT DATABASE '{DATA_DIR}/storage/json_arrow_chain_export_v2_0_0'
+
+# w_outer reads a column without an alias by the name that v2.0.0 gave it
+query ITTT
+SELECT k, x, (SELECT x FROM v_json_key WHERE k = v.k), (SELECT x FROM w_outer WHERE k = v.k) FROM v_index v ORDER BY k
+----
+1	p	10	x1
+2	q	20	x2
+
+query ITT
+SELECT k, total2024(j), (SELECT x FROM keys() WHERE k = o.k) FROM o ORDER BY k
+----
+1	10	x1
+2	20	x2
+
+# a default and a CHECK constraint
+statement ok
+INSERT INTO d (k) VALUES (1)
+
+query IT
+SELECT k, x FROM d
+----
+1	dflt
+
+# a statement keeps its parentheses
+statement error
+SELECT j -> ('a' ->> 'b') FROM o
+----
+Malformed JSON
