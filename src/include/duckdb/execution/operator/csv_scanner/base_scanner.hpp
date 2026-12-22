@@ -529,7 +529,7 @@ protected:
 		return below_to & ~((uint64_t(1) << from) - 1);
 	}
 
-	//! The state pair after the structural byte at `at`, `previous` is the one before it in the block unless `none`
+	//! The state pair after the structural byte at `at`; the one before it is at `previous`, or before `last` if `none`
 	CSVStates StatesAfterStructural(const idx_t at, const bool delimiter, const idx_t previous, const bool none,
 	                                const bool previous_delimiter, const idx_t last, const bool pair_consumed) const {
 		CSVStates after;
@@ -1076,7 +1076,7 @@ protected:
 		skipper.SetBuffer(*cur_buffer_handle);
 		while (iterator.pos.buffer_pos < to_pos) {
 			if (T::BLOCK_SCAN && block_scan && BlockScanPossible(result)) {
-				// a scan that reads no column counts rows and has no value to validate
+				// a scan that only counts rows stores no string, so it does not track ASCII blocks
 				const bool full =
 				    T::CountsRowsOnly(result) ? ProcessBlocksOfDialect<T, false, true, true>(result, to_pos)
 				    : T::TracksAscii(result)
