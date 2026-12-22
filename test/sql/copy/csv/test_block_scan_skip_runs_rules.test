@@ -1,0 +1,864 @@
+# name: test/sql/copy/csv/test_block_scan_skip_runs_rules.test
+# description: Runs of unprojected columns are skipped under the parsing rule options with the results of a value by value scan
+# group: [csv]
+
+# rows of one to eleven values in a file of eight columns: the run behind a and in front of h ends before, at and
+# behind the declared width
+statement ok
+COPY (SELECT from_hex('61302c62302c63302c64302c65302c66302c67302c68300a61312c62312c63312c64312c65312c66312c67312c68312c78310a61322c62322c63322c64322c65322c66322c67322c68320a61332c62332c63332c64332c65332c66332c67332c68332c78332c79332c7a330a61342c62342c63340a61352c62352c63352c64352c65352c66352c67352c68350a61360a61372c62372c63372c64372c65372c66372c67372c68372c78372c79370a61382c62382c63382c64382c65382c66382c67382c68380a61392c62392c63392c64392c65392c66392c67392c68390a6131302c6231300a6131312c6231312c6331312c6431312c6531312c6631312c6731312c6831310a6131322c6231322c6331322c6431322c6531322c6631322c6731322c6831320a6131332c6231332c6331332c6431332c6531332c6631332c6731332c6831332c7831330a6131342c6231342c6331342c6431342c6531342c6631342c6731342c6831340a6131352c6231352c6331352c6431352c6531352c6631352c6731352c6831352c7831352c7931352c7a31350a6131362c6231362c6331360a6131372c6231372c6331372c6431372c6531372c6631372c6731372c6831370a6131380a6131392c6231392c6331392c6431392c6531392c6631392c6731392c6831392c7831392c7931390a6132302c6232302c6332302c6432302c6532302c6632302c6732302c6832300a6132312c6232312c6332312c6432312c6532312c6632312c6732312c6832310a6132322c6232320a6132332c6232332c6332332c6432332c6532332c6632332c6732332c6832330a6132342c6232342c6332342c6432342c6532342c6632342c6732342c6832340a6132352c6232352c6332352c6432352c6532352c6632352c6732352c6832352c7832350a6132362c6232362c6332362c6432362c6532362c6632362c6732362c6832360a6132372c6232372c6332372c6432372c6532372c6632372c6732372c6832372c7832372c7932372c7a32370a6132382c6232382c6332380a6132392c6232392c6332392c6432392c6532392c6632392c6732392c6832390a6133300a6133312c6233312c6333312c6433312c6533312c6633312c6733312c6833312c7833312c7933310a6133322c6233322c6333322c6433322c6533322c6633322c6733322c6833320a6133332c6233332c6333332c6433332c6533332c6633332c6733332c6833330a6133342c6233340a6133352c6233352c6333352c6433352c6533352c6633352c6733352c6833350a')) TO '{TEST_DIR}/runs_width.csv' (FORMAT BLOB)
+
+query I
+SELECT a FROM read_csv('{TEST_DIR}/runs_width.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR', 'c': 'VARCHAR', 'd': 'VARCHAR', 'e': 'VARCHAR', 'f': 'VARCHAR', 'g': 'VARCHAR', 'h': 'VARCHAR'}, delim=',', quote='"', escape='"', new_line='\n', column_count_mismatch='pad', ignore_errors=true) ORDER BY ALL
+----
+a0
+a10
+a11
+a12
+a14
+a16
+a17
+a18
+a2
+a20
+a21
+a22
+a23
+a24
+a26
+a28
+a29
+a30
+a32
+a33
+a34
+a35
+a4
+a5
+a6
+a8
+a9
+
+query I
+SELECT h FROM read_csv('{TEST_DIR}/runs_width.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR', 'c': 'VARCHAR', 'd': 'VARCHAR', 'e': 'VARCHAR', 'f': 'VARCHAR', 'g': 'VARCHAR', 'h': 'VARCHAR'}, delim=',', quote='"', escape='"', new_line='\n', column_count_mismatch='pad', ignore_errors=true) ORDER BY ALL
+----
+h0
+h11
+h12
+h14
+h17
+h2
+h20
+h21
+h23
+h24
+h26
+h29
+h32
+h33
+h35
+h5
+h8
+h9
+NULL
+NULL
+NULL
+NULL
+NULL
+NULL
+NULL
+NULL
+NULL
+
+query II
+SELECT a, h FROM read_csv('{TEST_DIR}/runs_width.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR', 'c': 'VARCHAR', 'd': 'VARCHAR', 'e': 'VARCHAR', 'f': 'VARCHAR', 'g': 'VARCHAR', 'h': 'VARCHAR'}, delim=',', quote='"', escape='"', new_line='\n', column_count_mismatch='pad', ignore_errors=true) ORDER BY ALL
+----
+a0	h0
+a10	NULL
+a11	h11
+a12	h12
+a14	h14
+a16	NULL
+a17	h17
+a18	NULL
+a2	h2
+a20	h20
+a21	h21
+a22	NULL
+a23	h23
+a24	h24
+a26	h26
+a28	NULL
+a29	h29
+a30	NULL
+a32	h32
+a33	h33
+a34	NULL
+a35	h35
+a4	NULL
+a5	h5
+a6	NULL
+a8	h8
+a9	h9
+
+query I
+SELECT c FROM read_csv('{TEST_DIR}/runs_width.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR', 'c': 'VARCHAR', 'd': 'VARCHAR', 'e': 'VARCHAR', 'f': 'VARCHAR', 'g': 'VARCHAR', 'h': 'VARCHAR'}, delim=',', quote='"', escape='"', new_line='\n', column_count_mismatch='pad', ignore_errors=true) ORDER BY ALL
+----
+c0
+c11
+c12
+c14
+c16
+c17
+c2
+c20
+c21
+c23
+c24
+c26
+c28
+c29
+c32
+c33
+c35
+c4
+c5
+c8
+c9
+NULL
+NULL
+NULL
+NULL
+NULL
+NULL
+
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/runs_width.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR', 'c': 'VARCHAR', 'd': 'VARCHAR', 'e': 'VARCHAR', 'f': 'VARCHAR', 'g': 'VARCHAR', 'h': 'VARCHAR'}, delim=',', quote='"', escape='"', new_line='\n', column_count_mismatch='pad', ignore_errors=true)
+----
+27
+
+query I
+SELECT a FROM read_csv('{TEST_DIR}/runs_width.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR', 'c': 'VARCHAR', 'd': 'VARCHAR', 'e': 'VARCHAR', 'f': 'VARCHAR', 'g': 'VARCHAR', 'h': 'VARCHAR'}, delim=',', quote='"', escape='"', new_line='\n', column_count_mismatch='truncate', ignore_errors=true) ORDER BY ALL
+----
+a0
+a1
+a11
+a12
+a13
+a14
+a15
+a17
+a19
+a2
+a20
+a21
+a23
+a24
+a25
+a26
+a27
+a29
+a3
+a31
+a32
+a33
+a35
+a5
+a7
+a8
+a9
+
+query I
+SELECT h FROM read_csv('{TEST_DIR}/runs_width.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR', 'c': 'VARCHAR', 'd': 'VARCHAR', 'e': 'VARCHAR', 'f': 'VARCHAR', 'g': 'VARCHAR', 'h': 'VARCHAR'}, delim=',', quote='"', escape='"', new_line='\n', column_count_mismatch='truncate', ignore_errors=true) ORDER BY ALL
+----
+h0
+h1
+h11
+h12
+h13
+h14
+h15
+h17
+h19
+h2
+h20
+h21
+h23
+h24
+h25
+h26
+h27
+h29
+h3
+h31
+h32
+h33
+h35
+h5
+h7
+h8
+h9
+
+query II
+SELECT a, h FROM read_csv('{TEST_DIR}/runs_width.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR', 'c': 'VARCHAR', 'd': 'VARCHAR', 'e': 'VARCHAR', 'f': 'VARCHAR', 'g': 'VARCHAR', 'h': 'VARCHAR'}, delim=',', quote='"', escape='"', new_line='\n', column_count_mismatch='truncate', ignore_errors=true) ORDER BY ALL
+----
+a0	h0
+a1	h1
+a11	h11
+a12	h12
+a13	h13
+a14	h14
+a15	h15
+a17	h17
+a19	h19
+a2	h2
+a20	h20
+a21	h21
+a23	h23
+a24	h24
+a25	h25
+a26	h26
+a27	h27
+a29	h29
+a3	h3
+a31	h31
+a32	h32
+a33	h33
+a35	h35
+a5	h5
+a7	h7
+a8	h8
+a9	h9
+
+query I
+SELECT c FROM read_csv('{TEST_DIR}/runs_width.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR', 'c': 'VARCHAR', 'd': 'VARCHAR', 'e': 'VARCHAR', 'f': 'VARCHAR', 'g': 'VARCHAR', 'h': 'VARCHAR'}, delim=',', quote='"', escape='"', new_line='\n', column_count_mismatch='truncate', ignore_errors=true) ORDER BY ALL
+----
+c0
+c1
+c11
+c12
+c13
+c14
+c15
+c17
+c19
+c2
+c20
+c21
+c23
+c24
+c25
+c26
+c27
+c29
+c3
+c31
+c32
+c33
+c35
+c5
+c7
+c8
+c9
+
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/runs_width.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR', 'c': 'VARCHAR', 'd': 'VARCHAR', 'e': 'VARCHAR', 'f': 'VARCHAR', 'g': 'VARCHAR', 'h': 'VARCHAR'}, delim=',', quote='"', escape='"', new_line='\n', column_count_mismatch='truncate', ignore_errors=true)
+----
+27
+
+query I
+SELECT a FROM read_csv('{TEST_DIR}/runs_width.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR', 'c': 'VARCHAR', 'd': 'VARCHAR', 'e': 'VARCHAR', 'f': 'VARCHAR', 'g': 'VARCHAR', 'h': 'VARCHAR'}, delim=',', quote='"', escape='"', new_line='\n', column_count_mismatch='pad_and_truncate', ignore_errors=true) ORDER BY ALL
+----
+a0
+a1
+a10
+a11
+a12
+a13
+a14
+a15
+a16
+a17
+a18
+a19
+a2
+a20
+a21
+a22
+a23
+a24
+a25
+a26
+a27
+a28
+a29
+a3
+a30
+a31
+a32
+a33
+a34
+a35
+a4
+a5
+a6
+a7
+a8
+a9
+
+query I
+SELECT h FROM read_csv('{TEST_DIR}/runs_width.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR', 'c': 'VARCHAR', 'd': 'VARCHAR', 'e': 'VARCHAR', 'f': 'VARCHAR', 'g': 'VARCHAR', 'h': 'VARCHAR'}, delim=',', quote='"', escape='"', new_line='\n', column_count_mismatch='pad_and_truncate', ignore_errors=true) ORDER BY ALL
+----
+h0
+h1
+h11
+h12
+h13
+h14
+h15
+h17
+h19
+h2
+h20
+h21
+h23
+h24
+h25
+h26
+h27
+h29
+h3
+h31
+h32
+h33
+h35
+h5
+h7
+h8
+h9
+NULL
+NULL
+NULL
+NULL
+NULL
+NULL
+NULL
+NULL
+NULL
+
+query II
+SELECT a, h FROM read_csv('{TEST_DIR}/runs_width.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR', 'c': 'VARCHAR', 'd': 'VARCHAR', 'e': 'VARCHAR', 'f': 'VARCHAR', 'g': 'VARCHAR', 'h': 'VARCHAR'}, delim=',', quote='"', escape='"', new_line='\n', column_count_mismatch='pad_and_truncate', ignore_errors=true) ORDER BY ALL
+----
+a0	h0
+a1	h1
+a10	NULL
+a11	h11
+a12	h12
+a13	h13
+a14	h14
+a15	h15
+a16	NULL
+a17	h17
+a18	NULL
+a19	h19
+a2	h2
+a20	h20
+a21	h21
+a22	NULL
+a23	h23
+a24	h24
+a25	h25
+a26	h26
+a27	h27
+a28	NULL
+a29	h29
+a3	h3
+a30	NULL
+a31	h31
+a32	h32
+a33	h33
+a34	NULL
+a35	h35
+a4	NULL
+a5	h5
+a6	NULL
+a7	h7
+a8	h8
+a9	h9
+
+query I
+SELECT c FROM read_csv('{TEST_DIR}/runs_width.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR', 'c': 'VARCHAR', 'd': 'VARCHAR', 'e': 'VARCHAR', 'f': 'VARCHAR', 'g': 'VARCHAR', 'h': 'VARCHAR'}, delim=',', quote='"', escape='"', new_line='\n', column_count_mismatch='pad_and_truncate', ignore_errors=true) ORDER BY ALL
+----
+c0
+c1
+c11
+c12
+c13
+c14
+c15
+c16
+c17
+c19
+c2
+c20
+c21
+c23
+c24
+c25
+c26
+c27
+c28
+c29
+c3
+c31
+c32
+c33
+c35
+c4
+c5
+c7
+c8
+c9
+NULL
+NULL
+NULL
+NULL
+NULL
+NULL
+
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/runs_width.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR', 'c': 'VARCHAR', 'd': 'VARCHAR', 'e': 'VARCHAR', 'f': 'VARCHAR', 'g': 'VARCHAR', 'h': 'VARCHAR'}, delim=',', quote='"', escape='"', new_line='\n', column_count_mismatch='pad_and_truncate', ignore_errors=true)
+----
+36
+
+# rows that end with every line break, read with lists of the line breaks that end a record
+statement ok
+COPY (SELECT from_hex('61302c62302c63302c64302c65302c66302c67302c68300a61312c62312c63312c64312c65312c66312c67312c68310d0a61322c62322c63322c64322c65322c66322c67322c68320d61332c62332c63332c64332c65332c66332c67332c68330a61342c62342c63342c64342c65342c66342c67342c68340d0a61352c62352c63352c64352c65352c66352c67352c68350a61362c62362c63362c64362c65362c66362c67362c68360d0a61372c62372c63372c64372c65372c66372c67372c68370d61382c62382c63382c64382c65382c66382c67382c68380a61392c62392c63392c64392c65392c66392c67392c68390d0a6131302c6231302c6331302c6431302c6531302c6631302c6731302c6831300a6131312c6231312c6331312c6431312c6531312c6631312c6731312c6831310d0a6131322c6231322c6331322c6431322c6531322c6631322c6731322c6831320d6131332c6231332c6331332c6431332c6531332c6631332c6731332c6831330a6131342c6231342c6331342c6431342c6531342c6631342c6731342c6831340d0a6131352c6231352c6331352c6431352c6531352c6631352c6731352c6831350a6131362c6231362c6331362c6431362c6531362c6631362c6731362c6831360d0a6131372c6231372c6331372c6431372c6531372c6631372c6731372c6831370d6131382c6231382c6331382c6431382c6531382c6631382c6731382c6831380a6131392c6231392c6331392c6431392c6531392c6631392c6731392c6831390d0a6132302c6232302c6332302c6432302c6532302c6632302c6732302c6832300a6132312c6232312c6332312c6432312c6532312c6632312c6732312c6832310d0a6132322c6232322c6332322c6432322c6532322c6632322c6732322c6832320d6132332c6232332c6332332c6432332c6532332c6632332c6732332c6832330a6132342c6232342c6332342c6432342c6532342c6632342c6732342c6832340d0a6132352c6232352c6332352c6432352c6532352c6632352c6732352c6832350a6132362c6232362c6332362c6432362c6532362c6632362c6732362c6832360d0a6132372c6232372c6332372c6432372c6532372c6632372c6732372c6832370d6132382c6232382c6332382c6432382c6532382c6632382c6732382c6832380a6132392c6232392c6332392c6432392c6532392c6632392c6732392c6832390d0a')) TO '{TEST_DIR}/runs_breaks.csv' (FORMAT BLOB)
+
+query I
+SELECT a FROM read_csv('{TEST_DIR}/runs_breaks.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR', 'c': 'VARCHAR', 'd': 'VARCHAR', 'e': 'VARCHAR', 'f': 'VARCHAR', 'g': 'VARCHAR', 'h': 'VARCHAR'}, delim=',', quote='"', escape='"', new_line=['\n', '\r', '\r\n'], column_count_mismatch='pad_and_truncate', parallel=false) ORDER BY ALL
+----
+a0
+a1
+a10
+a11
+a12
+a13
+a14
+a15
+a16
+a17
+a18
+a19
+a2
+a20
+a21
+a22
+a23
+a24
+a25
+a26
+a27
+a28
+a29
+a3
+a4
+a5
+a6
+a7
+a8
+a9
+
+query I
+SELECT h FROM read_csv('{TEST_DIR}/runs_breaks.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR', 'c': 'VARCHAR', 'd': 'VARCHAR', 'e': 'VARCHAR', 'f': 'VARCHAR', 'g': 'VARCHAR', 'h': 'VARCHAR'}, delim=',', quote='"', escape='"', new_line=['\n', '\r', '\r\n'], column_count_mismatch='pad_and_truncate', parallel=false) ORDER BY ALL
+----
+h0
+h1
+h10
+h11
+h12
+h13
+h14
+h15
+h16
+h17
+h18
+h19
+h2
+h20
+h21
+h22
+h23
+h24
+h25
+h26
+h27
+h28
+h29
+h3
+h4
+h5
+h6
+h7
+h8
+h9
+
+query II
+SELECT a, h FROM read_csv('{TEST_DIR}/runs_breaks.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR', 'c': 'VARCHAR', 'd': 'VARCHAR', 'e': 'VARCHAR', 'f': 'VARCHAR', 'g': 'VARCHAR', 'h': 'VARCHAR'}, delim=',', quote='"', escape='"', new_line=['\n', '\r', '\r\n'], column_count_mismatch='pad_and_truncate', parallel=false) ORDER BY ALL
+----
+a0	h0
+a1	h1
+a10	h10
+a11	h11
+a12	h12
+a13	h13
+a14	h14
+a15	h15
+a16	h16
+a17	h17
+a18	h18
+a19	h19
+a2	h2
+a20	h20
+a21	h21
+a22	h22
+a23	h23
+a24	h24
+a25	h25
+a26	h26
+a27	h27
+a28	h28
+a29	h29
+a3	h3
+a4	h4
+a5	h5
+a6	h6
+a7	h7
+a8	h8
+a9	h9
+
+query I
+SELECT c FROM read_csv('{TEST_DIR}/runs_breaks.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR', 'c': 'VARCHAR', 'd': 'VARCHAR', 'e': 'VARCHAR', 'f': 'VARCHAR', 'g': 'VARCHAR', 'h': 'VARCHAR'}, delim=',', quote='"', escape='"', new_line=['\n', '\r', '\r\n'], column_count_mismatch='pad_and_truncate', parallel=false) ORDER BY ALL
+----
+c0
+c1
+c10
+c11
+c12
+c13
+c14
+c15
+c16
+c17
+c18
+c19
+c2
+c20
+c21
+c22
+c23
+c24
+c25
+c26
+c27
+c28
+c29
+c3
+c4
+c5
+c6
+c7
+c8
+c9
+
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/runs_breaks.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR', 'c': 'VARCHAR', 'd': 'VARCHAR', 'e': 'VARCHAR', 'f': 'VARCHAR', 'g': 'VARCHAR', 'h': 'VARCHAR'}, delim=',', quote='"', escape='"', new_line=['\n', '\r', '\r\n'], column_count_mismatch='pad_and_truncate', parallel=false)
+----
+30
+
+statement error
+SELECT a FROM read_csv('{TEST_DIR}/runs_breaks.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR', 'c': 'VARCHAR', 'd': 'VARCHAR', 'e': 'VARCHAR', 'f': 'VARCHAR', 'g': 'VARCHAR', 'h': 'VARCHAR'}, delim=',', quote='"', escape='"', new_line=['\n', '\r\n'], column_count_mismatch='pad_and_truncate', parallel=false) ORDER BY ALL
+----
+Invalid Input Error: The CSV Parser state machine reached an invalid state.
+
+statement error
+SELECT h FROM read_csv('{TEST_DIR}/runs_breaks.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR', 'c': 'VARCHAR', 'd': 'VARCHAR', 'e': 'VARCHAR', 'f': 'VARCHAR', 'g': 'VARCHAR', 'h': 'VARCHAR'}, delim=',', quote='"', escape='"', new_line=['\n', '\r\n'], column_count_mismatch='pad_and_truncate', parallel=false) ORDER BY ALL
+----
+Invalid Input Error: The CSV Parser state machine reached an invalid state.
+
+statement error
+SELECT a, h FROM read_csv('{TEST_DIR}/runs_breaks.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR', 'c': 'VARCHAR', 'd': 'VARCHAR', 'e': 'VARCHAR', 'f': 'VARCHAR', 'g': 'VARCHAR', 'h': 'VARCHAR'}, delim=',', quote='"', escape='"', new_line=['\n', '\r\n'], column_count_mismatch='pad_and_truncate', parallel=false) ORDER BY ALL
+----
+Invalid Input Error: The CSV Parser state machine reached an invalid state.
+
+statement error
+SELECT c FROM read_csv('{TEST_DIR}/runs_breaks.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR', 'c': 'VARCHAR', 'd': 'VARCHAR', 'e': 'VARCHAR', 'f': 'VARCHAR', 'g': 'VARCHAR', 'h': 'VARCHAR'}, delim=',', quote='"', escape='"', new_line=['\n', '\r\n'], column_count_mismatch='pad_and_truncate', parallel=false) ORDER BY ALL
+----
+Invalid Input Error: The CSV Parser state machine reached an invalid state.
+
+statement error
+SELECT count(*) FROM read_csv('{TEST_DIR}/runs_breaks.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR', 'c': 'VARCHAR', 'd': 'VARCHAR', 'e': 'VARCHAR', 'f': 'VARCHAR', 'g': 'VARCHAR', 'h': 'VARCHAR'}, delim=',', quote='"', escape='"', new_line=['\n', '\r\n'], column_count_mismatch='pad_and_truncate', parallel=false)
+----
+Invalid Input Error: The CSV Parser state machine reached an invalid state.
+
+statement error
+SELECT a FROM read_csv('{TEST_DIR}/runs_breaks.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR', 'c': 'VARCHAR', 'd': 'VARCHAR', 'e': 'VARCHAR', 'f': 'VARCHAR', 'g': 'VARCHAR', 'h': 'VARCHAR'}, delim=',', quote='"', escape='"', new_line='\n', column_count_mismatch='pad_and_truncate', parallel=false) ORDER BY ALL
+----
+Invalid Input Error: The CSV Parser state machine reached an invalid state.
+
+statement error
+SELECT h FROM read_csv('{TEST_DIR}/runs_breaks.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR', 'c': 'VARCHAR', 'd': 'VARCHAR', 'e': 'VARCHAR', 'f': 'VARCHAR', 'g': 'VARCHAR', 'h': 'VARCHAR'}, delim=',', quote='"', escape='"', new_line='\n', column_count_mismatch='pad_and_truncate', parallel=false) ORDER BY ALL
+----
+Invalid Input Error: The CSV Parser state machine reached an invalid state.
+
+statement error
+SELECT a, h FROM read_csv('{TEST_DIR}/runs_breaks.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR', 'c': 'VARCHAR', 'd': 'VARCHAR', 'e': 'VARCHAR', 'f': 'VARCHAR', 'g': 'VARCHAR', 'h': 'VARCHAR'}, delim=',', quote='"', escape='"', new_line='\n', column_count_mismatch='pad_and_truncate', parallel=false) ORDER BY ALL
+----
+Invalid Input Error: The CSV Parser state machine reached an invalid state.
+
+statement error
+SELECT c FROM read_csv('{TEST_DIR}/runs_breaks.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR', 'c': 'VARCHAR', 'd': 'VARCHAR', 'e': 'VARCHAR', 'f': 'VARCHAR', 'g': 'VARCHAR', 'h': 'VARCHAR'}, delim=',', quote='"', escape='"', new_line='\n', column_count_mismatch='pad_and_truncate', parallel=false) ORDER BY ALL
+----
+Invalid Input Error: The CSV Parser state machine reached an invalid state.
+
+statement error
+SELECT count(*) FROM read_csv('{TEST_DIR}/runs_breaks.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR', 'c': 'VARCHAR', 'd': 'VARCHAR', 'e': 'VARCHAR', 'f': 'VARCHAR', 'g': 'VARCHAR', 'h': 'VARCHAR'}, delim=',', quote='"', escape='"', new_line='\n', column_count_mismatch='pad_and_truncate', parallel=false)
+----
+Invalid Input Error: The CSV Parser state machine reached an invalid state.
+
+# quoted values inside a run, one with text behind its closing quote, one with a line break, and a last value that the end
+# of the file leaves open
+statement ok
+COPY (SELECT from_hex('61302c62302c63302c64302c65302c66302c67302c68300a61312c62312c63312c64312c65312c66312c67312c68310a61322c62322c22632c32222c64322c65322c66322c67322c68320a61332c62332c63332c64332c65332c66332c67332c68330a61342c62342c63342c64342c65342c66342c67342c68340a61352c2262222235222c63352c64352c65352c66352c67352c68350a61362c62362c63362c64362c65362c66362c67362c68360a61372c62372c63372c64372c65372c66372c67372c68370a61382c62382c63382c64382c65382c66382c226722782c68380a2261222c62392c63392c64392c65392c66392c67392c68390a6131302c6231302c6331302c6431302c6531302c6631302c6731302c6831300a6131312c6231312c6331312c6431312c6531312c6631312c6731312c6831310a6131322c6231322c6331322c6431322c6531322c6631322c6731322c6831320a6131332c6231332c6331332c6431332c6531332c6631332c6731332c6831330a6131342c6231342c6331342c22640a3134222c6531342c6631342c6731342c6831340a6131352c6231352c6331352c6431352c6531352c6631352c6731352c6831350a6131362c6231362c6331362c6431362c6531362c6631362c6731362c22683136')) TO '{TEST_DIR}/runs_quotes.csv' (FORMAT BLOB)
+
+query I
+SELECT a FROM read_csv('{TEST_DIR}/runs_quotes.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR', 'c': 'VARCHAR', 'd': 'VARCHAR', 'e': 'VARCHAR', 'f': 'VARCHAR', 'g': 'VARCHAR', 'h': 'VARCHAR'}, delim=',', quote='"', escape='"', new_line='\n', unescaped_quote='ignore', unterminated_quote='value', escape_mode='anywhere') ORDER BY ALL
+----
+a
+a0
+a1
+a10
+a11
+a12
+a13
+a14
+a15
+a16
+a2
+a3
+a4
+a5
+a6
+a7
+a8
+
+query I
+SELECT h FROM read_csv('{TEST_DIR}/runs_quotes.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR', 'c': 'VARCHAR', 'd': 'VARCHAR', 'e': 'VARCHAR', 'f': 'VARCHAR', 'g': 'VARCHAR', 'h': 'VARCHAR'}, delim=',', quote='"', escape='"', new_line='\n', unescaped_quote='ignore', unterminated_quote='value', escape_mode='anywhere') ORDER BY ALL
+----
+h0
+h1
+h10
+h11
+h12
+h13
+h14
+h15
+h16
+h2
+h3
+h4
+h5
+h6
+h7
+h8
+h9
+
+query II
+SELECT a, h FROM read_csv('{TEST_DIR}/runs_quotes.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR', 'c': 'VARCHAR', 'd': 'VARCHAR', 'e': 'VARCHAR', 'f': 'VARCHAR', 'g': 'VARCHAR', 'h': 'VARCHAR'}, delim=',', quote='"', escape='"', new_line='\n', unescaped_quote='ignore', unterminated_quote='value', escape_mode='anywhere') ORDER BY ALL
+----
+a	h9
+a0	h0
+a1	h1
+a10	h10
+a11	h11
+a12	h12
+a13	h13
+a14	h14
+a15	h15
+a16	h16
+a2	h2
+a3	h3
+a4	h4
+a5	h5
+a6	h6
+a7	h7
+a8	h8
+
+query I
+SELECT c FROM read_csv('{TEST_DIR}/runs_quotes.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR', 'c': 'VARCHAR', 'd': 'VARCHAR', 'e': 'VARCHAR', 'f': 'VARCHAR', 'g': 'VARCHAR', 'h': 'VARCHAR'}, delim=',', quote='"', escape='"', new_line='\n', unescaped_quote='ignore', unterminated_quote='value', escape_mode='anywhere') ORDER BY ALL
+----
+c,2
+c0
+c1
+c10
+c11
+c12
+c13
+c14
+c15
+c16
+c3
+c4
+c5
+c6
+c7
+c8
+c9
+
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/runs_quotes.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR', 'c': 'VARCHAR', 'd': 'VARCHAR', 'e': 'VARCHAR', 'f': 'VARCHAR', 'g': 'VARCHAR', 'h': 'VARCHAR'}, delim=',', quote='"', escape='"', new_line='\n', unescaped_quote='ignore', unterminated_quote='value', escape_mode='anywhere')
+----
+17
+
+statement error
+SELECT a FROM read_csv('{TEST_DIR}/runs_quotes.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR', 'c': 'VARCHAR', 'd': 'VARCHAR', 'e': 'VARCHAR', 'f': 'VARCHAR', 'g': 'VARCHAR', 'h': 'VARCHAR'}, delim=',', quote='"', escape='"', new_line='\n', unescaped_quote='ignore') ORDER BY ALL
+----
+Invalid Input Error: CSV Error on Line: 17
+
+statement error
+SELECT h FROM read_csv('{TEST_DIR}/runs_quotes.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR', 'c': 'VARCHAR', 'd': 'VARCHAR', 'e': 'VARCHAR', 'f': 'VARCHAR', 'g': 'VARCHAR', 'h': 'VARCHAR'}, delim=',', quote='"', escape='"', new_line='\n', unescaped_quote='ignore') ORDER BY ALL
+----
+Invalid Input Error: CSV Error on Line: 17
+
+statement error
+SELECT a, h FROM read_csv('{TEST_DIR}/runs_quotes.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR', 'c': 'VARCHAR', 'd': 'VARCHAR', 'e': 'VARCHAR', 'f': 'VARCHAR', 'g': 'VARCHAR', 'h': 'VARCHAR'}, delim=',', quote='"', escape='"', new_line='\n', unescaped_quote='ignore') ORDER BY ALL
+----
+Invalid Input Error: CSV Error on Line: 17
+
+statement error
+SELECT c FROM read_csv('{TEST_DIR}/runs_quotes.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR', 'c': 'VARCHAR', 'd': 'VARCHAR', 'e': 'VARCHAR', 'f': 'VARCHAR', 'g': 'VARCHAR', 'h': 'VARCHAR'}, delim=',', quote='"', escape='"', new_line='\n', unescaped_quote='ignore') ORDER BY ALL
+----
+Invalid Input Error: CSV Error on Line: 17
+
+statement error
+SELECT count(*) FROM read_csv('{TEST_DIR}/runs_quotes.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR', 'c': 'VARCHAR', 'd': 'VARCHAR', 'e': 'VARCHAR', 'f': 'VARCHAR', 'g': 'VARCHAR', 'h': 'VARCHAR'}, delim=',', quote='"', escape='"', new_line='\n', unescaped_quote='ignore')
+----
+Invalid Input Error: CSV Error on Line: 17
+
+query I
+SELECT a FROM read_csv('{TEST_DIR}/runs_quotes.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR', 'c': 'VARCHAR', 'd': 'VARCHAR', 'e': 'VARCHAR', 'f': 'VARCHAR', 'g': 'VARCHAR', 'h': 'VARCHAR'}, delim=',', quote='"', escape='"', new_line='\n', unterminated_quote='value', ignore_errors=true) ORDER BY ALL
+----
+a0
+a1
+a2
+a3
+a4
+a5
+a6
+a7
+
+query I
+SELECT h FROM read_csv('{TEST_DIR}/runs_quotes.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR', 'c': 'VARCHAR', 'd': 'VARCHAR', 'e': 'VARCHAR', 'f': 'VARCHAR', 'g': 'VARCHAR', 'h': 'VARCHAR'}, delim=',', quote='"', escape='"', new_line='\n', unterminated_quote='value', ignore_errors=true) ORDER BY ALL
+----
+h0
+h1
+h2
+h3
+h4
+h5
+h6
+h7
+
+query II
+SELECT a, h FROM read_csv('{TEST_DIR}/runs_quotes.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR', 'c': 'VARCHAR', 'd': 'VARCHAR', 'e': 'VARCHAR', 'f': 'VARCHAR', 'g': 'VARCHAR', 'h': 'VARCHAR'}, delim=',', quote='"', escape='"', new_line='\n', unterminated_quote='value', ignore_errors=true) ORDER BY ALL
+----
+a0	h0
+a1	h1
+a2	h2
+a3	h3
+a4	h4
+a5	h5
+a6	h6
+a7	h7
+
+query I
+SELECT c FROM read_csv('{TEST_DIR}/runs_quotes.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR', 'c': 'VARCHAR', 'd': 'VARCHAR', 'e': 'VARCHAR', 'f': 'VARCHAR', 'g': 'VARCHAR', 'h': 'VARCHAR'}, delim=',', quote='"', escape='"', new_line='\n', unterminated_quote='value', ignore_errors=true) ORDER BY ALL
+----
+c,2
+c0
+c1
+c3
+c4
+c5
+c6
+c7
+
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/runs_quotes.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR', 'c': 'VARCHAR', 'd': 'VARCHAR', 'e': 'VARCHAR', 'f': 'VARCHAR', 'g': 'VARCHAR', 'h': 'VARCHAR'}, delim=',', quote='"', escape='"', new_line='\n', unterminated_quote='value', ignore_errors=true)
+----
+8
+
+statement error
+SELECT a FROM read_csv('{TEST_DIR}/runs_quotes.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR', 'c': 'VARCHAR', 'd': 'VARCHAR', 'e': 'VARCHAR', 'f': 'VARCHAR', 'g': 'VARCHAR', 'h': 'VARCHAR'}, delim=',', quote='"', escape='"', new_line='\n', unescaped_quote='ignore', unterminated_quote='null_at_line_end') ORDER BY ALL
+----
+Invalid Input Error: CSV Error on Line: 15
+
+statement error
+SELECT h FROM read_csv('{TEST_DIR}/runs_quotes.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR', 'c': 'VARCHAR', 'd': 'VARCHAR', 'e': 'VARCHAR', 'f': 'VARCHAR', 'g': 'VARCHAR', 'h': 'VARCHAR'}, delim=',', quote='"', escape='"', new_line='\n', unescaped_quote='ignore', unterminated_quote='null_at_line_end') ORDER BY ALL
+----
+Invalid Input Error: CSV Error on Line: 15
+
+statement error
+SELECT a, h FROM read_csv('{TEST_DIR}/runs_quotes.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR', 'c': 'VARCHAR', 'd': 'VARCHAR', 'e': 'VARCHAR', 'f': 'VARCHAR', 'g': 'VARCHAR', 'h': 'VARCHAR'}, delim=',', quote='"', escape='"', new_line='\n', unescaped_quote='ignore', unterminated_quote='null_at_line_end') ORDER BY ALL
+----
+Invalid Input Error: CSV Error on Line: 15
+
+statement error
+SELECT c FROM read_csv('{TEST_DIR}/runs_quotes.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR', 'c': 'VARCHAR', 'd': 'VARCHAR', 'e': 'VARCHAR', 'f': 'VARCHAR', 'g': 'VARCHAR', 'h': 'VARCHAR'}, delim=',', quote='"', escape='"', new_line='\n', unescaped_quote='ignore', unterminated_quote='null_at_line_end') ORDER BY ALL
+----
+Invalid Input Error: CSV Error on Line: 15
+
+statement error
+SELECT count(*) FROM read_csv('{TEST_DIR}/runs_quotes.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR', 'c': 'VARCHAR', 'd': 'VARCHAR', 'e': 'VARCHAR', 'f': 'VARCHAR', 'g': 'VARCHAR', 'h': 'VARCHAR'}, delim=',', quote='"', escape='"', new_line='\n', unescaped_quote='ignore', unterminated_quote='null_at_line_end')
+----
+Invalid Input Error: CSV Error on Line: 15
+
+# all of these together
+statement ok
+COPY (SELECT from_hex('612c622c632c642c652c662c672c682c65787472610a692c6a2c226b22782c6c2c6d2c6e2c6f2c702c65787472610d0a712c722c730d782c792c7a2c312c322c332c342c2235')) TO '{TEST_DIR}/runs_mixed.csv' (FORMAT BLOB)
+
+query I
+SELECT a FROM read_csv('{TEST_DIR}/runs_mixed.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR', 'c': 'VARCHAR', 'd': 'VARCHAR', 'e': 'VARCHAR', 'f': 'VARCHAR', 'g': 'VARCHAR', 'h': 'VARCHAR'}, delim=',', quote='"', escape='"', new_line=['\n', '\r', '\r\n'], column_count_mismatch='pad_and_truncate', escape_mode='anywhere', unescaped_quote='ignore', unterminated_quote='value', parallel=false) ORDER BY ALL
+----
+a
+i
+q
+x
+
+query I
+SELECT h FROM read_csv('{TEST_DIR}/runs_mixed.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR', 'c': 'VARCHAR', 'd': 'VARCHAR', 'e': 'VARCHAR', 'f': 'VARCHAR', 'g': 'VARCHAR', 'h': 'VARCHAR'}, delim=',', quote='"', escape='"', new_line=['\n', '\r', '\r\n'], column_count_mismatch='pad_and_truncate', escape_mode='anywhere', unescaped_quote='ignore', unterminated_quote='value', parallel=false) ORDER BY ALL
+----
+5
+h
+p
+NULL
+
+query II
+SELECT a, h FROM read_csv('{TEST_DIR}/runs_mixed.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR', 'c': 'VARCHAR', 'd': 'VARCHAR', 'e': 'VARCHAR', 'f': 'VARCHAR', 'g': 'VARCHAR', 'h': 'VARCHAR'}, delim=',', quote='"', escape='"', new_line=['\n', '\r', '\r\n'], column_count_mismatch='pad_and_truncate', escape_mode='anywhere', unescaped_quote='ignore', unterminated_quote='value', parallel=false) ORDER BY ALL
+----
+a	h
+i	p
+q	NULL
+x	5
+
+query I
+SELECT c FROM read_csv('{TEST_DIR}/runs_mixed.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR', 'c': 'VARCHAR', 'd': 'VARCHAR', 'e': 'VARCHAR', 'f': 'VARCHAR', 'g': 'VARCHAR', 'h': 'VARCHAR'}, delim=',', quote='"', escape='"', new_line=['\n', '\r', '\r\n'], column_count_mismatch='pad_and_truncate', escape_mode='anywhere', unescaped_quote='ignore', unterminated_quote='value', parallel=false) ORDER BY ALL
+----
+c
+k
+s
+z
+
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/runs_mixed.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR', 'c': 'VARCHAR', 'd': 'VARCHAR', 'e': 'VARCHAR', 'f': 'VARCHAR', 'g': 'VARCHAR', 'h': 'VARCHAR'}, delim=',', quote='"', escape='"', new_line=['\n', '\r', '\r\n'], column_count_mismatch='pad_and_truncate', escape_mode='anywhere', unescaped_quote='ignore', unterminated_quote='value', parallel=false)
+----
+4
