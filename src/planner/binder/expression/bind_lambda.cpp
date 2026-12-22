@@ -51,6 +51,13 @@ BindResult ExpressionBinder::BindExpression(const LambdaExpression &expr, idx_t 
 	}
 
 	if (!bind_lambda_function) {
+		// the keys of an index were computed from the expression as it is written, and a macro with the name
+		// of the operator can give a value for the operand as it is written
+		if (expr.IsStoredChain() && !binder.IsBindingIndexKey() &&
+		    BindsScalarFunction(expr.Right().Cast<FunctionExpression>())) {
+			auto chain = expr.RestoreStoredChain();
+			return BindExpression(*chain, depth);
+		}
 		// This is not a lambda expression, but the JSON arrow operator.
 		vector<const_reference<ParsedExpression>> children {expr.Left(), expr.Right()};
 		return BindOperator(expr, ExpressionType::ARROW, children, depth);
