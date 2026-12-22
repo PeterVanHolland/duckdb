@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include "duckdb/common/autovec.hpp"
 #include "duckdb/execution/operator/csv_scanner/csv_buffer_manager.hpp"
 #include "duckdb/execution/operator/csv_scanner/csv_state_machine.hpp"
 #include "duckdb/execution/operator/csv_scanner/scanner_boundary.hpp"
@@ -387,6 +388,8 @@ public:
 	inline void SkipValueInternal();
 	//! Validates the UTF-8 of the first value of a row of a scan that only counts rows, as the scan storing it does
 	void ValidateCountedFirstValue(const char *value_ptr, idx_t size);
+	//! Validates and skips it; out of line and the last call of its caller, so that values that are read pay nothing
+	void SkipCountedFirstValue(const char *value_ptr, idx_t size);
 	//! The same for the value that the block scan skips, which ends at the delimiter or row end at buffer_pos
 	void ValidateCountedFirstValue(idx_t buffer_pos, bool row_end);
 	//! Whether the record ended while a quote was still open, under line records

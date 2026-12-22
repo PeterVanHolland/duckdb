@@ -355,7 +355,8 @@ void StringValueResult::AddValueToVector(const char *value_ptr, idx_t size, bool
 
 	if (CanSkipValue(*this)) {
 		if (IsCountedFirstValue()) {
-			ValidateCountedFirstValue(value_ptr, size);
+			SkipCountedFirstValue(value_ptr, size);
+			return;
 		}
 		cur_col_id++;
 		return;
@@ -617,6 +618,10 @@ void StringValueResult::Reset() {
 	for (auto &v : validity_mask) {
 		v->SetAllValid(result_size);
 	}
+	if (only_counts_rows) {
+		// the first values that had escapes removed were only validated, their strings are not handed on
+		parse_chunk.data[0].BufferMutable().ClearAuxiliaryData();
+	}
 	// We keep a reference to the buffer from our current iteration if it already exists
 	shared_ptr<CSVBufferHandle> cur_buffer;
 	auto handle_iter = buffer_handles.find(iterator.GetBufferIdx());
@@ -838,6 +843,11 @@ void StringValueResult::SkipValueInternal() {
 	quoted = false;
 	escaped = false;
 	was_quoted = false;
+}
+
+DUCKDB_NOINLINE void StringValueResult::SkipCountedFirstValue(const char *value_ptr, const idx_t size) {
+	ValidateCountedFirstValue(value_ptr, size);
+	cur_col_id++;
 }
 
 void StringValueResult::ValidateCountedFirstValue(const char *value_ptr, const idx_t size) {
