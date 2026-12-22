@@ -257,8 +257,7 @@ public:
 	//! Information regarding projected columns
 	unsafe_unique_array<bool> projected_columns;
 	bool projecting_columns = false;
-	//! Per column, how many values from it on the block scan skips with one call: 0 for a projected column, 1 for a
-	//! column of a run of fewer than MIN_SKIPPED_RUN unprojected columns, otherwise the rest of its run
+	//! Per column: 0 if projected, 1 in a run shorter than MIN_SKIPPED_RUN, else the columns left in its run
 	unsafe_unique_array<idx_t> unprojected_run;
 	//! The shortest run of unprojected columns that is skipped with one call
 	static constexpr idx_t MIN_SKIPPED_RUN = 6;
@@ -324,8 +323,7 @@ public:
 	static inline bool SkipsRuns(const StringValueResult &result) {
 		return result.skips_runs;
 	}
-	//! How many values the block scan skips with one call from the one ending at buffer_pos on: 0 when that one has
-	//! to be read, 1 when only it is skipped
+	//! How many values to skip with one call, starting with the one that ends at buffer_pos; 0 when that one is read
 	static inline idx_t SkippableRun(const StringValueResult &result, const idx_t buffer_pos) {
 		D_ASSERT(result.projecting_columns);
 		if (result.cur_col_id >= result.number_of_columns) {

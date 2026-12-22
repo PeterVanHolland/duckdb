@@ -375,8 +375,7 @@ protected:
 		candidates &= ~(((uint64_t(1) << (to - from)) - 1) << (from - pos));
 	}
 
-	//! The delimiter at `at`, `before` is the state before it, `ascii` whether the value lies in ASCII blocks. A scan
-	//! that skips runs knows from SkippableRun whether the value is skipped and passes it as `skip`
+	//! The delimiter at `at`: `before` is the state before it, `ascii` and `skip` whether its value is ASCII or skipped
 	template <class T, bool TRACK_ASCII, bool SKIP_RUNS = false>
 	void BlockDelimiter(T &result, const idx_t at, const CSVState before, const bool ascii, const bool skip = false) {
 		D_ASSERT(!SKIP_RUNS || skip == T::CanSkipValue(result));
@@ -396,9 +395,7 @@ protected:
 		}
 	}
 
-	//! The delimiter at `at` (the last byte of a multi byte delimiter) and the delimiters of the unprojected columns
-	//! that follow it in the block, `run` at most, with one bookkeeping call. `last` is the first byte after the
-	//! previous structural byte. Returns the first byte after the last consumed delimiter
+	//! Skips the value ending at `at` and the next ones of its run in this block, returns where the last one ended
 	template <class T, bool MULTI_BYTE_DELIMITER, bool COMMENT>
 	idx_t BlockDelimiterRun(T &result, const idx_t at, const CSVState before, const idx_t run, const idx_t last,
 	                        uint64_t &candidates, const idx_t pos, const idx_t limit) {
@@ -510,9 +507,8 @@ protected:
 
 	//! Scans unquoted fields and quoted values in their canonical form, and preserves the states when handing back
 	//! to Process. Returns true when the result is full. Repeated SetQuoted calls may be skipped because the setter
-	//! is idempotent. MULTI_BYTE_DELIMITER and COMMENT are the dialect's, TRACK_ASCII (a projected string column is
-	//! validated) and SKIP_RUNS (runs of unprojected columns hold most of the columns) the scan's, so dialects and
-	//! scans without them pay nothing for them
+	//! is idempotent. MULTI_BYTE_DELIMITER and COMMENT are the dialect's, TRACK_ASCII (a string column is validated)
+	//! and SKIP_RUNS (long runs are skipped) the scan's, so dialects and scans without them pay nothing for them
 	template <class T, bool MULTI_BYTE_DELIMITER, bool COMMENT, bool TRACK_ASCII, bool SKIP_RUNS>
 	DUCKDB_BLOCK_SCAN_ALIGNED bool ProcessBlocks(T &result, const idx_t to_pos) {
 		const auto buffer = buffer_handle_ptr;
