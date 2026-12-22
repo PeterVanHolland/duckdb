@@ -817,19 +817,19 @@ CREATE OR REPLACE TEMP TABLE r AS SELECT count(*) AS c FROM read_csv('{TEST_DIR}
 ----
 Invalid Input Error: The CSV Parser state machine reached an invalid state.
 
-# rows of one to five values in a file of three columns
+# rows of one to five values in a file of three columns, every second one complete
 statement ok
-COPY (SELECT from_hex('76300a76312c620a76322c622c630aff332c622c632c640a76342c622c632c642c650a76350a76362c620a76372c622c630a76382c622c632c640a76392c622c632c642c650aff31300a7631312c620a7631322c622c630a7631332c622c632c640a7631342c622c632c642c650a7631350a7631362c620aff31372c622c630a7631382c622c632c640a7631392c622c632c642c650a7632300a7632312c620a7632322c622c630a7632332c622c632c640aff32342c622c632c642c650a7632350a7632362c620a7632372c622c630a7632382c622c632c640a7632392c622c632c642c650a7633300aff33312c620a7633322c622c630a7633332c622c632c640a7633342c622c632c642c650a7633350a7633362c620a7633372c622c630aff33382c622c632c640a7633392c622c632c642c650a')) TO '{TEST_DIR}/count_width.csv' (FORMAT BLOB)
+COPY (SELECT from_hex('76300a76312c622c630a76322c620a76332c622c630a76342c622c630a76352c622c630aff362c622c632c640a76372c622c630a76382c622c632c642c650a76392c622c630a7631300a7631312c622c630a7631322c620a7631332c622c630aff31342c622c630a7631352c622c630a7631362c622c632c640a7631372c622c630a7631382c622c632c642c650a7631392c622c630a7632300a7632312c622c630aff32322c620a7632332c622c630a7632342c622c630a7632352c622c630a7632362c622c632c640a7632372c622c630a7632382c622c632c642c650a7632392c622c630aff33300a7633312c622c630a7633322c620a7633332c622c630a7633342c622c630a7633352c622c630a7633362c622c632c640a7633372c622c630aff33382c622c632c642c650a7633392c622c630a')) TO '{TEST_DIR}/count_width.csv' (FORMAT BLOB)
 
 statement error
 SELECT count(*) FROM read_csv('{TEST_DIR}/count_width.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR', 'c': 'VARCHAR'}, delim=',', quote='"', escape='"', column_count_mismatch='pad', new_line='\n', parallel=false)
 ----
-Invalid Input Error: CSV Error on Line: 4
+Invalid Input Error: CSV Error on Line: 7
 
 query I
 SELECT count(*) FROM read_csv('{TEST_DIR}/count_width.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR', 'c': 'VARCHAR'}, delim=',', quote='"', escape='"', column_count_mismatch='pad', new_line='\n', parallel=false, ignore_errors=true)
 ----
-21
+29
 
 statement ok
 CREATE OR REPLACE TEMP TABLE r AS SELECT count(*) AS c FROM read_csv('{TEST_DIR}/count_width.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR', 'c': 'VARCHAR'}, delim=',', quote='"', escape='"', column_count_mismatch='pad', new_line='\n', parallel=false, store_rejects=true, rejects_table='rej_35', rejects_scan='scan_35')
@@ -837,51 +837,38 @@ CREATE OR REPLACE TEMP TABLE r AS SELECT count(*) AS c FROM read_csv('{TEST_DIR}
 query I
 SELECT c FROM r
 ----
-21
+29
 
 query III
 SELECT line, column_idx, error_type FROM rej_35 ORDER BY ALL
 ----
-4	1	INVALID ENCODING
-4	4	TOO MANY COLUMNS
-5	4	TOO MANY COLUMNS
-5	5	TOO MANY COLUMNS
+7	1	INVALID ENCODING
+7	4	TOO MANY COLUMNS
 9	4	TOO MANY COLUMNS
-10	4	TOO MANY COLUMNS
-10	5	TOO MANY COLUMNS
-11	1	INVALID ENCODING
-14	4	TOO MANY COLUMNS
-15	4	TOO MANY COLUMNS
-15	5	TOO MANY COLUMNS
-18	1	INVALID ENCODING
+9	5	TOO MANY COLUMNS
+15	1	INVALID ENCODING
+17	4	TOO MANY COLUMNS
 19	4	TOO MANY COLUMNS
-20	4	TOO MANY COLUMNS
-20	5	TOO MANY COLUMNS
-24	4	TOO MANY COLUMNS
-25	1	INVALID ENCODING
-25	4	TOO MANY COLUMNS
-25	5	TOO MANY COLUMNS
+19	5	TOO MANY COLUMNS
+23	1	INVALID ENCODING
+27	4	TOO MANY COLUMNS
 29	4	TOO MANY COLUMNS
-30	4	TOO MANY COLUMNS
-30	5	TOO MANY COLUMNS
-32	1	INVALID ENCODING
-34	4	TOO MANY COLUMNS
-35	4	TOO MANY COLUMNS
-35	5	TOO MANY COLUMNS
+29	5	TOO MANY COLUMNS
+31	1	INVALID ENCODING
+37	4	TOO MANY COLUMNS
 39	1	INVALID ENCODING
 39	4	TOO MANY COLUMNS
-40	4	TOO MANY COLUMNS
-40	5	TOO MANY COLUMNS
+39	5	TOO MANY COLUMNS
 
 statement error
 SELECT count(*) FROM read_csv('{TEST_DIR}/count_width.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR', 'c': 'VARCHAR'}, delim=',', quote='"', escape='"', column_count_mismatch='pad', new_line='\n', buffer_size=64, parallel=false)
 ----
-Invalid Input Error: CSV Error on Line: 4
+Invalid Input Error: CSV Error on Line: 7
 
 query I
 SELECT count(*) FROM read_csv('{TEST_DIR}/count_width.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR', 'c': 'VARCHAR'}, delim=',', quote='"', escape='"', column_count_mismatch='pad', new_line='\n', buffer_size=64, parallel=false, ignore_errors=true)
 ----
-21
+29
 
 statement ok
 CREATE OR REPLACE TEMP TABLE r AS SELECT count(*) AS c FROM read_csv('{TEST_DIR}/count_width.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR', 'c': 'VARCHAR'}, delim=',', quote='"', escape='"', column_count_mismatch='pad', new_line='\n', buffer_size=64, parallel=false, store_rejects=true, rejects_table='rej_36', rejects_scan='scan_36')
@@ -889,41 +876,28 @@ CREATE OR REPLACE TEMP TABLE r AS SELECT count(*) AS c FROM read_csv('{TEST_DIR}
 query I
 SELECT c FROM r
 ----
-21
+29
 
 query III
 SELECT line, column_idx, error_type FROM rej_36 ORDER BY ALL
 ----
-4	1	INVALID ENCODING
-4	4	TOO MANY COLUMNS
-5	4	TOO MANY COLUMNS
-5	5	TOO MANY COLUMNS
+7	1	INVALID ENCODING
+7	4	TOO MANY COLUMNS
 9	4	TOO MANY COLUMNS
-10	4	TOO MANY COLUMNS
-10	5	TOO MANY COLUMNS
-11	1	INVALID ENCODING
-14	4	TOO MANY COLUMNS
-15	4	TOO MANY COLUMNS
-15	5	TOO MANY COLUMNS
-18	1	INVALID ENCODING
+9	5	TOO MANY COLUMNS
+15	1	INVALID ENCODING
+17	4	TOO MANY COLUMNS
 19	4	TOO MANY COLUMNS
-20	4	TOO MANY COLUMNS
-20	5	TOO MANY COLUMNS
-24	4	TOO MANY COLUMNS
-25	1	INVALID ENCODING
-25	4	TOO MANY COLUMNS
-25	5	TOO MANY COLUMNS
+19	5	TOO MANY COLUMNS
+23	1	INVALID ENCODING
+27	4	TOO MANY COLUMNS
 29	4	TOO MANY COLUMNS
-30	4	TOO MANY COLUMNS
-30	5	TOO MANY COLUMNS
-32	1	INVALID ENCODING
-34	4	TOO MANY COLUMNS
-35	4	TOO MANY COLUMNS
-35	5	TOO MANY COLUMNS
+29	5	TOO MANY COLUMNS
+31	1	INVALID ENCODING
+37	4	TOO MANY COLUMNS
 39	1	INVALID ENCODING
 39	4	TOO MANY COLUMNS
-40	4	TOO MANY COLUMNS
-40	5	TOO MANY COLUMNS
+39	5	TOO MANY COLUMNS
 
 statement error
 SELECT count(*) FROM read_csv('{TEST_DIR}/count_width.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR', 'c': 'VARCHAR'}, delim=',', quote='"', escape='"', column_count_mismatch='truncate', new_line='\n', parallel=false)
@@ -933,7 +907,7 @@ Invalid Input Error: CSV Error on Line: 1
 query I
 SELECT count(*) FROM read_csv('{TEST_DIR}/count_width.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR', 'c': 'VARCHAR'}, delim=',', quote='"', escape='"', column_count_mismatch='truncate', new_line='\n', parallel=false, ignore_errors=true)
 ----
-20
+29
 
 statement ok
 CREATE OR REPLACE TEMP TABLE r AS SELECT count(*) AS c FROM read_csv('{TEST_DIR}/count_width.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR', 'c': 'VARCHAR'}, delim=',', quote='"', escape='"', column_count_mismatch='truncate', new_line='\n', parallel=false, store_rejects=true, rejects_table='rej_37', rejects_scan='scan_37')
@@ -941,40 +915,27 @@ CREATE OR REPLACE TEMP TABLE r AS SELECT count(*) AS c FROM read_csv('{TEST_DIR}
 query I
 SELECT c FROM r
 ----
-20
+29
 
 query III
 SELECT line, column_idx, error_type FROM rej_37 ORDER BY ALL
 ----
 1	1	MISSING COLUMNS
 1	2	MISSING COLUMNS
-2	2	MISSING COLUMNS
-4	1	INVALID ENCODING
-6	1	MISSING COLUMNS
-6	2	MISSING COLUMNS
-7	2	MISSING COLUMNS
+3	2	MISSING COLUMNS
+7	1	INVALID ENCODING
 11	1	MISSING COLUMNS
-11	1	INVALID ENCODING
 11	2	MISSING COLUMNS
-12	2	MISSING COLUMNS
-16	1	MISSING COLUMNS
-16	2	MISSING COLUMNS
-17	2	MISSING COLUMNS
-18	1	INVALID ENCODING
+13	2	MISSING COLUMNS
+15	1	INVALID ENCODING
 21	1	MISSING COLUMNS
 21	2	MISSING COLUMNS
-22	2	MISSING COLUMNS
-25	1	INVALID ENCODING
-26	1	MISSING COLUMNS
-26	2	MISSING COLUMNS
-27	2	MISSING COLUMNS
+23	1	INVALID ENCODING
+23	2	MISSING COLUMNS
 31	1	MISSING COLUMNS
+31	1	INVALID ENCODING
 31	2	MISSING COLUMNS
-32	1	INVALID ENCODING
-32	2	MISSING COLUMNS
-36	1	MISSING COLUMNS
-36	2	MISSING COLUMNS
-37	2	MISSING COLUMNS
+33	2	MISSING COLUMNS
 39	1	INVALID ENCODING
 
 statement error
@@ -985,7 +946,7 @@ Invalid Input Error: CSV Error on Line: 1
 query I
 SELECT count(*) FROM read_csv('{TEST_DIR}/count_width.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR', 'c': 'VARCHAR'}, delim=',', quote='"', escape='"', column_count_mismatch='truncate', new_line='\n', buffer_size=64, parallel=false, ignore_errors=true)
 ----
-20
+29
 
 statement ok
 CREATE OR REPLACE TEMP TABLE r AS SELECT count(*) AS c FROM read_csv('{TEST_DIR}/count_width.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR', 'c': 'VARCHAR'}, delim=',', quote='"', escape='"', column_count_mismatch='truncate', new_line='\n', buffer_size=64, parallel=false, store_rejects=true, rejects_table='rej_38', rejects_scan='scan_38')
@@ -993,51 +954,38 @@ CREATE OR REPLACE TEMP TABLE r AS SELECT count(*) AS c FROM read_csv('{TEST_DIR}
 query I
 SELECT c FROM r
 ----
-20
+29
 
 query III
 SELECT line, column_idx, error_type FROM rej_38 ORDER BY ALL
 ----
 1	1	MISSING COLUMNS
 1	2	MISSING COLUMNS
-2	2	MISSING COLUMNS
-4	1	INVALID ENCODING
-6	1	MISSING COLUMNS
-6	2	MISSING COLUMNS
-7	2	MISSING COLUMNS
+3	2	MISSING COLUMNS
+7	1	INVALID ENCODING
 11	1	MISSING COLUMNS
-11	1	INVALID ENCODING
 11	2	MISSING COLUMNS
-12	2	MISSING COLUMNS
-16	1	MISSING COLUMNS
-16	2	MISSING COLUMNS
-17	2	MISSING COLUMNS
-18	1	INVALID ENCODING
+13	2	MISSING COLUMNS
+15	1	INVALID ENCODING
 21	1	MISSING COLUMNS
 21	2	MISSING COLUMNS
-22	2	MISSING COLUMNS
-25	1	INVALID ENCODING
-26	1	MISSING COLUMNS
-26	2	MISSING COLUMNS
-27	2	MISSING COLUMNS
+23	1	INVALID ENCODING
+23	2	MISSING COLUMNS
 31	1	MISSING COLUMNS
+31	1	INVALID ENCODING
 31	2	MISSING COLUMNS
-32	1	INVALID ENCODING
-32	2	MISSING COLUMNS
-36	1	MISSING COLUMNS
-36	2	MISSING COLUMNS
-37	2	MISSING COLUMNS
+33	2	MISSING COLUMNS
 39	1	INVALID ENCODING
 
 statement error
 SELECT count(*) FROM read_csv('{TEST_DIR}/count_width.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR', 'c': 'VARCHAR'}, delim=',', quote='"', escape='"', column_count_mismatch='pad_and_truncate', new_line='\n', parallel=false)
 ----
-Invalid Input Error: CSV Error on Line: 4
+Invalid Input Error: CSV Error on Line: 7
 
 query I
 SELECT count(*) FROM read_csv('{TEST_DIR}/count_width.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR', 'c': 'VARCHAR'}, delim=',', quote='"', escape='"', column_count_mismatch='pad_and_truncate', new_line='\n', parallel=false, ignore_errors=true)
 ----
-34
+35
 
 statement ok
 CREATE OR REPLACE TEMP TABLE r AS SELECT count(*) AS c FROM read_csv('{TEST_DIR}/count_width.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR', 'c': 'VARCHAR'}, delim=',', quote='"', escape='"', column_count_mismatch='pad_and_truncate', new_line='\n', parallel=false, store_rejects=true, rejects_table='rej_39', rejects_scan='scan_39')
@@ -1045,27 +993,26 @@ CREATE OR REPLACE TEMP TABLE r AS SELECT count(*) AS c FROM read_csv('{TEST_DIR}
 query I
 SELECT c FROM r
 ----
-34
+35
 
 query III
 SELECT line, column_idx, error_type FROM rej_39 ORDER BY ALL
 ----
-4	1	INVALID ENCODING
-11	1	INVALID ENCODING
-18	1	INVALID ENCODING
-25	1	INVALID ENCODING
-32	1	INVALID ENCODING
+7	1	INVALID ENCODING
+15	1	INVALID ENCODING
+23	1	INVALID ENCODING
+31	1	INVALID ENCODING
 39	1	INVALID ENCODING
 
 statement error
 SELECT count(*) FROM read_csv('{TEST_DIR}/count_width.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR', 'c': 'VARCHAR'}, delim=',', quote='"', escape='"', column_count_mismatch='pad_and_truncate', new_line='\n', buffer_size=64, parallel=false)
 ----
-Invalid Input Error: CSV Error on Line: 4
+Invalid Input Error: CSV Error on Line: 7
 
 query I
 SELECT count(*) FROM read_csv('{TEST_DIR}/count_width.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR', 'c': 'VARCHAR'}, delim=',', quote='"', escape='"', column_count_mismatch='pad_and_truncate', new_line='\n', buffer_size=64, parallel=false, ignore_errors=true)
 ----
-34
+35
 
 statement ok
 CREATE OR REPLACE TEMP TABLE r AS SELECT count(*) AS c FROM read_csv('{TEST_DIR}/count_width.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR', 'c': 'VARCHAR'}, delim=',', quote='"', escape='"', column_count_mismatch='pad_and_truncate', new_line='\n', buffer_size=64, parallel=false, store_rejects=true, rejects_table='rej_40', rejects_scan='scan_40')
@@ -1073,14 +1020,13 @@ CREATE OR REPLACE TEMP TABLE r AS SELECT count(*) AS c FROM read_csv('{TEST_DIR}
 query I
 SELECT c FROM r
 ----
-34
+35
 
 query III
 SELECT line, column_idx, error_type FROM rej_40 ORDER BY ALL
 ----
-4	1	INVALID ENCODING
-11	1	INVALID ENCODING
-18	1	INVALID ENCODING
-25	1	INVALID ENCODING
-32	1	INVALID ENCODING
+7	1	INVALID ENCODING
+15	1	INVALID ENCODING
+23	1	INVALID ENCODING
+31	1	INVALID ENCODING
 39	1	INVALID ENCODING
