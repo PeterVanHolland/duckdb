@@ -898,3 +898,46 @@ query III
 SELECT line, column_idx, error_type FROM rej_utf8_long ORDER BY ALL
 ----
 40	1	INVALID ENCODING
+
+# the two bytes of the 'é' of a first value on both sides of a buffer edge at 200 bytes (row 50), and the first of the two alone in
+# front of the edge at 400 bytes (row 99)
+statement ok
+COPY (SELECT from_hex(hex(repeat(E'a,b\n', 49) || 'aaa') || 'C3A9' || hex(E',b\n' || repeat(E'a,b\n', 48) || 'aaa') || 'C3' || hex(E',b\n' || repeat(E'a,b\n', 30)))) TO '{TEST_DIR}/count_utf8_split.csv' (FORMAT BLOB)
+
+foreach buffer_size 200 400
+
+statement error
+SELECT count(*) FROM read_csv('{TEST_DIR}/count_utf8_split.csv', delim=',', new_line='\n', quote='"', escape='"', header=false, auto_detect=false, columns={'a':'VARCHAR','b':'VARCHAR'}, buffer_size={buffer_size})
+----
+Invalid Input Error: CSV Error on Line: 99
+
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/count_utf8_split.csv', delim=',', new_line='\n', quote='"', escape='"', header=false, auto_detect=false, columns={'a':'VARCHAR','b':'VARCHAR'}, buffer_size={buffer_size}, ignore_errors=true)
+----
+128
+
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/count_utf8_split.csv', delim=',', new_line='\n', quote='"', escape='"', header=false, auto_detect=false, columns={'a':'VARCHAR','b':'VARCHAR'}, buffer_size={buffer_size}, ignore_errors=true, parallel=false)
+----
+128
+
+statement ok
+CREATE OR REPLACE TEMP TABLE r_utf8_split AS SELECT count(*) AS c FROM read_csv('{TEST_DIR}/count_utf8_split.csv', delim=',', new_line='\n', quote='"', escape='"', header=false, auto_detect=false, columns={'a':'VARCHAR','b':'VARCHAR'}, buffer_size={buffer_size}, store_rejects=true, rejects_table='rej_utf8_split', rejects_scan='scan_utf8_split')
+
+query I
+SELECT c FROM r_utf8_split
+----
+128
+
+query III
+SELECT line, column_idx, error_type FROM rej_utf8_split ORDER BY ALL
+----
+99	1	INVALID ENCODING
+
+statement ok
+DROP TABLE rej_utf8_split
+
+statement ok
+DROP TABLE scan_utf8_split
+
+endloop

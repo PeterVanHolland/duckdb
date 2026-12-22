@@ -326,8 +326,8 @@ SELECT count(*) FROM read_csv('{TEST_DIR}/count_single_empty.csv', delim=',', qu
 ----
 5
 
-# 188 CRLF rows of 65 bytes: the carriage return moves by one byte of the 64 byte block from row to row, over every byte of it; width
-# errors in rows 1, 5 and 62 to 65
+# 188 CRLF rows of 65 bytes, but for the six with a wrong width (1, 5 and 62 to 65): from row to row the carriage return moves by one byte
+# of the 64 byte block, so it falls on every byte of it
 statement ok
 COPY (SELECT encode(string_agg(CASE WHEN i IN (1, 62, 63, 64, 65) THEN line || ',extra' WHEN i = 5 THEN '005,b' ELSE line END || E'\r\n', '' ORDER BY i)) FROM (SELECT i, printf('%03d,', i) || repeat('b', 28) || ',' || repeat('c', 30) AS line FROM range(1, 189) t(i))) TO '{TEST_DIR}/count_rows_crlf_edge.csv' (FORMAT BLOB)
 
