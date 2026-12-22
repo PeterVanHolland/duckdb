@@ -1,0 +1,1032 @@
+# name: test/sql/copy/csv/test_count_rows_only_rules.test
+# description: count(*) validates the first value of a row as the scan reading it takes it, under the parsing rule options
+# group: [csv]
+
+# a value is validated behind the removal of its quotes and escapes: an ASCII byte between the two bytes of 'é' (c3 a9)
+# makes the raw bytes invalid, and the value valid when the rule drops it
+
+# quotes inside a plain field that toggle or double
+statement ok
+COPY (SELECT from_hex('78787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878780ac32222a90ac3a90ac3227822a90a')) TO '{TEST_DIR}/count_toggle.csv' (FORMAT BLOB)
+
+statement error
+SELECT count(*) FROM read_csv('{TEST_DIR}/count_toggle.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR'}, delim=',', quote='"', escape='', embedded_quotes='toggle', new_line='\n', parallel=false)
+----
+Invalid Input Error: CSV Error on Line: 4
+
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/count_toggle.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR'}, delim=',', quote='"', escape='', embedded_quotes='toggle', new_line='\n', parallel=false, ignore_errors=true)
+----
+3
+
+statement ok
+CREATE OR REPLACE TEMP TABLE r AS SELECT count(*) AS c FROM read_csv('{TEST_DIR}/count_toggle.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR'}, delim=',', quote='"', escape='', embedded_quotes='toggle', new_line='\n', parallel=false, store_rejects=true, rejects_table='rej_1', rejects_scan='scan_1')
+
+query I
+SELECT c FROM r
+----
+3
+
+query III
+SELECT line, column_idx, error_type FROM rej_1 ORDER BY ALL
+----
+4	1	INVALID ENCODING
+
+statement error
+SELECT count(*) FROM read_csv('{TEST_DIR}/count_toggle.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR'}, delim=',', quote='"', escape='', embedded_quotes='toggle', new_line='\n', buffer_size=64, parallel=false)
+----
+Invalid Input Error: CSV Error on Line: 4
+
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/count_toggle.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR'}, delim=',', quote='"', escape='', embedded_quotes='toggle', new_line='\n', buffer_size=64, parallel=false, ignore_errors=true)
+----
+3
+
+statement ok
+CREATE OR REPLACE TEMP TABLE r AS SELECT count(*) AS c FROM read_csv('{TEST_DIR}/count_toggle.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR'}, delim=',', quote='"', escape='', embedded_quotes='toggle', new_line='\n', buffer_size=64, parallel=false, store_rejects=true, rejects_table='rej_2', rejects_scan='scan_2')
+
+query I
+SELECT c FROM r
+----
+3
+
+query III
+SELECT line, column_idx, error_type FROM rej_2 ORDER BY ALL
+----
+4	1	INVALID ENCODING
+
+statement error
+SELECT count(*) FROM read_csv('{TEST_DIR}/count_toggle.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR'}, delim=',', quote='"', escape='', embedded_quotes='doubled', new_line='\n', parallel=false)
+----
+Invalid Input Error: CSV Error on Line: 2
+
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/count_toggle.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR'}, delim=',', quote='"', escape='', embedded_quotes='doubled', new_line='\n', parallel=false, ignore_errors=true)
+----
+2
+
+statement ok
+CREATE OR REPLACE TEMP TABLE r AS SELECT count(*) AS c FROM read_csv('{TEST_DIR}/count_toggle.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR'}, delim=',', quote='"', escape='', embedded_quotes='doubled', new_line='\n', parallel=false, store_rejects=true, rejects_table='rej_3', rejects_scan='scan_3')
+
+query I
+SELECT c FROM r
+----
+2
+
+query III
+SELECT line, column_idx, error_type FROM rej_3 ORDER BY ALL
+----
+2	1	INVALID ENCODING
+4	1	INVALID ENCODING
+
+statement error
+SELECT count(*) FROM read_csv('{TEST_DIR}/count_toggle.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR'}, delim=',', quote='"', escape='', embedded_quotes='doubled', new_line='\n', buffer_size=64, parallel=false)
+----
+Invalid Input Error: CSV Error on Line: 2
+
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/count_toggle.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR'}, delim=',', quote='"', escape='', embedded_quotes='doubled', new_line='\n', buffer_size=64, parallel=false, ignore_errors=true)
+----
+2
+
+statement ok
+CREATE OR REPLACE TEMP TABLE r AS SELECT count(*) AS c FROM read_csv('{TEST_DIR}/count_toggle.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR'}, delim=',', quote='"', escape='', embedded_quotes='doubled', new_line='\n', buffer_size=64, parallel=false, store_rejects=true, rejects_table='rej_4', rejects_scan='scan_4')
+
+query I
+SELECT c FROM r
+----
+2
+
+query III
+SELECT line, column_idx, error_type FROM rej_4 ORDER BY ALL
+----
+2	1	INVALID ENCODING
+4	1	INVALID ENCODING
+
+statement error
+SELECT count(*) FROM read_csv('{TEST_DIR}/count_toggle.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR'}, delim=',', quote='"', escape='', embedded_quotes='doubled_toggle', new_line='\n', parallel=false)
+----
+Invalid Input Error: CSV Error on Line: 2
+
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/count_toggle.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR'}, delim=',', quote='"', escape='', embedded_quotes='doubled_toggle', new_line='\n', parallel=false, ignore_errors=true)
+----
+2
+
+statement ok
+CREATE OR REPLACE TEMP TABLE r AS SELECT count(*) AS c FROM read_csv('{TEST_DIR}/count_toggle.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR'}, delim=',', quote='"', escape='', embedded_quotes='doubled_toggle', new_line='\n', parallel=false, store_rejects=true, rejects_table='rej_5', rejects_scan='scan_5')
+
+query I
+SELECT c FROM r
+----
+2
+
+query III
+SELECT line, column_idx, error_type FROM rej_5 ORDER BY ALL
+----
+2	1	INVALID ENCODING
+4	1	INVALID ENCODING
+
+statement error
+SELECT count(*) FROM read_csv('{TEST_DIR}/count_toggle.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR'}, delim=',', quote='"', escape='', embedded_quotes='doubled_toggle', new_line='\n', buffer_size=64, parallel=false)
+----
+Invalid Input Error: CSV Error on Line: 2
+
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/count_toggle.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR'}, delim=',', quote='"', escape='', embedded_quotes='doubled_toggle', new_line='\n', buffer_size=64, parallel=false, ignore_errors=true)
+----
+2
+
+statement ok
+CREATE OR REPLACE TEMP TABLE r AS SELECT count(*) AS c FROM read_csv('{TEST_DIR}/count_toggle.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR'}, delim=',', quote='"', escape='', embedded_quotes='doubled_toggle', new_line='\n', buffer_size=64, parallel=false, store_rejects=true, rejects_table='rej_6', rejects_scan='scan_6')
+
+query I
+SELECT c FROM r
+----
+2
+
+query III
+SELECT line, column_idx, error_type FROM rej_6 ORDER BY ALL
+----
+2	1	INVALID ENCODING
+4	1	INVALID ENCODING
+
+statement error
+SELECT count(*) FROM read_csv('{TEST_DIR}/count_toggle.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR'}, delim=',', quote='"', escape='', embedded_quotes='none', new_line='\n', parallel=false)
+----
+Invalid Input Error: CSV Error on Line: 2
+
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/count_toggle.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR'}, delim=',', quote='"', escape='', embedded_quotes='none', new_line='\n', parallel=false, ignore_errors=true)
+----
+2
+
+statement ok
+CREATE OR REPLACE TEMP TABLE r AS SELECT count(*) AS c FROM read_csv('{TEST_DIR}/count_toggle.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR'}, delim=',', quote='"', escape='', embedded_quotes='none', new_line='\n', parallel=false, store_rejects=true, rejects_table='rej_7', rejects_scan='scan_7')
+
+query I
+SELECT c FROM r
+----
+2
+
+query III
+SELECT line, column_idx, error_type FROM rej_7 ORDER BY ALL
+----
+2	1	INVALID ENCODING
+4	1	INVALID ENCODING
+
+statement error
+SELECT count(*) FROM read_csv('{TEST_DIR}/count_toggle.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR'}, delim=',', quote='"', escape='', embedded_quotes='none', new_line='\n', buffer_size=64, parallel=false)
+----
+Invalid Input Error: CSV Error on Line: 2
+
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/count_toggle.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR'}, delim=',', quote='"', escape='', embedded_quotes='none', new_line='\n', buffer_size=64, parallel=false, ignore_errors=true)
+----
+2
+
+statement ok
+CREATE OR REPLACE TEMP TABLE r AS SELECT count(*) AS c FROM read_csv('{TEST_DIR}/count_toggle.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR'}, delim=',', quote='"', escape='', embedded_quotes='none', new_line='\n', buffer_size=64, parallel=false, store_rejects=true, rejects_table='rej_8', rejects_scan='scan_8')
+
+query I
+SELECT c FROM r
+----
+2
+
+query III
+SELECT line, column_idx, error_type FROM rej_8 ORDER BY ALL
+----
+2	1	INVALID ENCODING
+4	1	INVALID ENCODING
+
+# escapes inside and outside of quotes
+statement ok
+COPY (SELECT from_hex('7878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878782c790a22c35ca9222c620ac35ca92c630a5c5cc3a92c640a225c22c3a9222c650a')) TO '{TEST_DIR}/count_escape.csv' (FORMAT BLOB)
+
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/count_escape.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, delim=',', quote='"', escape='\', escape_mode='anywhere', new_line='\n', parallel=false)
+----
+5
+
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/count_escape.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, delim=',', quote='"', escape='\', escape_mode='anywhere', new_line='\n', parallel=false, ignore_errors=true)
+----
+5
+
+statement ok
+CREATE OR REPLACE TEMP TABLE r AS SELECT count(*) AS c FROM read_csv('{TEST_DIR}/count_escape.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, delim=',', quote='"', escape='\', escape_mode='anywhere', new_line='\n', parallel=false, store_rejects=true, rejects_table='rej_9', rejects_scan='scan_9')
+
+query I
+SELECT c FROM r
+----
+5
+
+query III
+SELECT line, column_idx, error_type FROM rej_9 ORDER BY ALL
+----
+
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/count_escape.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, delim=',', quote='"', escape='\', escape_mode='anywhere', new_line='\n', buffer_size=64, parallel=false)
+----
+5
+
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/count_escape.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, delim=',', quote='"', escape='\', escape_mode='anywhere', new_line='\n', buffer_size=64, parallel=false, ignore_errors=true)
+----
+5
+
+statement ok
+CREATE OR REPLACE TEMP TABLE r AS SELECT count(*) AS c FROM read_csv('{TEST_DIR}/count_escape.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, delim=',', quote='"', escape='\', escape_mode='anywhere', new_line='\n', buffer_size=64, parallel=false, store_rejects=true, rejects_table='rej_10', rejects_scan='scan_10')
+
+query I
+SELECT c FROM r
+----
+5
+
+query III
+SELECT line, column_idx, error_type FROM rej_10 ORDER BY ALL
+----
+
+statement error
+SELECT count(*) FROM read_csv('{TEST_DIR}/count_escape.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, delim=',', quote='"', escape='\', escape_mode='quoted', new_line='\n', parallel=false)
+----
+Invalid Input Error: CSV Error on Line: 3
+
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/count_escape.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, delim=',', quote='"', escape='\', escape_mode='quoted', new_line='\n', parallel=false, ignore_errors=true)
+----
+4
+
+statement ok
+CREATE OR REPLACE TEMP TABLE r AS SELECT count(*) AS c FROM read_csv('{TEST_DIR}/count_escape.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, delim=',', quote='"', escape='\', escape_mode='quoted', new_line='\n', parallel=false, store_rejects=true, rejects_table='rej_11', rejects_scan='scan_11')
+
+query I
+SELECT c FROM r
+----
+4
+
+query III
+SELECT line, column_idx, error_type FROM rej_11 ORDER BY ALL
+----
+3	1	INVALID ENCODING
+
+statement error
+SELECT count(*) FROM read_csv('{TEST_DIR}/count_escape.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, delim=',', quote='"', escape='\', escape_mode='quoted', new_line='\n', buffer_size=64, parallel=false)
+----
+Invalid Input Error: CSV Error on Line: 3
+
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/count_escape.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, delim=',', quote='"', escape='\', escape_mode='quoted', new_line='\n', buffer_size=64, parallel=false, ignore_errors=true)
+----
+4
+
+statement ok
+CREATE OR REPLACE TEMP TABLE r AS SELECT count(*) AS c FROM read_csv('{TEST_DIR}/count_escape.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, delim=',', quote='"', escape='\', escape_mode='quoted', new_line='\n', buffer_size=64, parallel=false, store_rejects=true, rejects_table='rej_12', rejects_scan='scan_12')
+
+query I
+SELECT c FROM r
+----
+4
+
+query III
+SELECT line, column_idx, error_type FROM rej_12 ORDER BY ALL
+----
+3	1	INVALID ENCODING
+
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/count_escape.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, delim=',', quote='"', escape='\', escape_mode='quotes_only', new_line='\n', parallel=false)
+----
+5
+
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/count_escape.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, delim=',', quote='"', escape='\', escape_mode='quotes_only', new_line='\n', parallel=false, ignore_errors=true)
+----
+5
+
+statement ok
+CREATE OR REPLACE TEMP TABLE r AS SELECT count(*) AS c FROM read_csv('{TEST_DIR}/count_escape.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, delim=',', quote='"', escape='\', escape_mode='quotes_only', new_line='\n', parallel=false, store_rejects=true, rejects_table='rej_13', rejects_scan='scan_13')
+
+query I
+SELECT c FROM r
+----
+5
+
+query III
+SELECT line, column_idx, error_type FROM rej_13 ORDER BY ALL
+----
+
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/count_escape.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, delim=',', quote='"', escape='\', escape_mode='quotes_only', new_line='\n', buffer_size=64, parallel=false)
+----
+5
+
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/count_escape.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, delim=',', quote='"', escape='\', escape_mode='quotes_only', new_line='\n', buffer_size=64, parallel=false, ignore_errors=true)
+----
+5
+
+statement ok
+CREATE OR REPLACE TEMP TABLE r AS SELECT count(*) AS c FROM read_csv('{TEST_DIR}/count_escape.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, delim=',', quote='"', escape='\', escape_mode='quotes_only', new_line='\n', buffer_size=64, parallel=false, store_rejects=true, rejects_table='rej_14', rejects_scan='scan_14')
+
+query I
+SELECT c FROM r
+----
+5
+
+query III
+SELECT line, column_idx, error_type FROM rej_14 ORDER BY ALL
+----
+
+# quotes that no quote closes: a value to the end of the file, or a NULL at the line end, which is not validated
+statement ok
+COPY (SELECT from_hex('7878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878782c790a22ff0ac3a92c620a22c3a92c630a7a2c22ff0a')) TO '{TEST_DIR}/count_open.csv' (FORMAT BLOB)
+
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/count_open.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, delim=',', quote='"', escape='"', unterminated_quote='null_at_line_end', column_count_mismatch='pad', new_line='\n', parallel=false)
+----
+5
+
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/count_open.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, delim=',', quote='"', escape='"', unterminated_quote='null_at_line_end', column_count_mismatch='pad', new_line='\n', parallel=false, ignore_errors=true)
+----
+5
+
+statement ok
+CREATE OR REPLACE TEMP TABLE r AS SELECT count(*) AS c FROM read_csv('{TEST_DIR}/count_open.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, delim=',', quote='"', escape='"', unterminated_quote='null_at_line_end', column_count_mismatch='pad', new_line='\n', parallel=false, store_rejects=true, rejects_table='rej_15', rejects_scan='scan_15')
+
+query I
+SELECT c FROM r
+----
+5
+
+query III
+SELECT line, column_idx, error_type FROM rej_15 ORDER BY ALL
+----
+
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/count_open.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, delim=',', quote='"', escape='"', unterminated_quote='null_at_line_end', column_count_mismatch='pad', new_line='\n', buffer_size=64, parallel=false)
+----
+5
+
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/count_open.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, delim=',', quote='"', escape='"', unterminated_quote='null_at_line_end', column_count_mismatch='pad', new_line='\n', buffer_size=64, parallel=false, ignore_errors=true)
+----
+5
+
+statement ok
+CREATE OR REPLACE TEMP TABLE r AS SELECT count(*) AS c FROM read_csv('{TEST_DIR}/count_open.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, delim=',', quote='"', escape='"', unterminated_quote='null_at_line_end', column_count_mismatch='pad', new_line='\n', buffer_size=64, parallel=false, store_rejects=true, rejects_table='rej_16', rejects_scan='scan_16')
+
+query I
+SELECT c FROM r
+----
+5
+
+query III
+SELECT line, column_idx, error_type FROM rej_16 ORDER BY ALL
+----
+
+statement error
+SELECT count(*) FROM read_csv('{TEST_DIR}/count_open.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, delim=',', quote='"', escape='"', unterminated_quote='value', column_count_mismatch='pad', new_line='\n', parallel=false)
+----
+Invalid Input Error: CSV Error on Line: 2
+
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/count_open.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, delim=',', quote='"', escape='"', unterminated_quote='value', column_count_mismatch='pad', new_line='\n', parallel=false, ignore_errors=true)
+----
+2
+
+statement ok
+CREATE OR REPLACE TEMP TABLE r AS SELECT count(*) AS c FROM read_csv('{TEST_DIR}/count_open.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, delim=',', quote='"', escape='"', unterminated_quote='value', column_count_mismatch='pad', new_line='\n', parallel=false, store_rejects=true, rejects_table='rej_17', rejects_scan='scan_17')
+
+query I
+SELECT c FROM r
+----
+2
+
+query III
+SELECT line, column_idx, error_type FROM rej_17 ORDER BY ALL
+----
+2	1	UNQUOTED VALUE
+2	1	INVALID ENCODING
+
+statement error
+SELECT count(*) FROM read_csv('{TEST_DIR}/count_open.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, delim=',', quote='"', escape='"', unterminated_quote='value', column_count_mismatch='pad', new_line='\n', buffer_size=64, parallel=false)
+----
+Invalid Input Error: CSV Error on Line: 2
+
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/count_open.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, delim=',', quote='"', escape='"', unterminated_quote='value', column_count_mismatch='pad', new_line='\n', buffer_size=64, parallel=false, ignore_errors=true)
+----
+2
+
+statement ok
+CREATE OR REPLACE TEMP TABLE r AS SELECT count(*) AS c FROM read_csv('{TEST_DIR}/count_open.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, delim=',', quote='"', escape='"', unterminated_quote='value', column_count_mismatch='pad', new_line='\n', buffer_size=64, parallel=false, store_rejects=true, rejects_table='rej_18', rejects_scan='scan_18')
+
+query I
+SELECT c FROM r
+----
+2
+
+query III
+SELECT line, column_idx, error_type FROM rej_18 ORDER BY ALL
+----
+2	1	UNQUOTED VALUE
+2	1	INVALID ENCODING
+
+statement error
+SELECT count(*) FROM read_csv('{TEST_DIR}/count_open.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, delim=',', quote='"', escape='"', unterminated_quote='error', column_count_mismatch='pad', new_line='\n', parallel=false)
+----
+Invalid Input Error: CSV Error on Line: 2
+
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/count_open.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, delim=',', quote='"', escape='"', unterminated_quote='error', column_count_mismatch='pad', new_line='\n', parallel=false, ignore_errors=true)
+----
+1
+
+statement ok
+CREATE OR REPLACE TEMP TABLE r AS SELECT count(*) AS c FROM read_csv('{TEST_DIR}/count_open.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, delim=',', quote='"', escape='"', unterminated_quote='error', column_count_mismatch='pad', new_line='\n', parallel=false, store_rejects=true, rejects_table='rej_19', rejects_scan='scan_19')
+
+query I
+SELECT c FROM r
+----
+1
+
+query III
+SELECT line, column_idx, error_type FROM rej_19 ORDER BY ALL
+----
+2	1	UNQUOTED VALUE
+2	1	INVALID ENCODING
+3	2	UNQUOTED VALUE
+
+statement error
+SELECT count(*) FROM read_csv('{TEST_DIR}/count_open.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, delim=',', quote='"', escape='"', unterminated_quote='error', column_count_mismatch='pad', new_line='\n', buffer_size=64, parallel=false)
+----
+Invalid Input Error: CSV Error on Line: 2
+
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/count_open.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, delim=',', quote='"', escape='"', unterminated_quote='error', column_count_mismatch='pad', new_line='\n', buffer_size=64, parallel=false, ignore_errors=true)
+----
+1
+
+statement ok
+CREATE OR REPLACE TEMP TABLE r AS SELECT count(*) AS c FROM read_csv('{TEST_DIR}/count_open.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, delim=',', quote='"', escape='"', unterminated_quote='error', column_count_mismatch='pad', new_line='\n', buffer_size=64, parallel=false, store_rejects=true, rejects_table='rej_20', rejects_scan='scan_20')
+
+query I
+SELECT c FROM r
+----
+1
+
+query III
+SELECT line, column_idx, error_type FROM rej_20 ORDER BY ALL
+----
+2	1	UNQUOTED VALUE
+2	1	INVALID ENCODING
+3	2	UNQUOTED VALUE
+
+# an invalid value that the end of the file leaves open
+statement ok
+COPY (SELECT from_hex('78787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878780a610a22c3a9ff')) TO '{TEST_DIR}/count_last.csv' (FORMAT BLOB)
+
+statement error
+SELECT count(*) FROM read_csv('{TEST_DIR}/count_last.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR'}, delim=',', quote='"', escape='"', unterminated_quote='value', new_line='\n', parallel=false)
+----
+Invalid Input Error: CSV Error on Line: 3
+
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/count_last.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR'}, delim=',', quote='"', escape='"', unterminated_quote='value', new_line='\n', parallel=false, ignore_errors=true)
+----
+2
+
+statement ok
+CREATE OR REPLACE TEMP TABLE r AS SELECT count(*) AS c FROM read_csv('{TEST_DIR}/count_last.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR'}, delim=',', quote='"', escape='"', unterminated_quote='value', new_line='\n', parallel=false, store_rejects=true, rejects_table='rej_21', rejects_scan='scan_21')
+
+query I
+SELECT c FROM r
+----
+2
+
+query III
+SELECT line, column_idx, error_type FROM rej_21 ORDER BY ALL
+----
+3	1	INVALID ENCODING
+
+statement error
+SELECT count(*) FROM read_csv('{TEST_DIR}/count_last.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR'}, delim=',', quote='"', escape='"', unterminated_quote='value', new_line='\n', buffer_size=64, parallel=false)
+----
+Invalid Input Error: CSV Error on Line: 3
+
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/count_last.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR'}, delim=',', quote='"', escape='"', unterminated_quote='value', new_line='\n', buffer_size=64, parallel=false, ignore_errors=true)
+----
+2
+
+statement ok
+CREATE OR REPLACE TEMP TABLE r AS SELECT count(*) AS c FROM read_csv('{TEST_DIR}/count_last.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR'}, delim=',', quote='"', escape='"', unterminated_quote='value', new_line='\n', buffer_size=64, parallel=false, store_rejects=true, rejects_table='rej_22', rejects_scan='scan_22')
+
+query I
+SELECT c FROM r
+----
+2
+
+query III
+SELECT line, column_idx, error_type FROM rej_22 ORDER BY ALL
+----
+3	1	INVALID ENCODING
+
+statement error
+SELECT count(*) FROM read_csv('{TEST_DIR}/count_last.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR'}, delim=',', quote='"', escape='"', unterminated_quote='error', new_line='\n', parallel=false)
+----
+Invalid Input Error: CSV Error on Line: 3
+
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/count_last.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR'}, delim=',', quote='"', escape='"', unterminated_quote='error', new_line='\n', parallel=false, ignore_errors=true)
+----
+2
+
+statement ok
+CREATE OR REPLACE TEMP TABLE r AS SELECT count(*) AS c FROM read_csv('{TEST_DIR}/count_last.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR'}, delim=',', quote='"', escape='"', unterminated_quote='error', new_line='\n', parallel=false, store_rejects=true, rejects_table='rej_23', rejects_scan='scan_23')
+
+query I
+SELECT c FROM r
+----
+2
+
+query III
+SELECT line, column_idx, error_type FROM rej_23 ORDER BY ALL
+----
+3	1	UNQUOTED VALUE
+
+statement error
+SELECT count(*) FROM read_csv('{TEST_DIR}/count_last.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR'}, delim=',', quote='"', escape='"', unterminated_quote='error', new_line='\n', buffer_size=64, parallel=false)
+----
+Invalid Input Error: CSV Error on Line: 3
+
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/count_last.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR'}, delim=',', quote='"', escape='"', unterminated_quote='error', new_line='\n', buffer_size=64, parallel=false, ignore_errors=true)
+----
+2
+
+statement ok
+CREATE OR REPLACE TEMP TABLE r AS SELECT count(*) AS c FROM read_csv('{TEST_DIR}/count_last.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR'}, delim=',', quote='"', escape='"', unterminated_quote='error', new_line='\n', buffer_size=64, parallel=false, store_rejects=true, rejects_table='rej_24', rejects_scan='scan_24')
+
+query I
+SELECT c FROM r
+----
+2
+
+query III
+SELECT line, column_idx, error_type FROM rej_24 ORDER BY ALL
+----
+3	1	UNQUOTED VALUE
+
+# NULL strings and empty lines in a single column
+statement ok
+COPY (SELECT from_hex('78787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878787878780a5c4e0a0a225c4e220aff5c4e0ac3a95c4e0a')) TO '{TEST_DIR}/count_null.csv' (FORMAT BLOB)
+
+statement error
+SELECT count(*) FROM read_csv('{TEST_DIR}/count_null.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR'}, delim=',', quote='"', escape='\', escape_mode='quotes_only', nullstr='\N', new_line='\n', parallel=false)
+----
+Invalid Input Error: CSV Error on Line: 5
+
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/count_null.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR'}, delim=',', quote='"', escape='\', escape_mode='quotes_only', nullstr='\N', new_line='\n', parallel=false, ignore_errors=true)
+----
+4
+
+statement ok
+CREATE OR REPLACE TEMP TABLE r AS SELECT count(*) AS c FROM read_csv('{TEST_DIR}/count_null.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR'}, delim=',', quote='"', escape='\', escape_mode='quotes_only', nullstr='\N', new_line='\n', parallel=false, store_rejects=true, rejects_table='rej_25', rejects_scan='scan_25')
+
+query I
+SELECT c FROM r
+----
+4
+
+query III
+SELECT line, column_idx, error_type FROM rej_25 ORDER BY ALL
+----
+5	1	INVALID ENCODING
+
+statement error
+SELECT count(*) FROM read_csv('{TEST_DIR}/count_null.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR'}, delim=',', quote='"', escape='\', escape_mode='quotes_only', nullstr='\N', new_line='\n', buffer_size=64, parallel=false)
+----
+Invalid Input Error: CSV Error on Line: 5
+
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/count_null.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR'}, delim=',', quote='"', escape='\', escape_mode='quotes_only', nullstr='\N', new_line='\n', buffer_size=64, parallel=false, ignore_errors=true)
+----
+4
+
+statement ok
+CREATE OR REPLACE TEMP TABLE r AS SELECT count(*) AS c FROM read_csv('{TEST_DIR}/count_null.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR'}, delim=',', quote='"', escape='\', escape_mode='quotes_only', nullstr='\N', new_line='\n', buffer_size=64, parallel=false, store_rejects=true, rejects_table='rej_26', rejects_scan='scan_26')
+
+query I
+SELECT c FROM r
+----
+4
+
+query III
+SELECT line, column_idx, error_type FROM rej_26 ORDER BY ALL
+----
+5	1	INVALID ENCODING
+
+statement error
+SELECT count(*) FROM read_csv('{TEST_DIR}/count_null.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR'}, delim=',', quote='"', escape='\', escape_mode='anywhere', nullstr=['\N', ''], new_line='\n', parallel=false)
+----
+Invalid Input Error: CSV Error on Line: 5
+
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/count_null.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR'}, delim=',', quote='"', escape='\', escape_mode='anywhere', nullstr=['\N', ''], new_line='\n', parallel=false, ignore_errors=true)
+----
+5
+
+statement ok
+CREATE OR REPLACE TEMP TABLE r AS SELECT count(*) AS c FROM read_csv('{TEST_DIR}/count_null.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR'}, delim=',', quote='"', escape='\', escape_mode='anywhere', nullstr=['\N', ''], new_line='\n', parallel=false, store_rejects=true, rejects_table='rej_27', rejects_scan='scan_27')
+
+query I
+SELECT c FROM r
+----
+5
+
+query III
+SELECT line, column_idx, error_type FROM rej_27 ORDER BY ALL
+----
+5	1	INVALID ENCODING
+
+statement error
+SELECT count(*) FROM read_csv('{TEST_DIR}/count_null.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR'}, delim=',', quote='"', escape='\', escape_mode='anywhere', nullstr=['\N', ''], new_line='\n', buffer_size=64, parallel=false)
+----
+Invalid Input Error: CSV Error on Line: 5
+
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/count_null.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR'}, delim=',', quote='"', escape='\', escape_mode='anywhere', nullstr=['\N', ''], new_line='\n', buffer_size=64, parallel=false, ignore_errors=true)
+----
+5
+
+statement ok
+CREATE OR REPLACE TEMP TABLE r AS SELECT count(*) AS c FROM read_csv('{TEST_DIR}/count_null.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR'}, delim=',', quote='"', escape='\', escape_mode='anywhere', nullstr=['\N', ''], new_line='\n', buffer_size=64, parallel=false, store_rejects=true, rejects_table='rej_28', rejects_scan='scan_28')
+
+query I
+SELECT c FROM r
+----
+5
+
+query III
+SELECT line, column_idx, error_type FROM rej_28 ORDER BY ALL
+----
+5	1	INVALID ENCODING
+
+statement error
+SELECT count(*) FROM read_csv('{TEST_DIR}/count_null.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR'}, delim=',', quote='"', escape='\', nullstr='', new_line='\n', parallel=false)
+----
+Invalid Input Error: CSV Error on Line: 5
+
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/count_null.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR'}, delim=',', quote='"', escape='\', nullstr='', new_line='\n', parallel=false, ignore_errors=true)
+----
+5
+
+statement ok
+CREATE OR REPLACE TEMP TABLE r AS SELECT count(*) AS c FROM read_csv('{TEST_DIR}/count_null.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR'}, delim=',', quote='"', escape='\', nullstr='', new_line='\n', parallel=false, store_rejects=true, rejects_table='rej_29', rejects_scan='scan_29')
+
+query I
+SELECT c FROM r
+----
+5
+
+query III
+SELECT line, column_idx, error_type FROM rej_29 ORDER BY ALL
+----
+5	1	INVALID ENCODING
+
+statement error
+SELECT count(*) FROM read_csv('{TEST_DIR}/count_null.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR'}, delim=',', quote='"', escape='\', nullstr='', new_line='\n', buffer_size=64, parallel=false)
+----
+Invalid Input Error: CSV Error on Line: 5
+
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/count_null.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR'}, delim=',', quote='"', escape='\', nullstr='', new_line='\n', buffer_size=64, parallel=false, ignore_errors=true)
+----
+5
+
+statement ok
+CREATE OR REPLACE TEMP TABLE r AS SELECT count(*) AS c FROM read_csv('{TEST_DIR}/count_null.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR'}, delim=',', quote='"', escape='\', nullstr='', new_line='\n', buffer_size=64, parallel=false, store_rejects=true, rejects_table='rej_30', rejects_scan='scan_30')
+
+query I
+SELECT c FROM r
+----
+5
+
+query III
+SELECT line, column_idx, error_type FROM rej_30 ORDER BY ALL
+----
+5	1	INVALID ENCODING
+
+# rows that end with every line break, an invalid first value in every fourth
+statement ok
+COPY (SELECT from_hex('612cc3a92c630aff2c622c630d0a642c652c660dc3a92c62ff2c630a612cc3a92c630aff2c622c630d0a642c652c660dc3a92c62ff2c630a612cc3a92c630aff2c622c630d0a642c652c660dc3a92c62ff2c630a612cc3a92c630aff2c622c630d0a642c652c660dc3a92c62ff2c630a612cc3a92c630aff2c622c630d0a642c652c660dc3a92c62ff2c630a612cc3a92c630aff2c622c630d0a642c652c660dc3a92c62ff2c630a612cc3a92c630aff2c622c630d0a642c652c660dc3a92c62ff2c630a612cc3a92c630aff2c622c630d0a642c652c660dc3a92c62ff2c630a612cc3a92c630aff2c622c630d0a642c652c660dc3a92c62ff2c630a')) TO '{TEST_DIR}/count_breaks.csv' (FORMAT BLOB)
+
+statement error
+SELECT count(*) FROM read_csv('{TEST_DIR}/count_breaks.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR', 'c': 'VARCHAR'}, delim=',', quote='"', escape='"', new_line=['\n', '\r', '\r\n'], parallel=false)
+----
+Invalid Input Error: CSV Error on Line: 2
+
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/count_breaks.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR', 'c': 'VARCHAR'}, delim=',', quote='"', escape='"', new_line=['\n', '\r', '\r\n'], parallel=false, ignore_errors=true)
+----
+27
+
+statement ok
+CREATE OR REPLACE TEMP TABLE r AS SELECT count(*) AS c FROM read_csv('{TEST_DIR}/count_breaks.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR', 'c': 'VARCHAR'}, delim=',', quote='"', escape='"', new_line=['\n', '\r', '\r\n'], parallel=false, store_rejects=true, rejects_table='rej_31', rejects_scan='scan_31')
+
+query I
+SELECT c FROM r
+----
+27
+
+query III
+SELECT line, column_idx, error_type FROM rej_31 ORDER BY ALL
+----
+2	1	INVALID ENCODING
+6	1	INVALID ENCODING
+10	1	INVALID ENCODING
+14	1	INVALID ENCODING
+18	1	INVALID ENCODING
+22	1	INVALID ENCODING
+26	1	INVALID ENCODING
+30	1	INVALID ENCODING
+34	1	INVALID ENCODING
+
+statement error
+SELECT count(*) FROM read_csv('{TEST_DIR}/count_breaks.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR', 'c': 'VARCHAR'}, delim=',', quote='"', escape='"', new_line=['\n', '\r', '\r\n'], buffer_size=64, parallel=false)
+----
+Invalid Input Error: CSV Error on Line: 2
+
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/count_breaks.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR', 'c': 'VARCHAR'}, delim=',', quote='"', escape='"', new_line=['\n', '\r', '\r\n'], buffer_size=64, parallel=false, ignore_errors=true)
+----
+27
+
+statement ok
+CREATE OR REPLACE TEMP TABLE r AS SELECT count(*) AS c FROM read_csv('{TEST_DIR}/count_breaks.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR', 'c': 'VARCHAR'}, delim=',', quote='"', escape='"', new_line=['\n', '\r', '\r\n'], buffer_size=64, parallel=false, store_rejects=true, rejects_table='rej_32', rejects_scan='scan_32')
+
+query I
+SELECT c FROM r
+----
+27
+
+query III
+SELECT line, column_idx, error_type FROM rej_32 ORDER BY ALL
+----
+2	1	INVALID ENCODING
+6	1	INVALID ENCODING
+10	1	INVALID ENCODING
+14	1	INVALID ENCODING
+18	1	INVALID ENCODING
+22	1	INVALID ENCODING
+26	1	INVALID ENCODING
+30	1	INVALID ENCODING
+34	1	INVALID ENCODING
+
+statement error
+SELECT count(*) FROM read_csv('{TEST_DIR}/count_breaks.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR', 'c': 'VARCHAR'}, delim=',', quote='"', escape='"', new_line=['\n', '\r\n'], column_count_mismatch='pad_and_truncate', parallel=false)
+----
+Invalid Input Error: CSV Error on Line: 2
+
+statement error
+SELECT count(*) FROM read_csv('{TEST_DIR}/count_breaks.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR', 'c': 'VARCHAR'}, delim=',', quote='"', escape='"', new_line=['\n', '\r\n'], column_count_mismatch='pad_and_truncate', parallel=false, ignore_errors=true)
+----
+Invalid Input Error: The CSV Parser state machine reached an invalid state.
+
+statement error
+CREATE OR REPLACE TEMP TABLE r AS SELECT count(*) AS c FROM read_csv('{TEST_DIR}/count_breaks.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR', 'c': 'VARCHAR'}, delim=',', quote='"', escape='"', new_line=['\n', '\r\n'], column_count_mismatch='pad_and_truncate', parallel=false, store_rejects=true, rejects_table='rej_33', rejects_scan='scan_33')
+----
+Invalid Input Error: The CSV Parser state machine reached an invalid state.
+
+statement error
+SELECT count(*) FROM read_csv('{TEST_DIR}/count_breaks.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR', 'c': 'VARCHAR'}, delim=',', quote='"', escape='"', new_line=['\n', '\r\n'], column_count_mismatch='pad_and_truncate', buffer_size=64, parallel=false)
+----
+Invalid Input Error: CSV Error on Line: 2
+
+statement error
+SELECT count(*) FROM read_csv('{TEST_DIR}/count_breaks.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR', 'c': 'VARCHAR'}, delim=',', quote='"', escape='"', new_line=['\n', '\r\n'], column_count_mismatch='pad_and_truncate', buffer_size=64, parallel=false, ignore_errors=true)
+----
+Invalid Input Error: The CSV Parser state machine reached an invalid state.
+
+statement error
+CREATE OR REPLACE TEMP TABLE r AS SELECT count(*) AS c FROM read_csv('{TEST_DIR}/count_breaks.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR', 'c': 'VARCHAR'}, delim=',', quote='"', escape='"', new_line=['\n', '\r\n'], column_count_mismatch='pad_and_truncate', buffer_size=64, parallel=false, store_rejects=true, rejects_table='rej_34', rejects_scan='scan_34')
+----
+Invalid Input Error: The CSV Parser state machine reached an invalid state.
+
+# rows of one to five values in a file of three columns, every second one complete
+statement ok
+COPY (SELECT from_hex('76300a76312c622c630a76322c620a76332c622c630a76342c622c630a76352c622c630aff362c622c632c640a76372c622c630a76382c622c632c642c650a76392c622c630a7631300a7631312c622c630a7631322c620a7631332c622c630aff31342c622c630a7631352c622c630a7631362c622c632c640a7631372c622c630a7631382c622c632c642c650a7631392c622c630a7632300a7632312c622c630aff32322c620a7632332c622c630a7632342c622c630a7632352c622c630a7632362c622c632c640a7632372c622c630a7632382c622c632c642c650a7632392c622c630aff33300a7633312c622c630a7633322c620a7633332c622c630a7633342c622c630a7633352c622c630a7633362c622c632c640a7633372c622c630aff33382c622c632c642c650a7633392c622c630a')) TO '{TEST_DIR}/count_width.csv' (FORMAT BLOB)
+
+statement error
+SELECT count(*) FROM read_csv('{TEST_DIR}/count_width.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR', 'c': 'VARCHAR'}, delim=',', quote='"', escape='"', column_count_mismatch='pad', new_line='\n', parallel=false)
+----
+Invalid Input Error: CSV Error on Line: 7
+
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/count_width.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR', 'c': 'VARCHAR'}, delim=',', quote='"', escape='"', column_count_mismatch='pad', new_line='\n', parallel=false, ignore_errors=true)
+----
+29
+
+statement ok
+CREATE OR REPLACE TEMP TABLE r AS SELECT count(*) AS c FROM read_csv('{TEST_DIR}/count_width.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR', 'c': 'VARCHAR'}, delim=',', quote='"', escape='"', column_count_mismatch='pad', new_line='\n', parallel=false, store_rejects=true, rejects_table='rej_35', rejects_scan='scan_35')
+
+query I
+SELECT c FROM r
+----
+29
+
+query III
+SELECT line, column_idx, error_type FROM rej_35 ORDER BY ALL
+----
+7	1	INVALID ENCODING
+7	4	TOO MANY COLUMNS
+9	4	TOO MANY COLUMNS
+9	5	TOO MANY COLUMNS
+15	1	INVALID ENCODING
+17	4	TOO MANY COLUMNS
+19	4	TOO MANY COLUMNS
+19	5	TOO MANY COLUMNS
+23	1	INVALID ENCODING
+27	4	TOO MANY COLUMNS
+29	4	TOO MANY COLUMNS
+29	5	TOO MANY COLUMNS
+31	1	INVALID ENCODING
+37	4	TOO MANY COLUMNS
+39	1	INVALID ENCODING
+39	4	TOO MANY COLUMNS
+39	5	TOO MANY COLUMNS
+
+statement error
+SELECT count(*) FROM read_csv('{TEST_DIR}/count_width.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR', 'c': 'VARCHAR'}, delim=',', quote='"', escape='"', column_count_mismatch='pad', new_line='\n', buffer_size=64, parallel=false)
+----
+Invalid Input Error: CSV Error on Line: 7
+
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/count_width.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR', 'c': 'VARCHAR'}, delim=',', quote='"', escape='"', column_count_mismatch='pad', new_line='\n', buffer_size=64, parallel=false, ignore_errors=true)
+----
+29
+
+statement ok
+CREATE OR REPLACE TEMP TABLE r AS SELECT count(*) AS c FROM read_csv('{TEST_DIR}/count_width.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR', 'c': 'VARCHAR'}, delim=',', quote='"', escape='"', column_count_mismatch='pad', new_line='\n', buffer_size=64, parallel=false, store_rejects=true, rejects_table='rej_36', rejects_scan='scan_36')
+
+query I
+SELECT c FROM r
+----
+29
+
+query III
+SELECT line, column_idx, error_type FROM rej_36 ORDER BY ALL
+----
+7	1	INVALID ENCODING
+7	4	TOO MANY COLUMNS
+9	4	TOO MANY COLUMNS
+9	5	TOO MANY COLUMNS
+15	1	INVALID ENCODING
+17	4	TOO MANY COLUMNS
+19	4	TOO MANY COLUMNS
+19	5	TOO MANY COLUMNS
+23	1	INVALID ENCODING
+27	4	TOO MANY COLUMNS
+29	4	TOO MANY COLUMNS
+29	5	TOO MANY COLUMNS
+31	1	INVALID ENCODING
+37	4	TOO MANY COLUMNS
+39	1	INVALID ENCODING
+39	4	TOO MANY COLUMNS
+39	5	TOO MANY COLUMNS
+
+statement error
+SELECT count(*) FROM read_csv('{TEST_DIR}/count_width.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR', 'c': 'VARCHAR'}, delim=',', quote='"', escape='"', column_count_mismatch='truncate', new_line='\n', parallel=false)
+----
+Invalid Input Error: CSV Error on Line: 1
+
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/count_width.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR', 'c': 'VARCHAR'}, delim=',', quote='"', escape='"', column_count_mismatch='truncate', new_line='\n', parallel=false, ignore_errors=true)
+----
+29
+
+statement ok
+CREATE OR REPLACE TEMP TABLE r AS SELECT count(*) AS c FROM read_csv('{TEST_DIR}/count_width.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR', 'c': 'VARCHAR'}, delim=',', quote='"', escape='"', column_count_mismatch='truncate', new_line='\n', parallel=false, store_rejects=true, rejects_table='rej_37', rejects_scan='scan_37')
+
+query I
+SELECT c FROM r
+----
+29
+
+query III
+SELECT line, column_idx, error_type FROM rej_37 ORDER BY ALL
+----
+1	1	MISSING COLUMNS
+1	2	MISSING COLUMNS
+3	2	MISSING COLUMNS
+7	1	INVALID ENCODING
+11	1	MISSING COLUMNS
+11	2	MISSING COLUMNS
+13	2	MISSING COLUMNS
+15	1	INVALID ENCODING
+21	1	MISSING COLUMNS
+21	2	MISSING COLUMNS
+23	1	INVALID ENCODING
+23	2	MISSING COLUMNS
+31	1	MISSING COLUMNS
+31	1	INVALID ENCODING
+31	2	MISSING COLUMNS
+33	2	MISSING COLUMNS
+39	1	INVALID ENCODING
+
+statement error
+SELECT count(*) FROM read_csv('{TEST_DIR}/count_width.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR', 'c': 'VARCHAR'}, delim=',', quote='"', escape='"', column_count_mismatch='truncate', new_line='\n', buffer_size=64, parallel=false)
+----
+Invalid Input Error: CSV Error on Line: 1
+
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/count_width.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR', 'c': 'VARCHAR'}, delim=',', quote='"', escape='"', column_count_mismatch='truncate', new_line='\n', buffer_size=64, parallel=false, ignore_errors=true)
+----
+29
+
+statement ok
+CREATE OR REPLACE TEMP TABLE r AS SELECT count(*) AS c FROM read_csv('{TEST_DIR}/count_width.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR', 'c': 'VARCHAR'}, delim=',', quote='"', escape='"', column_count_mismatch='truncate', new_line='\n', buffer_size=64, parallel=false, store_rejects=true, rejects_table='rej_38', rejects_scan='scan_38')
+
+query I
+SELECT c FROM r
+----
+29
+
+query III
+SELECT line, column_idx, error_type FROM rej_38 ORDER BY ALL
+----
+1	1	MISSING COLUMNS
+1	2	MISSING COLUMNS
+3	2	MISSING COLUMNS
+7	1	INVALID ENCODING
+11	1	MISSING COLUMNS
+11	2	MISSING COLUMNS
+13	2	MISSING COLUMNS
+15	1	INVALID ENCODING
+21	1	MISSING COLUMNS
+21	2	MISSING COLUMNS
+23	1	INVALID ENCODING
+23	2	MISSING COLUMNS
+31	1	MISSING COLUMNS
+31	1	INVALID ENCODING
+31	2	MISSING COLUMNS
+33	2	MISSING COLUMNS
+39	1	INVALID ENCODING
+
+statement error
+SELECT count(*) FROM read_csv('{TEST_DIR}/count_width.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR', 'c': 'VARCHAR'}, delim=',', quote='"', escape='"', column_count_mismatch='pad_and_truncate', new_line='\n', parallel=false)
+----
+Invalid Input Error: CSV Error on Line: 7
+
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/count_width.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR', 'c': 'VARCHAR'}, delim=',', quote='"', escape='"', column_count_mismatch='pad_and_truncate', new_line='\n', parallel=false, ignore_errors=true)
+----
+35
+
+statement ok
+CREATE OR REPLACE TEMP TABLE r AS SELECT count(*) AS c FROM read_csv('{TEST_DIR}/count_width.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR', 'c': 'VARCHAR'}, delim=',', quote='"', escape='"', column_count_mismatch='pad_and_truncate', new_line='\n', parallel=false, store_rejects=true, rejects_table='rej_39', rejects_scan='scan_39')
+
+query I
+SELECT c FROM r
+----
+35
+
+query III
+SELECT line, column_idx, error_type FROM rej_39 ORDER BY ALL
+----
+7	1	INVALID ENCODING
+15	1	INVALID ENCODING
+23	1	INVALID ENCODING
+31	1	INVALID ENCODING
+39	1	INVALID ENCODING
+
+statement error
+SELECT count(*) FROM read_csv('{TEST_DIR}/count_width.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR', 'c': 'VARCHAR'}, delim=',', quote='"', escape='"', column_count_mismatch='pad_and_truncate', new_line='\n', buffer_size=64, parallel=false)
+----
+Invalid Input Error: CSV Error on Line: 7
+
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/count_width.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR', 'c': 'VARCHAR'}, delim=',', quote='"', escape='"', column_count_mismatch='pad_and_truncate', new_line='\n', buffer_size=64, parallel=false, ignore_errors=true)
+----
+35
+
+statement ok
+CREATE OR REPLACE TEMP TABLE r AS SELECT count(*) AS c FROM read_csv('{TEST_DIR}/count_width.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR', 'c': 'VARCHAR'}, delim=',', quote='"', escape='"', column_count_mismatch='pad_and_truncate', new_line='\n', buffer_size=64, parallel=false, store_rejects=true, rejects_table='rej_40', rejects_scan='scan_40')
+
+query I
+SELECT c FROM r
+----
+35
+
+query III
+SELECT line, column_idx, error_type FROM rej_40 ORDER BY ALL
+----
+7	1	INVALID ENCODING
+15	1	INVALID ENCODING
+23	1	INVALID ENCODING
+31	1	INVALID ENCODING
+39	1	INVALID ENCODING

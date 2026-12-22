@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include "duckdb/common/autovec.hpp"
 #include "duckdb/execution/operator/csv_scanner/csv_buffer_manager.hpp"
 #include "duckdb/execution/operator/csv_scanner/csv_state_machine.hpp"
 #include "duckdb/execution/operator/csv_scanner/scanner_boundary.hpp"
@@ -154,6 +155,10 @@ public:
 	bool HasError() const {
 		return !current_errors.empty();
 	}
+	//! Whether the current line has an error, stored or not
+	bool IsErrorInLine() const {
+		return is_error_in_line;
+	}
 
 	idx_t Size() const {
 		return current_errors.size();
@@ -257,6 +262,8 @@ public:
 	//! Information regarding projected columns
 	unsafe_unique_array<bool> projected_columns;
 	bool projecting_columns = false;
+	//! The scan reads no column (count(*)): no value is stored, only the first one of a row is validated
+	bool only_counts_rows = false;
 	//! Per column: 0 if projected, 1 in a run shorter than MIN_SKIPPED_RUN, else the columns left in its run
 	unsafe_unique_array<idx_t> unprojected_run;
 	//! The shortest run of unprojected columns that is skipped with one call
@@ -316,13 +323,25 @@ public:
 		return result.projecting_columns && result.cur_col_id < result.number_of_columns &&
 		       !result.projected_columns[result.cur_col_id];
 	}
+	//! Whether the current value is the first of a row that is only counted, which is validated but not stored
+	inline bool IsCountedFirstValue() const {
+		return only_counts_rows && cur_col_id == 0;
+	}
 	//! Called by the block scan only, which reads the standard rules, see BlockScanEligible
 	static inline void SkipValue(StringValueResult &result, const idx_t buffer_pos);
-	static inline bool AddRowWithoutValue(StringValueResult &result, const idx_t buffer_pos);
+	static DUCKDB_BLOCK_SCAN_INLINE bool AddRowWithoutValue(StringValueResult &result, const idx_t buffer_pos);
 	//! Whether the block scan skips the runs of unprojected columns of this scan with one call
 	static inline bool SkipsRuns(const StringValueResult &result) {
 		return result.skips_runs;
 	}
+	static constexpr bool CAN_COUNT_ROWS = true;
+	//! Whether the scan reads no column, so the block scan may count the rows of plain blocks from their masks
+	static inline bool CountsRowsOnly(const StringValueResult &result) {
+		return result.only_counts_rows;
+	}
+	//! Adds `rows` complete rows, the last of which ends at `row_end`; returns true when the result is full
+	static inline bool AddCountedRows(StringValueResult &result, const idx_t rows, const idx_t row_end,
+	                                  const idx_t after_row_end);
 	//! How many values to skip with one call, starting with the one that ends at buffer_pos; 0 when that one is read
 	static inline idx_t SkippableRun(const StringValueResult &result, const idx_t buffer_pos) {
 		D_ASSERT(result.projecting_columns);
@@ -335,6 +354,14 @@ public:
 	}
 	//! The bookkeeping of `count` unprojected values, the last one ending at the delimiter at buffer_pos
 	static inline void SkipValues(StringValueResult &result, const idx_t count, const idx_t buffer_pos);
+	//! Validates the first value of a row that is only counted, which ends at buffer_pos, before it is skipped
+	static inline void ValidateSkippedFirstValue(StringValueResult &result, const idx_t buffer_pos,
+	                                             const bool row_end) {
+		D_ASSERT(result.only_counts_rows);
+		if (result.cur_col_id == 0 && result.last_position.buffer_pos <= buffer_pos) {
+			result.ValidateCountedFirstValue(buffer_pos, row_end);
+		}
+	}
 	static inline bool TracksAscii(const StringValueResult &result) {
 		return result.validates_utf8;
 	}
@@ -354,6 +381,12 @@ public:
 	bool AddRowInternal(LinePosition line_end);
 	//! The bookkeeping of a value that is not projected
 	inline void SkipValueInternal();
+	//! Validates the UTF-8 of the first value of a row of a scan that only counts rows, as the scan storing it does
+	void ValidateCountedFirstValue(const char *value_ptr, idx_t size);
+	//! Validates and skips it; out of line and the last call of its caller, so that values that are read pay nothing
+	void SkipCountedFirstValue(const char *value_ptr, idx_t size);
+	//! The same for the value that the block scan skips, which ends at the delimiter or row end at buffer_pos
+	void ValidateCountedFirstValue(idx_t buffer_pos, bool row_end);
 	//! Whether the record ended while a quote was still open, under line records
 	inline bool RecordEndsInsideQuotes() const {
 		if (!state_machine.state_machine_options.LineRecords()) {

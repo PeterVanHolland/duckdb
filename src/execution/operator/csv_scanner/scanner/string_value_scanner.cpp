@@ -135,10 +135,13 @@ StringValueResult::StringValueResult(CSVStates &states, CSVStateMachine &state_m
 		}
 		names = csv_file_scan->GetNames();
 		if (!csv_file_scan->projected_columns.empty()) {
+			// a scan that only counts rows stores no value, its first column is only validated
+			only_counts_rows = csv_file_scan->only_counts_rows;
 			projecting_columns = false;
 			projected_columns = make_unsafe_uniq_array<bool>(number_of_columns);
 			for (idx_t col_idx = 0; col_idx < number_of_columns; col_idx++) {
-				if (csv_file_scan->projected_columns.find(col_idx) == csv_file_scan->projected_columns.end()) {
+				if (only_counts_rows ||
+				    csv_file_scan->projected_columns.find(col_idx) == csv_file_scan->projected_columns.end()) {
 					// Column is not projected
 					projecting_columns = true;
 					projected_columns[col_idx] = false;
@@ -177,10 +180,9 @@ StringValueResult::StringValueResult(CSVStates &states, CSVStateMachine &state_m
 		}
 	}
 
-	// only values stored as strings reach the check, the directly cast types never do; a scan that reads its first
-	// column only to count rows validates a few bytes per row, less than the tracking would cost
-	const bool counts_rows_only = csv_file_scan && csv_file_scan->reads_first_column_to_count_rows;
-	for (idx_t i = 0; i < logical_types.size() && !counts_rows_only; i++) {
+	// only values stored as strings reach the check, the directly cast types never do; a scan that only counts rows
+	// stores none and validates a few bytes per row, less than the tracking would cost
+	for (idx_t i = 0; i < logical_types.size() && !only_counts_rows; i++) {
 		validates_utf8 =
 		    validates_utf8 || (parse_types[i].validate_utf8 && parse_types[i].type_id == LogicalTypeId::VARCHAR);
 	}
@@ -352,6 +354,10 @@ void StringValueResult::AddValueToVector(const char *value_ptr, idx_t size, bool
 	}
 
 	if (CanSkipValue(*this)) {
+		if (IsCountedFirstValue()) {
+			SkipCountedFirstValue(value_ptr, size);
+			return;
+		}
 		cur_col_id++;
 		return;
 	}
@@ -612,6 +618,10 @@ void StringValueResult::Reset() {
 	for (auto &v : validity_mask) {
 		v->SetAllValid(result_size);
 	}
+	if (only_counts_rows) {
+		// the first values that had escapes removed were only validated, their strings are not handed on
+		parse_chunk.data[0].BufferMutable().ClearAuxiliaryData();
+	}
 	// We keep a reference to the buffer from our current iteration if it already exists
 	shared_ptr<CSVBufferHandle> cur_buffer;
 	auto handle_iter = buffer_handles.find(iterator.GetBufferIdx());
@@ -717,7 +727,7 @@ void StringValueResult::AddPossiblyEscapedValue(StringValueResult &result, const
                                                 const char *value_ptr, const idx_t length, const bool empty) {
 	if (result.escaped) {
 		if (result.projecting_columns && result.cur_col_id < result.number_of_columns) {
-			if (!result.projected_columns[result.cur_col_id]) {
+			if (!result.projected_columns[result.cur_col_id] && !result.IsCountedFirstValue()) {
 				result.cur_col_id++;
 				result.escaped = false;
 				result.was_quoted = false;
@@ -833,6 +843,27 @@ void StringValueResult::SkipValueInternal() {
 	quoted = false;
 	escaped = false;
 	was_quoted = false;
+}
+
+DUCKDB_NOINLINE void StringValueResult::SkipCountedFirstValue(const char *value_ptr, const idx_t size) {
+	ValidateCountedFirstValue(value_ptr, size);
+	cur_col_id++;
+}
+
+void StringValueResult::ValidateCountedFirstValue(const char *value_ptr, const idx_t size) {
+	D_ASSERT(IsCountedFirstValue());
+	if (!Utf8Proc::IsValid(value_ptr, UnsafeNumericCast<uint32_t>(size))) {
+		current_errors.Insert(INVALID_ENCODING, cur_col_id, chunk_col_id, last_position);
+	}
+}
+
+void StringValueResult::ValidateCountedFirstValue(const idx_t buffer_pos, const bool row_end) {
+	// the raw bytes: quotes are ASCII, they do not change the validity of the bytes between them
+	const idx_t begin = last_position.buffer_pos;
+	const idx_t end = buffer_pos - (row_end ? 0 : extra_delimiter_bytes);
+	if (end > begin) {
+		ValidateCountedFirstValue(buffer_ptr + begin, end - begin);
+	}
 }
 
 void StringValueResult::SkipValue(StringValueResult &result, const idx_t buffer_pos) {
@@ -1166,6 +1197,20 @@ bool StringValueResult::AddRow(StringValueResult &result, const idx_t buffer_pos
 
 	// We add the value
 	return result.AddRowInternal();
+}
+
+bool StringValueResult::AddCountedRows(StringValueResult &result, const idx_t rows, const idx_t row_end,
+                                       const idx_t after_row_end) {
+	D_ASSERT(result.only_counts_rows && rows > 0 && !result.quoted && !result.escaped && !result.comment);
+	D_ASSERT(!result.current_errors.IsErrorInLine());
+	result.number_of_rows += UnsafeNumericCast<int64_t>(rows);
+	// the rows are complete and valid: only the positions the next row or error needs are kept
+	result.current_line_position.begin = result.current_line_position.end;
+	result.current_line_position.end = {result.iterator.pos.buffer_idx, row_end, result.buffer_size};
+	result.last_position = {result.iterator.pos.buffer_idx, after_row_end, result.buffer_size};
+	result.cur_col_id = 0;
+	result.chunk_col_id = 0;
+	return static_cast<idx_t>(result.number_of_rows) >= result.result_size;
 }
 
 bool StringValueResult::AddRowWithoutValue(StringValueResult &result, const idx_t buffer_pos) {
@@ -1979,7 +2024,8 @@ void StringValueScanner::ProcessOverBufferValue() {
 	const bool empty_line = leading_empty_line && result.cur_col_id == 0 && !result.comment;
 	bool skip_value = false;
 	if (result.projecting_columns && !leading_empty_line) {
-		if (result.cur_col_id < result.number_of_columns && !result.projected_columns[result.cur_col_id]) {
+		if (result.cur_col_id < result.number_of_columns && !result.projected_columns[result.cur_col_id] &&
+		    !result.IsCountedFirstValue()) {
 			// only count a skipped column if we would have added a value, the text of a comment is not a value
 			if (!states.IsNotSet() && (!result.comment || !over_buffer_string.empty())) {
 				result.cur_col_id++;

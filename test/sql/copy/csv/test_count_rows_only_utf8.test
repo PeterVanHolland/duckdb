@@ -1,0 +1,943 @@
+# name: test/sql/copy/csv/test_count_rows_only_utf8.test
+# description: count(*) over a CSV file with non ASCII bytes validates the first column only
+# group: [csv]
+
+# 2,200 rows of three columns, as hex. The second and third column hold non ASCII text in nearly every 64 byte block, an invalid byte
+# (every 97th row) and a truncated sequence at the row end (every 101st), which a count does not validate. The first column is a
+# number, a valid non ASCII value (every 53rd row), empty (every 211th) or longer than a block (every 167th).
+statement ok
+CREATE MACRO txt(i, k) AS substr(repeat('aéb日c€dжeü ', 5), 1 + (7 * i + 3 * k) % 11, 1 + (13 * i + 5 * k) % 38)
+
+statement ok
+CREATE MACRO a(i) AS CASE WHEN i % 53 = 0 THEN hex('é' || i) WHEN i % 211 = 0 THEN '' WHEN i % 167 = 0 THEN hex(i || repeat('x', 70)) ELSE hex(i::VARCHAR) END
+
+statement ok
+CREATE MACRO b(i) AS CASE WHEN i % 97 = 0 THEN hex(txt(i, 1)[1]) || 'FF' || hex(txt(i, 1)[2:]) ELSE hex(txt(i, 1)) END
+
+statement ok
+CREATE MACRO c(i) AS hex(txt(i, 2)) || CASE WHEN i % 101 = 0 THEN 'C3' ELSE '' END
+
+statement ok
+COPY (SELECT from_hex(string_agg(concat_ws('2C', a(i), b(i), c(i)) || '0A', '' ORDER BY i)) FROM range(1, 2201) t(i)) TO '{TEST_DIR}/count_utf8.csv' (FORMAT BLOB)
+
+statement ok
+COPY (SELECT from_hex(string_agg(concat_ws('2C', a(i), b(i), c(i)) || '0D0A', '' ORDER BY i)) FROM range(1, 2201) t(i)) TO '{TEST_DIR}/count_utf8_crlf.csv' (FORMAT BLOB)
+
+statement ok
+COPY (SELECT from_hex(string_agg(concat_ws('2C', a(i), b(i), c(i)) || '0D', '' ORDER BY i)) FROM range(1, 2201) t(i)) TO '{TEST_DIR}/count_utf8_cr.csv' (FORMAT BLOB)
+
+# LF, strict
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/count_utf8.csv', delim=',', quote='"', escape='"', header=false, new_line='\n', auto_detect=false, columns={'a':'VARCHAR','b':'VARCHAR','c':'VARCHAR'})
+----
+2200
+
+# LF, parallel=false
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/count_utf8.csv', delim=',', quote='"', escape='"', header=false, new_line='\n', auto_detect=false, columns={'a':'VARCHAR','b':'VARCHAR','c':'VARCHAR'}, parallel=false)
+----
+2200
+
+# LF, buffer_size 200
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/count_utf8.csv', delim=',', quote='"', escape='"', header=false, new_line='\n', auto_detect=false, columns={'a':'VARCHAR','b':'VARCHAR','c':'VARCHAR'}, buffer_size=200)
+----
+2200
+
+# LF, buffer_size 400
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/count_utf8.csv', delim=',', quote='"', escape='"', header=false, new_line='\n', auto_detect=false, columns={'a':'VARCHAR','b':'VARCHAR','c':'VARCHAR'}, buffer_size=400)
+----
+2200
+
+# LF, buffer_size 1000
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/count_utf8.csv', delim=',', quote='"', escape='"', header=false, new_line='\n', auto_detect=false, columns={'a':'VARCHAR','b':'VARCHAR','c':'VARCHAR'}, buffer_size=1000)
+----
+2200
+
+# LF, a row of ones instead of count(*)
+query I
+SELECT count(*) FROM (SELECT 1 FROM read_csv('{TEST_DIR}/count_utf8.csv', delim=',', quote='"', escape='"', header=false, new_line='\n', auto_detect=false, columns={'a':'VARCHAR','b':'VARCHAR','c':'VARCHAR'}))
+----
+2200
+
+# LF, the first column read, for comparison
+query I
+SELECT count(a) FROM read_csv('{TEST_DIR}/count_utf8.csv', delim=',', quote='"', escape='"', header=false, new_line='\n', auto_detect=false, columns={'a':'VARCHAR','b':'VARCHAR','c':'VARCHAR'})
+----
+2190
+
+# CRLF, strict
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/count_utf8_crlf.csv', delim=',', quote='"', escape='"', header=false, new_line='\r\n', auto_detect=false, columns={'a':'VARCHAR','b':'VARCHAR','c':'VARCHAR'})
+----
+2200
+
+# CRLF, parallel=false
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/count_utf8_crlf.csv', delim=',', quote='"', escape='"', header=false, new_line='\r\n', auto_detect=false, columns={'a':'VARCHAR','b':'VARCHAR','c':'VARCHAR'}, parallel=false)
+----
+2200
+
+# CRLF, buffer_size 200
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/count_utf8_crlf.csv', delim=',', quote='"', escape='"', header=false, new_line='\r\n', auto_detect=false, columns={'a':'VARCHAR','b':'VARCHAR','c':'VARCHAR'}, buffer_size=200)
+----
+2200
+
+# CRLF, buffer_size 400
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/count_utf8_crlf.csv', delim=',', quote='"', escape='"', header=false, new_line='\r\n', auto_detect=false, columns={'a':'VARCHAR','b':'VARCHAR','c':'VARCHAR'}, buffer_size=400)
+----
+2200
+
+# CRLF, buffer_size 1000
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/count_utf8_crlf.csv', delim=',', quote='"', escape='"', header=false, new_line='\r\n', auto_detect=false, columns={'a':'VARCHAR','b':'VARCHAR','c':'VARCHAR'}, buffer_size=1000)
+----
+2200
+
+# CRLF, a row of ones instead of count(*)
+query I
+SELECT count(*) FROM (SELECT 1 FROM read_csv('{TEST_DIR}/count_utf8_crlf.csv', delim=',', quote='"', escape='"', header=false, new_line='\r\n', auto_detect=false, columns={'a':'VARCHAR','b':'VARCHAR','c':'VARCHAR'}))
+----
+2200
+
+# CRLF, the first column read, for comparison
+query I
+SELECT count(a) FROM read_csv('{TEST_DIR}/count_utf8_crlf.csv', delim=',', quote='"', escape='"', header=false, new_line='\r\n', auto_detect=false, columns={'a':'VARCHAR','b':'VARCHAR','c':'VARCHAR'})
+----
+2190
+
+# CR, strict
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/count_utf8_cr.csv', delim=',', quote='"', escape='"', header=false, new_line='\r', auto_detect=false, columns={'a':'VARCHAR','b':'VARCHAR','c':'VARCHAR'})
+----
+2200
+
+# CR, parallel=false
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/count_utf8_cr.csv', delim=',', quote='"', escape='"', header=false, new_line='\r', auto_detect=false, columns={'a':'VARCHAR','b':'VARCHAR','c':'VARCHAR'}, parallel=false)
+----
+2200
+
+# CR, buffer_size 200
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/count_utf8_cr.csv', delim=',', quote='"', escape='"', header=false, new_line='\r', auto_detect=false, columns={'a':'VARCHAR','b':'VARCHAR','c':'VARCHAR'}, buffer_size=200)
+----
+2200
+
+# CR, buffer_size 400
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/count_utf8_cr.csv', delim=',', quote='"', escape='"', header=false, new_line='\r', auto_detect=false, columns={'a':'VARCHAR','b':'VARCHAR','c':'VARCHAR'}, buffer_size=400)
+----
+2200
+
+# CR, buffer_size 1000
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/count_utf8_cr.csv', delim=',', quote='"', escape='"', header=false, new_line='\r', auto_detect=false, columns={'a':'VARCHAR','b':'VARCHAR','c':'VARCHAR'}, buffer_size=1000)
+----
+2200
+
+# CR, a row of ones instead of count(*)
+query I
+SELECT count(*) FROM (SELECT 1 FROM read_csv('{TEST_DIR}/count_utf8_cr.csv', delim=',', quote='"', escape='"', header=false, new_line='\r', auto_detect=false, columns={'a':'VARCHAR','b':'VARCHAR','c':'VARCHAR'}))
+----
+2200
+
+# CR, the first column read, for comparison
+query I
+SELECT count(a) FROM read_csv('{TEST_DIR}/count_utf8_cr.csv', delim=',', quote='"', escape='"', header=false, new_line='\r', auto_detect=false, columns={'a':'VARCHAR','b':'VARCHAR','c':'VARCHAR'})
+----
+2190
+
+# two files
+query I
+SELECT count(*) FROM read_csv(['{TEST_DIR}/count_utf8.csv', '{TEST_DIR}/count_utf8.csv'], delim=',', quote='"', escape='"', header=false, new_line='\n', auto_detect=false, columns={'a':'VARCHAR','b':'VARCHAR','c':'VARCHAR'})
+----
+4400
+
+# the same rows with five invalid first values: at the start of the value, at its end, alone, inside it, and behind a whole block
+statement ok
+CREATE MACRO invalid_a(i) AS CASE i WHEN 300 THEN 'FF' || a(i) WHEN 1100 THEN a(i) || 'FF' WHEN 2049 THEN 'C3' WHEN 2050 THEN hex('2') || 'E282' || hex('050') WHEN 2200 THEN hex(repeat('x', 70)) || 'FF' ELSE a(i) END
+
+statement ok
+COPY (SELECT from_hex(string_agg(concat_ws('2C', invalid_a(i), b(i), c(i)) || '0A', '' ORDER BY i)) FROM range(1, 2201) t(i)) TO '{TEST_DIR}/count_utf8_invalid.csv' (FORMAT BLOB)
+
+statement ok
+COPY (SELECT from_hex(string_agg(concat_ws('2C', invalid_a(i), b(i), c(i)) || '0D0A', '' ORDER BY i)) FROM range(1, 2201) t(i)) TO '{TEST_DIR}/count_utf8_invalid_crlf.csv' (FORMAT BLOB)
+
+# invalid first columns, LF, strict
+statement error
+SELECT count(*) FROM read_csv('{TEST_DIR}/count_utf8_invalid.csv', delim=',', quote='"', escape='"', header=false, new_line='\n', auto_detect=false, columns={'a':'VARCHAR','b':'VARCHAR','c':'VARCHAR'})
+----
+Invalid Input Error: CSV Error on Line: 300
+
+# invalid first columns, LF, ignore_errors
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/count_utf8_invalid.csv', delim=',', quote='"', escape='"', header=false, new_line='\n', auto_detect=false, columns={'a':'VARCHAR','b':'VARCHAR','c':'VARCHAR'}, ignore_errors=true)
+----
+2195
+
+# invalid first columns, LF, null_padding and ignore_errors
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/count_utf8_invalid.csv', delim=',', quote='"', escape='"', header=false, new_line='\n', auto_detect=false, columns={'a':'VARCHAR','b':'VARCHAR','c':'VARCHAR'}, ignore_errors=true, null_padding=true)
+----
+2195
+
+# invalid first columns, LF, parallel=false, strict
+statement error
+SELECT count(*) FROM read_csv('{TEST_DIR}/count_utf8_invalid.csv', delim=',', quote='"', escape='"', header=false, new_line='\n', auto_detect=false, columns={'a':'VARCHAR','b':'VARCHAR','c':'VARCHAR'}, parallel=false)
+----
+Invalid Input Error: CSV Error on Line: 300
+
+# invalid first columns, LF, parallel=false and ignore_errors
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/count_utf8_invalid.csv', delim=',', quote='"', escape='"', header=false, new_line='\n', auto_detect=false, columns={'a':'VARCHAR','b':'VARCHAR','c':'VARCHAR'}, parallel=false, ignore_errors=true)
+----
+2195
+
+# invalid first columns, LF, buffer_size 200 and ignore_errors
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/count_utf8_invalid.csv', delim=',', quote='"', escape='"', header=false, new_line='\n', auto_detect=false, columns={'a':'VARCHAR','b':'VARCHAR','c':'VARCHAR'}, buffer_size=200, ignore_errors=true)
+----
+2195
+
+# invalid first columns, LF, buffer_size 400 and ignore_errors
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/count_utf8_invalid.csv', delim=',', quote='"', escape='"', header=false, new_line='\n', auto_detect=false, columns={'a':'VARCHAR','b':'VARCHAR','c':'VARCHAR'}, buffer_size=400, ignore_errors=true)
+----
+2195
+
+# invalid first columns, LF, rejects
+statement ok
+CREATE OR REPLACE TEMP TABLE r_utf8_lf AS SELECT count(*) AS c FROM read_csv('{TEST_DIR}/count_utf8_invalid.csv', delim=',', quote='"', escape='"', header=false, new_line='\n', auto_detect=false, columns={'a':'VARCHAR','b':'VARCHAR','c':'VARCHAR'}, store_rejects=true, rejects_table='rej_utf8_lf', rejects_scan='scan_utf8_lf')
+
+query I
+SELECT c FROM r_utf8_lf
+----
+2195
+
+query IIIII
+SELECT line, line_byte_position, byte_position, column_idx, error_type FROM rej_utf8_lf ORDER BY ALL
+----
+300	20889	20889	1	INVALID ENCODING
+1100	77232	77232	1	INVALID ENCODING
+2049	144882	144882	1	INVALID ENCODING
+2050	144912	144912	1	INVALID ENCODING
+2200	155660	155660	1	INVALID ENCODING
+
+# invalid first columns, CRLF, strict
+statement error
+SELECT count(*) FROM read_csv('{TEST_DIR}/count_utf8_invalid_crlf.csv', delim=',', quote='"', escape='"', header=false, new_line='\r\n', auto_detect=false, columns={'a':'VARCHAR','b':'VARCHAR','c':'VARCHAR'})
+----
+Invalid Input Error: CSV Error on Line: 300
+
+# invalid first columns, CRLF, ignore_errors
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/count_utf8_invalid_crlf.csv', delim=',', quote='"', escape='"', header=false, new_line='\r\n', auto_detect=false, columns={'a':'VARCHAR','b':'VARCHAR','c':'VARCHAR'}, ignore_errors=true)
+----
+2195
+
+# invalid first columns, CRLF, null_padding and ignore_errors
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/count_utf8_invalid_crlf.csv', delim=',', quote='"', escape='"', header=false, new_line='\r\n', auto_detect=false, columns={'a':'VARCHAR','b':'VARCHAR','c':'VARCHAR'}, ignore_errors=true, null_padding=true)
+----
+2195
+
+# invalid first columns, CRLF, parallel=false, strict
+statement error
+SELECT count(*) FROM read_csv('{TEST_DIR}/count_utf8_invalid_crlf.csv', delim=',', quote='"', escape='"', header=false, new_line='\r\n', auto_detect=false, columns={'a':'VARCHAR','b':'VARCHAR','c':'VARCHAR'}, parallel=false)
+----
+Invalid Input Error: CSV Error on Line: 300
+
+# invalid first columns, CRLF, parallel=false and ignore_errors
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/count_utf8_invalid_crlf.csv', delim=',', quote='"', escape='"', header=false, new_line='\r\n', auto_detect=false, columns={'a':'VARCHAR','b':'VARCHAR','c':'VARCHAR'}, parallel=false, ignore_errors=true)
+----
+2195
+
+# invalid first columns, CRLF, buffer_size 200 and ignore_errors
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/count_utf8_invalid_crlf.csv', delim=',', quote='"', escape='"', header=false, new_line='\r\n', auto_detect=false, columns={'a':'VARCHAR','b':'VARCHAR','c':'VARCHAR'}, buffer_size=200, ignore_errors=true)
+----
+2195
+
+# invalid first columns, CRLF, buffer_size 400 and ignore_errors
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/count_utf8_invalid_crlf.csv', delim=',', quote='"', escape='"', header=false, new_line='\r\n', auto_detect=false, columns={'a':'VARCHAR','b':'VARCHAR','c':'VARCHAR'}, buffer_size=400, ignore_errors=true)
+----
+2195
+
+# invalid first columns, CRLF, rejects
+statement ok
+CREATE OR REPLACE TEMP TABLE r_utf8_crlf AS SELECT count(*) AS c FROM read_csv('{TEST_DIR}/count_utf8_invalid_crlf.csv', delim=',', quote='"', escape='"', header=false, new_line='\r\n', auto_detect=false, columns={'a':'VARCHAR','b':'VARCHAR','c':'VARCHAR'}, store_rejects=true, rejects_table='rej_utf8_crlf', rejects_scan='scan_utf8_crlf')
+
+query I
+SELECT c FROM r_utf8_crlf
+----
+2195
+
+query III
+SELECT line, column_idx, error_type FROM rej_utf8_crlf ORDER BY ALL
+----
+300	1	INVALID ENCODING
+1100	1	INVALID ENCODING
+2049	1	INVALID ENCODING
+2050	1	INVALID ENCODING
+2200	1	INVALID ENCODING
+
+# 200 rows of one, three and eight columns, where the block scan skips the first value of a row at the row end, by itself and with the
+# run call: an invalid first value at rows 9 and 150, a quoted one at row 17, a valid non ASCII one at row 25, an invalid byte in the
+# last column at row 21, and an invalid first value in front of a quoted value at row 33 and in front of a false candidate of the
+# block mask at row 41 ('-' behind ',', '}' behind '|'). Each is counted with a comma or a two byte delimiter, without and with a
+# comment byte, which selects the four instantiations of the block scan. A scan that reads the second column validates neither the
+# first nor the last one and returns all 200 rows.
+statement ok
+CREATE MACRO first_value(i) AS CASE WHEN i IN (9, 33, 41, 150) THEN 'FF' || hex(i::VARCHAR) WHEN i = 17 THEN hex('"q') || 'FF' || hex('17"') WHEN i = 25 THEN hex('é25') ELSE hex('v' || i) END
+
+statement ok
+CREATE MACRO other_value(i, k, width, delim) AS CASE WHEN i = 21 AND k = width THEN hex('x') || 'FF' || hex('21') WHEN i = 33 AND k = 2 THEN hex('"q33"') WHEN i = 41 AND k = 2 THEN hex(chr(ascii(delim) + 1) || 'b41') ELSE hex('abcdefgh'[k] || i) END
+
+statement ok
+CREATE MACRO line(i, width, delim) AS array_to_string([first_value(i)] || [other_value(i, k, width, delim) FOR k IN range(2, width + 1)], hex(delim))
+
+statement ok
+COPY (SELECT from_hex(string_agg(line(i, 1, ',') || '0A', '' ORDER BY i)) FROM range(1, 201) t(i)) TO '{TEST_DIR}/count_utf8_w1.csv' (FORMAT BLOB)
+
+statement ok
+COPY (SELECT from_hex(string_agg(line(i, 3, ',') || '0A', '' ORDER BY i)) FROM range(1, 201) t(i)) TO '{TEST_DIR}/count_utf8_w3.csv' (FORMAT BLOB)
+
+statement ok
+COPY (SELECT from_hex(string_agg(line(i, 3, '||') || '0A', '' ORDER BY i)) FROM range(1, 201) t(i)) TO '{TEST_DIR}/count_utf8_w3_pipe2.csv' (FORMAT BLOB)
+
+statement ok
+COPY (SELECT from_hex(string_agg(line(i, 8, ',') || '0A', '' ORDER BY i)) FROM range(1, 201) t(i)) TO '{TEST_DIR}/count_utf8_w8.csv' (FORMAT BLOB)
+
+statement ok
+COPY (SELECT from_hex(string_agg(line(i, 8, '||') || '0A', '' ORDER BY i)) FROM range(1, 201) t(i)) TO '{TEST_DIR}/count_utf8_w8_pipe2.csv' (FORMAT BLOB)
+
+statement ok
+COPY (SELECT from_hex(string_agg(line(i, 8, ',') || '0A' || CASE WHEN i IN (8, 16) THEN hex(E'# a comment line\n') ELSE '' END, '' ORDER BY i)) FROM range(1, 201) t(i)) TO '{TEST_DIR}/count_utf8_w8_comment.csv' (FORMAT BLOB)
+
+# 1 column, a comma, strict
+statement error
+SELECT count(*) FROM read_csv('{TEST_DIR}/count_utf8_w1.csv', delim=',', new_line='\n', quote='"', escape='"', header=false, auto_detect=false, columns={'a':'VARCHAR'})
+----
+Invalid Input Error: CSV Error on Line: 9
+
+# 1 column, a comma, ignore_errors
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/count_utf8_w1.csv', delim=',', new_line='\n', quote='"', escape='"', header=false, auto_detect=false, columns={'a':'VARCHAR'}, ignore_errors=true)
+----
+195
+
+# 1 column, a comma, parallel=false and ignore_errors
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/count_utf8_w1.csv', delim=',', new_line='\n', quote='"', escape='"', header=false, auto_detect=false, columns={'a':'VARCHAR'}, ignore_errors=true, parallel=false)
+----
+195
+
+# 1 column, a comma, rejects
+statement ok
+CREATE OR REPLACE TEMP TABLE r_utf8_w1_comma AS SELECT count(*) AS c FROM read_csv('{TEST_DIR}/count_utf8_w1.csv', delim=',', new_line='\n', quote='"', escape='"', header=false, auto_detect=false, columns={'a':'VARCHAR'}, store_rejects=true, rejects_table='rej_utf8_w1_comma', rejects_scan='scan_utf8_w1_comma')
+
+query I
+SELECT c FROM r_utf8_w1_comma
+----
+195
+
+query III
+SELECT line, column_idx, error_type FROM rej_utf8_w1_comma ORDER BY ALL
+----
+9	1	INVALID ENCODING
+17	1	INVALID ENCODING
+33	1	INVALID ENCODING
+41	1	INVALID ENCODING
+150	1	INVALID ENCODING
+
+# 1 column, a two byte delimiter, strict
+statement error
+SELECT count(*) FROM read_csv('{TEST_DIR}/count_utf8_w1.csv', delim='||', new_line='\n', quote='"', escape='"', header=false, auto_detect=false, columns={'a':'VARCHAR'})
+----
+Invalid Input Error: CSV Error on Line: 9
+
+# 1 column, a two byte delimiter, ignore_errors
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/count_utf8_w1.csv', delim='||', new_line='\n', quote='"', escape='"', header=false, auto_detect=false, columns={'a':'VARCHAR'}, ignore_errors=true)
+----
+195
+
+# 1 column, a two byte delimiter, parallel=false and ignore_errors
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/count_utf8_w1.csv', delim='||', new_line='\n', quote='"', escape='"', header=false, auto_detect=false, columns={'a':'VARCHAR'}, ignore_errors=true, parallel=false)
+----
+195
+
+# 1 column, a two byte delimiter, rejects
+statement ok
+CREATE OR REPLACE TEMP TABLE r_utf8_w1_pipe2 AS SELECT count(*) AS c FROM read_csv('{TEST_DIR}/count_utf8_w1.csv', delim='||', new_line='\n', quote='"', escape='"', header=false, auto_detect=false, columns={'a':'VARCHAR'}, store_rejects=true, rejects_table='rej_utf8_w1_pipe2', rejects_scan='scan_utf8_w1_pipe2')
+
+query I
+SELECT c FROM r_utf8_w1_pipe2
+----
+195
+
+query III
+SELECT line, column_idx, error_type FROM rej_utf8_w1_pipe2 ORDER BY ALL
+----
+9	1	INVALID ENCODING
+17	1	INVALID ENCODING
+33	1	INVALID ENCODING
+41	1	INVALID ENCODING
+150	1	INVALID ENCODING
+
+# 1 column, a comma and a comment byte, strict
+statement error
+SELECT count(*) FROM read_csv('{TEST_DIR}/count_utf8_w1.csv', delim=',', comment='#', new_line='\n', quote='"', escape='"', header=false, auto_detect=false, columns={'a':'VARCHAR'})
+----
+Invalid Input Error: CSV Error on Line: 9
+
+# 1 column, a comma and a comment byte, ignore_errors
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/count_utf8_w1.csv', delim=',', comment='#', new_line='\n', quote='"', escape='"', header=false, auto_detect=false, columns={'a':'VARCHAR'}, ignore_errors=true)
+----
+195
+
+# 1 column, a comma and a comment byte, parallel=false and ignore_errors
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/count_utf8_w1.csv', delim=',', comment='#', new_line='\n', quote='"', escape='"', header=false, auto_detect=false, columns={'a':'VARCHAR'}, ignore_errors=true, parallel=false)
+----
+195
+
+# 1 column, a comma and a comment byte, rejects
+statement ok
+CREATE OR REPLACE TEMP TABLE r_utf8_w1_comma_comment AS SELECT count(*) AS c FROM read_csv('{TEST_DIR}/count_utf8_w1.csv', delim=',', comment='#', new_line='\n', quote='"', escape='"', header=false, auto_detect=false, columns={'a':'VARCHAR'}, store_rejects=true, rejects_table='rej_utf8_w1_comma_comment', rejects_scan='scan_utf8_w1_comma_comment')
+
+query I
+SELECT c FROM r_utf8_w1_comma_comment
+----
+195
+
+query III
+SELECT line, column_idx, error_type FROM rej_utf8_w1_comma_comment ORDER BY ALL
+----
+9	1	INVALID ENCODING
+17	1	INVALID ENCODING
+33	1	INVALID ENCODING
+41	1	INVALID ENCODING
+150	1	INVALID ENCODING
+
+# 1 column, a two byte delimiter and a comment byte, strict
+statement error
+SELECT count(*) FROM read_csv('{TEST_DIR}/count_utf8_w1.csv', delim='||', comment='#', new_line='\n', quote='"', escape='"', header=false, auto_detect=false, columns={'a':'VARCHAR'})
+----
+Invalid Input Error: CSV Error on Line: 9
+
+# 1 column, a two byte delimiter and a comment byte, ignore_errors
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/count_utf8_w1.csv', delim='||', comment='#', new_line='\n', quote='"', escape='"', header=false, auto_detect=false, columns={'a':'VARCHAR'}, ignore_errors=true)
+----
+195
+
+# 1 column, a two byte delimiter and a comment byte, parallel=false and ignore_errors
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/count_utf8_w1.csv', delim='||', comment='#', new_line='\n', quote='"', escape='"', header=false, auto_detect=false, columns={'a':'VARCHAR'}, ignore_errors=true, parallel=false)
+----
+195
+
+# 1 column, a two byte delimiter and a comment byte, rejects
+statement ok
+CREATE OR REPLACE TEMP TABLE r_utf8_w1_pipe2_comment AS SELECT count(*) AS c FROM read_csv('{TEST_DIR}/count_utf8_w1.csv', delim='||', comment='#', new_line='\n', quote='"', escape='"', header=false, auto_detect=false, columns={'a':'VARCHAR'}, store_rejects=true, rejects_table='rej_utf8_w1_pipe2_comment', rejects_scan='scan_utf8_w1_pipe2_comment')
+
+query I
+SELECT c FROM r_utf8_w1_pipe2_comment
+----
+195
+
+query III
+SELECT line, column_idx, error_type FROM rej_utf8_w1_pipe2_comment ORDER BY ALL
+----
+9	1	INVALID ENCODING
+17	1	INVALID ENCODING
+33	1	INVALID ENCODING
+41	1	INVALID ENCODING
+150	1	INVALID ENCODING
+
+# 3 columns, a comma, strict
+statement error
+SELECT count(*) FROM read_csv('{TEST_DIR}/count_utf8_w3.csv', delim=',', new_line='\n', quote='"', escape='"', header=false, auto_detect=false, columns={'a':'VARCHAR','b':'VARCHAR','c':'VARCHAR'})
+----
+Invalid Input Error: CSV Error on Line: 9
+
+# 3 columns, a comma, ignore_errors
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/count_utf8_w3.csv', delim=',', new_line='\n', quote='"', escape='"', header=false, auto_detect=false, columns={'a':'VARCHAR','b':'VARCHAR','c':'VARCHAR'}, ignore_errors=true)
+----
+195
+
+# 3 columns, a comma, parallel=false and ignore_errors
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/count_utf8_w3.csv', delim=',', new_line='\n', quote='"', escape='"', header=false, auto_detect=false, columns={'a':'VARCHAR','b':'VARCHAR','c':'VARCHAR'}, ignore_errors=true, parallel=false)
+----
+195
+
+# 3 columns, a comma, the second column is read, strict
+query I
+SELECT count(b) FROM read_csv('{TEST_DIR}/count_utf8_w3.csv', delim=',', new_line='\n', quote='"', escape='"', header=false, auto_detect=false, columns={'a':'VARCHAR','b':'VARCHAR','c':'VARCHAR'})
+----
+200
+
+# 3 columns, a comma, the second column is read, ignore_errors
+query I
+SELECT count(b) FROM read_csv('{TEST_DIR}/count_utf8_w3.csv', delim=',', new_line='\n', quote='"', escape='"', header=false, auto_detect=false, columns={'a':'VARCHAR','b':'VARCHAR','c':'VARCHAR'}, ignore_errors=true)
+----
+200
+
+# 3 columns, a comma, rejects
+statement ok
+CREATE OR REPLACE TEMP TABLE r_utf8_w3_comma AS SELECT count(*) AS c FROM read_csv('{TEST_DIR}/count_utf8_w3.csv', delim=',', new_line='\n', quote='"', escape='"', header=false, auto_detect=false, columns={'a':'VARCHAR','b':'VARCHAR','c':'VARCHAR'}, store_rejects=true, rejects_table='rej_utf8_w3_comma', rejects_scan='scan_utf8_w3_comma')
+
+query I
+SELECT c FROM r_utf8_w3_comma
+----
+195
+
+query III
+SELECT line, column_idx, error_type FROM rej_utf8_w3_comma ORDER BY ALL
+----
+9	1	INVALID ENCODING
+17	1	INVALID ENCODING
+33	1	INVALID ENCODING
+41	1	INVALID ENCODING
+150	1	INVALID ENCODING
+
+# 3 columns, a two byte delimiter, strict
+statement error
+SELECT count(*) FROM read_csv('{TEST_DIR}/count_utf8_w3_pipe2.csv', delim='||', new_line='\n', quote='"', escape='"', header=false, auto_detect=false, columns={'a':'VARCHAR','b':'VARCHAR','c':'VARCHAR'})
+----
+Invalid Input Error: CSV Error on Line: 9
+
+# 3 columns, a two byte delimiter, ignore_errors
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/count_utf8_w3_pipe2.csv', delim='||', new_line='\n', quote='"', escape='"', header=false, auto_detect=false, columns={'a':'VARCHAR','b':'VARCHAR','c':'VARCHAR'}, ignore_errors=true)
+----
+195
+
+# 3 columns, a two byte delimiter, parallel=false and ignore_errors
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/count_utf8_w3_pipe2.csv', delim='||', new_line='\n', quote='"', escape='"', header=false, auto_detect=false, columns={'a':'VARCHAR','b':'VARCHAR','c':'VARCHAR'}, ignore_errors=true, parallel=false)
+----
+195
+
+# 3 columns, a two byte delimiter, the second column is read, strict
+query I
+SELECT count(b) FROM read_csv('{TEST_DIR}/count_utf8_w3_pipe2.csv', delim='||', new_line='\n', quote='"', escape='"', header=false, auto_detect=false, columns={'a':'VARCHAR','b':'VARCHAR','c':'VARCHAR'})
+----
+200
+
+# 3 columns, a two byte delimiter, the second column is read, ignore_errors
+query I
+SELECT count(b) FROM read_csv('{TEST_DIR}/count_utf8_w3_pipe2.csv', delim='||', new_line='\n', quote='"', escape='"', header=false, auto_detect=false, columns={'a':'VARCHAR','b':'VARCHAR','c':'VARCHAR'}, ignore_errors=true)
+----
+200
+
+# 3 columns, a two byte delimiter, rejects
+statement ok
+CREATE OR REPLACE TEMP TABLE r_utf8_w3_pipe2 AS SELECT count(*) AS c FROM read_csv('{TEST_DIR}/count_utf8_w3_pipe2.csv', delim='||', new_line='\n', quote='"', escape='"', header=false, auto_detect=false, columns={'a':'VARCHAR','b':'VARCHAR','c':'VARCHAR'}, store_rejects=true, rejects_table='rej_utf8_w3_pipe2', rejects_scan='scan_utf8_w3_pipe2')
+
+query I
+SELECT c FROM r_utf8_w3_pipe2
+----
+195
+
+query III
+SELECT line, column_idx, error_type FROM rej_utf8_w3_pipe2 ORDER BY ALL
+----
+9	1	INVALID ENCODING
+17	1	INVALID ENCODING
+33	1	INVALID ENCODING
+41	1	INVALID ENCODING
+150	1	INVALID ENCODING
+
+# 3 columns, a comma and a comment byte, strict
+statement error
+SELECT count(*) FROM read_csv('{TEST_DIR}/count_utf8_w3.csv', delim=',', comment='#', new_line='\n', quote='"', escape='"', header=false, auto_detect=false, columns={'a':'VARCHAR','b':'VARCHAR','c':'VARCHAR'})
+----
+Invalid Input Error: CSV Error on Line: 9
+
+# 3 columns, a comma and a comment byte, ignore_errors
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/count_utf8_w3.csv', delim=',', comment='#', new_line='\n', quote='"', escape='"', header=false, auto_detect=false, columns={'a':'VARCHAR','b':'VARCHAR','c':'VARCHAR'}, ignore_errors=true)
+----
+195
+
+# 3 columns, a comma and a comment byte, parallel=false and ignore_errors
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/count_utf8_w3.csv', delim=',', comment='#', new_line='\n', quote='"', escape='"', header=false, auto_detect=false, columns={'a':'VARCHAR','b':'VARCHAR','c':'VARCHAR'}, ignore_errors=true, parallel=false)
+----
+195
+
+# 3 columns, a comma and a comment byte, the second column is read, strict
+query I
+SELECT count(b) FROM read_csv('{TEST_DIR}/count_utf8_w3.csv', delim=',', comment='#', new_line='\n', quote='"', escape='"', header=false, auto_detect=false, columns={'a':'VARCHAR','b':'VARCHAR','c':'VARCHAR'})
+----
+200
+
+# 3 columns, a comma and a comment byte, the second column is read, ignore_errors
+query I
+SELECT count(b) FROM read_csv('{TEST_DIR}/count_utf8_w3.csv', delim=',', comment='#', new_line='\n', quote='"', escape='"', header=false, auto_detect=false, columns={'a':'VARCHAR','b':'VARCHAR','c':'VARCHAR'}, ignore_errors=true)
+----
+200
+
+# 3 columns, a comma and a comment byte, rejects
+statement ok
+CREATE OR REPLACE TEMP TABLE r_utf8_w3_comma_comment AS SELECT count(*) AS c FROM read_csv('{TEST_DIR}/count_utf8_w3.csv', delim=',', comment='#', new_line='\n', quote='"', escape='"', header=false, auto_detect=false, columns={'a':'VARCHAR','b':'VARCHAR','c':'VARCHAR'}, store_rejects=true, rejects_table='rej_utf8_w3_comma_comment', rejects_scan='scan_utf8_w3_comma_comment')
+
+query I
+SELECT c FROM r_utf8_w3_comma_comment
+----
+195
+
+query III
+SELECT line, column_idx, error_type FROM rej_utf8_w3_comma_comment ORDER BY ALL
+----
+9	1	INVALID ENCODING
+17	1	INVALID ENCODING
+33	1	INVALID ENCODING
+41	1	INVALID ENCODING
+150	1	INVALID ENCODING
+
+# 3 columns, a two byte delimiter and a comment byte, strict
+statement error
+SELECT count(*) FROM read_csv('{TEST_DIR}/count_utf8_w3_pipe2.csv', delim='||', comment='#', new_line='\n', quote='"', escape='"', header=false, auto_detect=false, columns={'a':'VARCHAR','b':'VARCHAR','c':'VARCHAR'})
+----
+Invalid Input Error: CSV Error on Line: 9
+
+# 3 columns, a two byte delimiter and a comment byte, ignore_errors
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/count_utf8_w3_pipe2.csv', delim='||', comment='#', new_line='\n', quote='"', escape='"', header=false, auto_detect=false, columns={'a':'VARCHAR','b':'VARCHAR','c':'VARCHAR'}, ignore_errors=true)
+----
+195
+
+# 3 columns, a two byte delimiter and a comment byte, parallel=false and ignore_errors
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/count_utf8_w3_pipe2.csv', delim='||', comment='#', new_line='\n', quote='"', escape='"', header=false, auto_detect=false, columns={'a':'VARCHAR','b':'VARCHAR','c':'VARCHAR'}, ignore_errors=true, parallel=false)
+----
+195
+
+# 3 columns, a two byte delimiter and a comment byte, the second column is read, strict
+query I
+SELECT count(b) FROM read_csv('{TEST_DIR}/count_utf8_w3_pipe2.csv', delim='||', comment='#', new_line='\n', quote='"', escape='"', header=false, auto_detect=false, columns={'a':'VARCHAR','b':'VARCHAR','c':'VARCHAR'})
+----
+200
+
+# 3 columns, a two byte delimiter and a comment byte, the second column is read, ignore_errors
+query I
+SELECT count(b) FROM read_csv('{TEST_DIR}/count_utf8_w3_pipe2.csv', delim='||', comment='#', new_line='\n', quote='"', escape='"', header=false, auto_detect=false, columns={'a':'VARCHAR','b':'VARCHAR','c':'VARCHAR'}, ignore_errors=true)
+----
+200
+
+# 3 columns, a two byte delimiter and a comment byte, rejects
+statement ok
+CREATE OR REPLACE TEMP TABLE r_utf8_w3_pipe2_comment AS SELECT count(*) AS c FROM read_csv('{TEST_DIR}/count_utf8_w3_pipe2.csv', delim='||', comment='#', new_line='\n', quote='"', escape='"', header=false, auto_detect=false, columns={'a':'VARCHAR','b':'VARCHAR','c':'VARCHAR'}, store_rejects=true, rejects_table='rej_utf8_w3_pipe2_comment', rejects_scan='scan_utf8_w3_pipe2_comment')
+
+query I
+SELECT c FROM r_utf8_w3_pipe2_comment
+----
+195
+
+query III
+SELECT line, column_idx, error_type FROM rej_utf8_w3_pipe2_comment ORDER BY ALL
+----
+9	1	INVALID ENCODING
+17	1	INVALID ENCODING
+33	1	INVALID ENCODING
+41	1	INVALID ENCODING
+150	1	INVALID ENCODING
+
+# 8 columns, a comma, strict
+statement error
+SELECT count(*) FROM read_csv('{TEST_DIR}/count_utf8_w8.csv', delim=',', new_line='\n', quote='"', escape='"', header=false, auto_detect=false, columns={'a':'VARCHAR','b':'VARCHAR','c':'VARCHAR','d':'VARCHAR','e':'VARCHAR','f':'VARCHAR','g':'VARCHAR','h':'VARCHAR'})
+----
+Invalid Input Error: CSV Error on Line: 9
+
+# 8 columns, a comma, ignore_errors
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/count_utf8_w8.csv', delim=',', new_line='\n', quote='"', escape='"', header=false, auto_detect=false, columns={'a':'VARCHAR','b':'VARCHAR','c':'VARCHAR','d':'VARCHAR','e':'VARCHAR','f':'VARCHAR','g':'VARCHAR','h':'VARCHAR'}, ignore_errors=true)
+----
+195
+
+# 8 columns, a comma, parallel=false and ignore_errors
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/count_utf8_w8.csv', delim=',', new_line='\n', quote='"', escape='"', header=false, auto_detect=false, columns={'a':'VARCHAR','b':'VARCHAR','c':'VARCHAR','d':'VARCHAR','e':'VARCHAR','f':'VARCHAR','g':'VARCHAR','h':'VARCHAR'}, ignore_errors=true, parallel=false)
+----
+195
+
+# 8 columns, a comma, the second column is read, strict
+query I
+SELECT count(b) FROM read_csv('{TEST_DIR}/count_utf8_w8.csv', delim=',', new_line='\n', quote='"', escape='"', header=false, auto_detect=false, columns={'a':'VARCHAR','b':'VARCHAR','c':'VARCHAR','d':'VARCHAR','e':'VARCHAR','f':'VARCHAR','g':'VARCHAR','h':'VARCHAR'})
+----
+200
+
+# 8 columns, a comma, the second column is read, ignore_errors
+query I
+SELECT count(b) FROM read_csv('{TEST_DIR}/count_utf8_w8.csv', delim=',', new_line='\n', quote='"', escape='"', header=false, auto_detect=false, columns={'a':'VARCHAR','b':'VARCHAR','c':'VARCHAR','d':'VARCHAR','e':'VARCHAR','f':'VARCHAR','g':'VARCHAR','h':'VARCHAR'}, ignore_errors=true)
+----
+200
+
+# 8 columns, a comma, rejects
+statement ok
+CREATE OR REPLACE TEMP TABLE r_utf8_w8_comma AS SELECT count(*) AS c FROM read_csv('{TEST_DIR}/count_utf8_w8.csv', delim=',', new_line='\n', quote='"', escape='"', header=false, auto_detect=false, columns={'a':'VARCHAR','b':'VARCHAR','c':'VARCHAR','d':'VARCHAR','e':'VARCHAR','f':'VARCHAR','g':'VARCHAR','h':'VARCHAR'}, store_rejects=true, rejects_table='rej_utf8_w8_comma', rejects_scan='scan_utf8_w8_comma')
+
+query I
+SELECT c FROM r_utf8_w8_comma
+----
+195
+
+query III
+SELECT line, column_idx, error_type FROM rej_utf8_w8_comma ORDER BY ALL
+----
+9	1	INVALID ENCODING
+17	1	INVALID ENCODING
+33	1	INVALID ENCODING
+41	1	INVALID ENCODING
+150	1	INVALID ENCODING
+
+# 8 columns, a two byte delimiter, strict
+statement error
+SELECT count(*) FROM read_csv('{TEST_DIR}/count_utf8_w8_pipe2.csv', delim='||', new_line='\n', quote='"', escape='"', header=false, auto_detect=false, columns={'a':'VARCHAR','b':'VARCHAR','c':'VARCHAR','d':'VARCHAR','e':'VARCHAR','f':'VARCHAR','g':'VARCHAR','h':'VARCHAR'})
+----
+Invalid Input Error: CSV Error on Line: 9
+
+# 8 columns, a two byte delimiter, ignore_errors
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/count_utf8_w8_pipe2.csv', delim='||', new_line='\n', quote='"', escape='"', header=false, auto_detect=false, columns={'a':'VARCHAR','b':'VARCHAR','c':'VARCHAR','d':'VARCHAR','e':'VARCHAR','f':'VARCHAR','g':'VARCHAR','h':'VARCHAR'}, ignore_errors=true)
+----
+195
+
+# 8 columns, a two byte delimiter, parallel=false and ignore_errors
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/count_utf8_w8_pipe2.csv', delim='||', new_line='\n', quote='"', escape='"', header=false, auto_detect=false, columns={'a':'VARCHAR','b':'VARCHAR','c':'VARCHAR','d':'VARCHAR','e':'VARCHAR','f':'VARCHAR','g':'VARCHAR','h':'VARCHAR'}, ignore_errors=true, parallel=false)
+----
+195
+
+# 8 columns, a two byte delimiter, the second column is read, strict
+query I
+SELECT count(b) FROM read_csv('{TEST_DIR}/count_utf8_w8_pipe2.csv', delim='||', new_line='\n', quote='"', escape='"', header=false, auto_detect=false, columns={'a':'VARCHAR','b':'VARCHAR','c':'VARCHAR','d':'VARCHAR','e':'VARCHAR','f':'VARCHAR','g':'VARCHAR','h':'VARCHAR'})
+----
+200
+
+# 8 columns, a two byte delimiter, the second column is read, ignore_errors
+query I
+SELECT count(b) FROM read_csv('{TEST_DIR}/count_utf8_w8_pipe2.csv', delim='||', new_line='\n', quote='"', escape='"', header=false, auto_detect=false, columns={'a':'VARCHAR','b':'VARCHAR','c':'VARCHAR','d':'VARCHAR','e':'VARCHAR','f':'VARCHAR','g':'VARCHAR','h':'VARCHAR'}, ignore_errors=true)
+----
+200
+
+# 8 columns, a two byte delimiter, rejects
+statement ok
+CREATE OR REPLACE TEMP TABLE r_utf8_w8_pipe2 AS SELECT count(*) AS c FROM read_csv('{TEST_DIR}/count_utf8_w8_pipe2.csv', delim='||', new_line='\n', quote='"', escape='"', header=false, auto_detect=false, columns={'a':'VARCHAR','b':'VARCHAR','c':'VARCHAR','d':'VARCHAR','e':'VARCHAR','f':'VARCHAR','g':'VARCHAR','h':'VARCHAR'}, store_rejects=true, rejects_table='rej_utf8_w8_pipe2', rejects_scan='scan_utf8_w8_pipe2')
+
+query I
+SELECT c FROM r_utf8_w8_pipe2
+----
+195
+
+query III
+SELECT line, column_idx, error_type FROM rej_utf8_w8_pipe2 ORDER BY ALL
+----
+9	1	INVALID ENCODING
+17	1	INVALID ENCODING
+33	1	INVALID ENCODING
+41	1	INVALID ENCODING
+150	1	INVALID ENCODING
+
+# 8 columns, a comma and a comment byte, strict
+statement error
+SELECT count(*) FROM read_csv('{TEST_DIR}/count_utf8_w8.csv', delim=',', comment='#', new_line='\n', quote='"', escape='"', header=false, auto_detect=false, columns={'a':'VARCHAR','b':'VARCHAR','c':'VARCHAR','d':'VARCHAR','e':'VARCHAR','f':'VARCHAR','g':'VARCHAR','h':'VARCHAR'})
+----
+Invalid Input Error: CSV Error on Line: 9
+
+# 8 columns, a comma and a comment byte, ignore_errors
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/count_utf8_w8.csv', delim=',', comment='#', new_line='\n', quote='"', escape='"', header=false, auto_detect=false, columns={'a':'VARCHAR','b':'VARCHAR','c':'VARCHAR','d':'VARCHAR','e':'VARCHAR','f':'VARCHAR','g':'VARCHAR','h':'VARCHAR'}, ignore_errors=true)
+----
+195
+
+# 8 columns, a comma and a comment byte, parallel=false and ignore_errors
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/count_utf8_w8.csv', delim=',', comment='#', new_line='\n', quote='"', escape='"', header=false, auto_detect=false, columns={'a':'VARCHAR','b':'VARCHAR','c':'VARCHAR','d':'VARCHAR','e':'VARCHAR','f':'VARCHAR','g':'VARCHAR','h':'VARCHAR'}, ignore_errors=true, parallel=false)
+----
+195
+
+# 8 columns, a comma and a comment byte, the second column is read, strict
+query I
+SELECT count(b) FROM read_csv('{TEST_DIR}/count_utf8_w8.csv', delim=',', comment='#', new_line='\n', quote='"', escape='"', header=false, auto_detect=false, columns={'a':'VARCHAR','b':'VARCHAR','c':'VARCHAR','d':'VARCHAR','e':'VARCHAR','f':'VARCHAR','g':'VARCHAR','h':'VARCHAR'})
+----
+200
+
+# 8 columns, a comma and a comment byte, the second column is read, ignore_errors
+query I
+SELECT count(b) FROM read_csv('{TEST_DIR}/count_utf8_w8.csv', delim=',', comment='#', new_line='\n', quote='"', escape='"', header=false, auto_detect=false, columns={'a':'VARCHAR','b':'VARCHAR','c':'VARCHAR','d':'VARCHAR','e':'VARCHAR','f':'VARCHAR','g':'VARCHAR','h':'VARCHAR'}, ignore_errors=true)
+----
+200
+
+# 8 columns, a comma and a comment byte, rejects
+statement ok
+CREATE OR REPLACE TEMP TABLE r_utf8_w8_comma_comment AS SELECT count(*) AS c FROM read_csv('{TEST_DIR}/count_utf8_w8.csv', delim=',', comment='#', new_line='\n', quote='"', escape='"', header=false, auto_detect=false, columns={'a':'VARCHAR','b':'VARCHAR','c':'VARCHAR','d':'VARCHAR','e':'VARCHAR','f':'VARCHAR','g':'VARCHAR','h':'VARCHAR'}, store_rejects=true, rejects_table='rej_utf8_w8_comma_comment', rejects_scan='scan_utf8_w8_comma_comment')
+
+query I
+SELECT c FROM r_utf8_w8_comma_comment
+----
+195
+
+query III
+SELECT line, column_idx, error_type FROM rej_utf8_w8_comma_comment ORDER BY ALL
+----
+9	1	INVALID ENCODING
+17	1	INVALID ENCODING
+33	1	INVALID ENCODING
+41	1	INVALID ENCODING
+150	1	INVALID ENCODING
+
+# 8 columns, a two byte delimiter and a comment byte, strict
+statement error
+SELECT count(*) FROM read_csv('{TEST_DIR}/count_utf8_w8_pipe2.csv', delim='||', comment='#', new_line='\n', quote='"', escape='"', header=false, auto_detect=false, columns={'a':'VARCHAR','b':'VARCHAR','c':'VARCHAR','d':'VARCHAR','e':'VARCHAR','f':'VARCHAR','g':'VARCHAR','h':'VARCHAR'})
+----
+Invalid Input Error: CSV Error on Line: 9
+
+# 8 columns, a two byte delimiter and a comment byte, ignore_errors
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/count_utf8_w8_pipe2.csv', delim='||', comment='#', new_line='\n', quote='"', escape='"', header=false, auto_detect=false, columns={'a':'VARCHAR','b':'VARCHAR','c':'VARCHAR','d':'VARCHAR','e':'VARCHAR','f':'VARCHAR','g':'VARCHAR','h':'VARCHAR'}, ignore_errors=true)
+----
+195
+
+# 8 columns, a two byte delimiter and a comment byte, parallel=false and ignore_errors
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/count_utf8_w8_pipe2.csv', delim='||', comment='#', new_line='\n', quote='"', escape='"', header=false, auto_detect=false, columns={'a':'VARCHAR','b':'VARCHAR','c':'VARCHAR','d':'VARCHAR','e':'VARCHAR','f':'VARCHAR','g':'VARCHAR','h':'VARCHAR'}, ignore_errors=true, parallel=false)
+----
+195
+
+# 8 columns, a two byte delimiter and a comment byte, the second column is read, strict
+query I
+SELECT count(b) FROM read_csv('{TEST_DIR}/count_utf8_w8_pipe2.csv', delim='||', comment='#', new_line='\n', quote='"', escape='"', header=false, auto_detect=false, columns={'a':'VARCHAR','b':'VARCHAR','c':'VARCHAR','d':'VARCHAR','e':'VARCHAR','f':'VARCHAR','g':'VARCHAR','h':'VARCHAR'})
+----
+200
+
+# 8 columns, a two byte delimiter and a comment byte, the second column is read, ignore_errors
+query I
+SELECT count(b) FROM read_csv('{TEST_DIR}/count_utf8_w8_pipe2.csv', delim='||', comment='#', new_line='\n', quote='"', escape='"', header=false, auto_detect=false, columns={'a':'VARCHAR','b':'VARCHAR','c':'VARCHAR','d':'VARCHAR','e':'VARCHAR','f':'VARCHAR','g':'VARCHAR','h':'VARCHAR'}, ignore_errors=true)
+----
+200
+
+# 8 columns, a two byte delimiter and a comment byte, rejects
+statement ok
+CREATE OR REPLACE TEMP TABLE r_utf8_w8_pipe2_comment AS SELECT count(*) AS c FROM read_csv('{TEST_DIR}/count_utf8_w8_pipe2.csv', delim='||', comment='#', new_line='\n', quote='"', escape='"', header=false, auto_detect=false, columns={'a':'VARCHAR','b':'VARCHAR','c':'VARCHAR','d':'VARCHAR','e':'VARCHAR','f':'VARCHAR','g':'VARCHAR','h':'VARCHAR'}, store_rejects=true, rejects_table='rej_utf8_w8_pipe2_comment', rejects_scan='scan_utf8_w8_pipe2_comment')
+
+query I
+SELECT c FROM r_utf8_w8_pipe2_comment
+----
+195
+
+query III
+SELECT line, column_idx, error_type FROM rej_utf8_w8_pipe2_comment ORDER BY ALL
+----
+9	1	INVALID ENCODING
+17	1	INVALID ENCODING
+33	1	INVALID ENCODING
+41	1	INVALID ENCODING
+150	1	INVALID ENCODING
+
+# 8 columns with comment lines behind rows 8 and 16, strict
+statement error
+SELECT count(*) FROM read_csv('{TEST_DIR}/count_utf8_w8_comment.csv', delim=',', comment='#', new_line='\n', quote='"', escape='"', header=false, auto_detect=false, columns={'a':'VARCHAR','b':'VARCHAR','c':'VARCHAR','d':'VARCHAR','e':'VARCHAR','f':'VARCHAR','g':'VARCHAR','h':'VARCHAR'})
+----
+Invalid Input Error: CSV Error on Line: 10
+
+# 8 columns with comment lines, ignore_errors
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/count_utf8_w8_comment.csv', delim=',', comment='#', new_line='\n', quote='"', escape='"', header=false, auto_detect=false, columns={'a':'VARCHAR','b':'VARCHAR','c':'VARCHAR','d':'VARCHAR','e':'VARCHAR','f':'VARCHAR','g':'VARCHAR','h':'VARCHAR'}, ignore_errors=true)
+----
+195
+
+# 8 columns with comment lines, parallel=false and ignore_errors
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/count_utf8_w8_comment.csv', delim=',', comment='#', new_line='\n', quote='"', escape='"', header=false, auto_detect=false, columns={'a':'VARCHAR','b':'VARCHAR','c':'VARCHAR','d':'VARCHAR','e':'VARCHAR','f':'VARCHAR','g':'VARCHAR','h':'VARCHAR'}, ignore_errors=true, parallel=false)
+----
+195
+
+# first values that fill whole blocks: ASCII blocks around one with an invalid byte (row 40) or a valid character
+# (row 60), and the invalid byte in a second column (row 80), which a count does not validate
+statement ok
+COPY (SELECT string_agg(CASE i WHEN 40 THEN repeat('a', 100) || '\xFF' || repeat('a', 100) || ',b'
+                               WHEN 60 THEN repeat('a', 100) || '\xC3\xA9' || repeat('a', 100) || ',b'
+                               WHEN 80 THEN 'a,' || repeat('b', 100) || '\xFF' || repeat('b', 100)
+                               ELSE 'a' || i || ',b' END || chr(10), '' ORDER BY i)::BLOB
+      FROM range(1, 101) t(i)) TO '{TEST_DIR}/count_rows_utf8_long.csv' (FORMAT BLOB)
+
+statement error
+SELECT count(*) FROM read_csv('{TEST_DIR}/count_rows_utf8_long.csv', delim=',', new_line='\n', quote='"', escape='"', header=false, auto_detect=false, columns={'a':'VARCHAR','b':'VARCHAR'})
+----
+Invalid Input Error: CSV Error on Line: 40
+
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/count_rows_utf8_long.csv', delim=',', new_line='\n', quote='"', escape='"', header=false, auto_detect=false, columns={'a':'VARCHAR','b':'VARCHAR'}, ignore_errors=true)
+----
+99
+
+statement ok
+CREATE OR REPLACE TEMP TABLE r_utf8_long AS SELECT count(*) AS c FROM read_csv('{TEST_DIR}/count_rows_utf8_long.csv', delim=',', new_line='\n', quote='"', escape='"', header=false, auto_detect=false, columns={'a':'VARCHAR','b':'VARCHAR'}, store_rejects=true, rejects_table='rej_utf8_long', rejects_scan='scan_utf8_long')
+
+query I
+SELECT c FROM r_utf8_long
+----
+99
+
+query III
+SELECT line, column_idx, error_type FROM rej_utf8_long ORDER BY ALL
+----
+40	1	INVALID ENCODING
+
+# the two bytes of the 'é' of a first value on both sides of a buffer edge at 200 bytes (row 50), and the first of the two alone in
+# front of the edge at 400 bytes (row 99)
+statement ok
+COPY (SELECT from_hex(hex(repeat(E'a,b\n', 49) || 'aaa') || 'C3A9' || hex(E',b\n' || repeat(E'a,b\n', 48) || 'aaa') || 'C3' || hex(E',b\n' || repeat(E'a,b\n', 30)))) TO '{TEST_DIR}/count_utf8_split.csv' (FORMAT BLOB)
+
+foreach buffer_size 200 400
+
+statement error
+SELECT count(*) FROM read_csv('{TEST_DIR}/count_utf8_split.csv', delim=',', new_line='\n', quote='"', escape='"', header=false, auto_detect=false, columns={'a':'VARCHAR','b':'VARCHAR'}, buffer_size={buffer_size})
+----
+Invalid Input Error: CSV Error on Line: 99
+
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/count_utf8_split.csv', delim=',', new_line='\n', quote='"', escape='"', header=false, auto_detect=false, columns={'a':'VARCHAR','b':'VARCHAR'}, buffer_size={buffer_size}, ignore_errors=true)
+----
+128
+
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/count_utf8_split.csv', delim=',', new_line='\n', quote='"', escape='"', header=false, auto_detect=false, columns={'a':'VARCHAR','b':'VARCHAR'}, buffer_size={buffer_size}, ignore_errors=true, parallel=false)
+----
+128
+
+statement ok
+CREATE OR REPLACE TEMP TABLE r_utf8_split AS SELECT count(*) AS c FROM read_csv('{TEST_DIR}/count_utf8_split.csv', delim=',', new_line='\n', quote='"', escape='"', header=false, auto_detect=false, columns={'a':'VARCHAR','b':'VARCHAR'}, buffer_size={buffer_size}, store_rejects=true, rejects_table='rej_utf8_split', rejects_scan='scan_utf8_split')
+
+query I
+SELECT c FROM r_utf8_split
+----
+128
+
+query III
+SELECT line, column_idx, error_type FROM rej_utf8_split ORDER BY ALL
+----
+99	1	INVALID ENCODING
+
+statement ok
+DROP TABLE rej_utf8_split
+
+statement ok
+DROP TABLE scan_utf8_split
+
+endloop

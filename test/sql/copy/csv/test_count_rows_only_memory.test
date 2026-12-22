@@ -1,0 +1,19 @@
+# name: test/sql/copy/csv/test_count_rows_only_memory.test
+# description: count(*) keeps no escaped first value of a sequential scan in memory
+# group: [csv]
+
+# 24 MB of first values that have an escape removed
+statement ok
+COPY (SELECT '"' || repeat('x', 1000) || '\z"' || ',b' AS line FROM range(24000)) TO '{TEST_DIR}/count_escaped_memory.csv' (FORMAT CSV, HEADER false, QUOTE '', DELIMITER '|')
+
+# one scanner reads the whole file and reports its progress at the end, which the progress verification flags as a stall
+statement ok
+SET debug_verify_progress_ignore='STALLED:READ_CSV'
+
+statement ok
+SET memory_limit='12MB'
+
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/count_escaped_memory.csv', auto_detect=false, header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, delim=',', quote='"', escape='\', escape_mode='anywhere', parallel=false, buffer_size=1048576)
+----
+24000
