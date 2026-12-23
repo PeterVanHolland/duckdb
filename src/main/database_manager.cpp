@@ -65,6 +65,9 @@ optional_ptr<AttachedDatabase> DatabaseManager::GetDatabaseOfPlan(ClientContext 
 	auto database = meta_transaction.GetReferencedDatabase(name);
 	if (database) {
 		// we do! return it
+		if (meta_transaction.start_rename_count != rename_count) {
+			VerifyRenamedDatabase(meta_transaction, name, *database);
+		}
 		return database;
 	}
 	lock_guard<mutex> guard(databases_lock);
@@ -91,6 +94,27 @@ optional_ptr<AttachedDatabase> DatabaseManager::GetDatabaseOfPlan(ClientContext 
 		return nullptr;
 	}
 	return meta_transaction.UseDatabase(db);
+}
+
+void DatabaseManager::VerifyRenamedDatabase(MetaTransaction &meta_transaction, const Identifier &name,
+                                            AttachedDatabase &database) {
+	lock_guard<mutex> guard(databases_lock);
+	// a statement looks the database up again under its current name
+	auto &current_name = database.GetName();
+	auto named = meta_transaction.GetReferencedDatabase(current_name);
+	if (!named) {
+		auto attached = GetDatabaseInternal(guard, current_name);
+		named = meta_transaction.GetRenamedDatabase(current_name, attached.get());
+		if (!named) {
+			named = attached.get();
+		}
+	}
+	if (named && !RefersToSameObject(*named, database)) {
+		throw TransactionException(
+		    "Database %s was renamed to %s, but that name refers to a different database in this "
+		    "transaction - commit or roll back the transaction before using the database again",
+		    name, current_name);
+	}
 }
 
 shared_ptr<AttachedDatabase> DatabaseManager::GetDatabase(const Identifier &name) {
@@ -419,9 +443,12 @@ void DatabaseManager::RenameDatabase(ClientContext &context, const Identifier &o
 		}
 
 		attached_db = old_entry->second;
+		// counted first, a transaction that finds the new name has to find the new count as well
+		rename_count++;
 		databases.erase(old_entry);
 		attached_db->SetName(new_name);
 		databases[new_name] = attached_db;
+		MetaTransaction::Get(context).RenameDatabase(attached_db);
 		if (default_database == old_name) {
 			default_database = new_name;
 		}

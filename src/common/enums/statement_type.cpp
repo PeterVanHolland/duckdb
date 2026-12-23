@@ -1,6 +1,7 @@
 #include "duckdb/common/enums/statement_type.hpp"
 
 #include "duckdb/catalog/catalog.hpp"
+#include "duckdb/common/exception/transaction_exception.hpp"
 
 namespace duckdb {
 
@@ -95,16 +96,23 @@ string StatementReturnTypeToString(StatementReturnType type) {
 }
 // LCOV_EXCL_STOP
 
+void StatementProperties::CatalogIdentity::VerifyDatabase(const Identifier &name, Catalog &catalog) const {
+	if (catalog_oid != DConstants::INVALID_INDEX && catalog_oid != catalog.GetOid()) {
+		throw TransactionException(
+		    "A database was renamed to %s while the statement was planned, but that name refers to a different "
+		    "database in this transaction - commit or roll back the transaction before using the database again",
+		    name);
+	}
+}
+
 void StatementProperties::RegisterDBRead(Catalog &catalog, ClientContext &context) {
 	auto catalog_identity = CatalogIdentity {catalog.GetOid(), catalog.GetCatalogVersion(context)};
-	auto entry = read_databases.find(catalog.GetName());
-	if (entry != read_databases.end()) {
+	auto entry = read_databases.emplace(catalog.GetName(), catalog_identity);
+	if (!entry.second) {
 		// a connection that shares the transaction can change the catalog version while the statement is bound:
 		// keep the first version, so that the statement is rebound
-		D_ASSERT(entry->second.catalog_oid == catalog_identity.catalog_oid);
-		return;
+		entry.first->second.VerifyDatabase(entry.first->first, catalog);
 	}
-	read_databases[catalog.GetName()] = catalog_identity;
 }
 
 void StatementProperties::RegisterDBModify(Catalog &catalog, ClientContext &context,
@@ -117,7 +125,7 @@ void StatementProperties::RegisterDBModify(Catalog &catalog, ClientContext &cont
 	} else {
 		// existing entry - the version can change when a connection that shares the transaction modifies the catalog,
 		// keep the first one so that the statement is rebound
-		D_ASSERT(entry.first->second.identity.catalog_oid == catalog_identity.catalog_oid);
+		entry.first->second.identity.VerifyDatabase(entry.first->first, catalog);
 	}
 	entry.first->second.modifications |= modification;
 }

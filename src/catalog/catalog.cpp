@@ -1466,6 +1466,14 @@ optional_ptr<CatalogEntry> Catalog::GetEntryInCatalog(CatalogEntryRetriever &ret
 	return result.entry.get();
 }
 
+TableCatalogEntry &Catalog::GetTableInCatalog(ClientContext &context, const vector<Identifier> &schema_path,
+                                              const Identifier &table_name) {
+	CatalogEntryRetriever retriever(context);
+	EntryLookupInfo lookup_info(CatalogType::TABLE_ENTRY,
+	                            QualifiedName::FromCatalogSchema(GetName(), schema_path, table_name));
+	return LookupEntry(retriever, lookup_info, OnEntryNotFound::THROW_EXCEPTION).entry->Cast<TableCatalogEntry>();
+}
+
 optional_ptr<CatalogEntry> Catalog::GetEntry(ClientContext &context, const Identifier &schema_name,
                                              const EntryLookupInfo &lookup_info, OnEntryNotFound if_not_found) {
 	CatalogEntryRetriever retriever(context);

@@ -7,6 +7,7 @@
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/client_data.hpp"
 #include "duckdb/main/database.hpp"
+#include "duckdb/main/database_manager.hpp"
 #include "duckdb/transaction/transaction_manager.hpp"
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/main/secret/secret_storage.hpp"
@@ -16,8 +17,8 @@ namespace duckdb {
 MetaTransaction::MetaTransaction(DatabaseInstance &db, shared_ptr<AttachedDatabase> temporary_objects_p,
                                  timestamp_t start_timestamp_p, transaction_t transaction_id_p)
     : start_timestamp(start_timestamp_p), global_transaction_id(transaction_id_p), transaction_validity(db),
-      modified_database(nullptr), is_read_only(false), temporary_objects(std::move(temporary_objects_p)),
-      finished(false) {
+      start_rename_count(db.GetDatabaseManager().GetRenameCount()), modified_database(nullptr), is_read_only(false),
+      temporary_objects(std::move(temporary_objects_p)), finished(false) {
 }
 
 MetaTransaction::~MetaTransaction() = default;
@@ -280,6 +281,17 @@ void MetaTransaction::DetachDatabase(AttachedDatabase &database) {
 	lock_guard<mutex> guard(referenced_database_lock);
 	used_databases.erase(database.GetName());
 	detached_databases.insert(database.oid);
+}
+
+void MetaTransaction::RenameDatabase(shared_ptr<AttachedDatabase> &database) {
+	lock_guard<mutex> guard(referenced_database_lock);
+	auto &new_name = database->GetName();
+	// the transaction can have used the name for another database before
+	used_databases.erase(new_name);
+	if (!GetRenamedDatabases(new_name).empty()) {
+		// a database of the transaction can have kept the name when another connection detached it
+		UseDatabaseInternal(database);
+	}
 }
 
 AttachedDatabase &MetaTransaction::UseDatabase(shared_ptr<AttachedDatabase> &database) {
