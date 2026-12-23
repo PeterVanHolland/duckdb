@@ -131,8 +131,14 @@ void Binder::BindSchemaOrCatalog(CatalogEntryRetriever &retriever, QualifiedName
 		return;
 	}
 	Identifier catalog;
-	Identifier schema = path[0];
-	BindSchemaOrCatalog(retriever, catalog, schema);
+	Identifier schema;
+	if (path[0] == qualified_name.ViewCatalog()) {
+		// the lookup of the entry also tries the schema with the name of the catalog
+		catalog = path[0];
+	} else {
+		schema = path[0];
+		BindSchemaOrCatalog(retriever, catalog, schema);
+	}
 	QualifiedName result(std::move(catalog), std::move(schema), qualified_name.Name());
 	result.SetViewCatalog(qualified_name.ViewCatalog());
 	qualified_name = std::move(result);
@@ -231,11 +237,10 @@ QualifiedName Binder::ResolveCatalog(CatalogEntryRetriever &retriever, const Qua
 	Identifier catalog;
 	if (path.size() == 1) {
 		// a single qualifier ("x.name"): x may be a schema, or a catalog - and if it names both it is ambiguous
-		Identifier candidate;
-		Identifier first = path[0];
-		BindSchemaOrCatalog(retriever, candidate, first);
-		if (!candidate.empty()) {
-			catalog = std::move(candidate);
+		auto bound_name = name;
+		BindSchemaOrCatalog(retriever, bound_name);
+		if (!bound_name.Catalog().empty()) {
+			catalog = bound_name.Catalog();
 			path.erase(path.begin());
 		}
 	} else if (path.size() > 1) {
@@ -262,15 +267,15 @@ QualifiedName Binder::BindTableName(CatalogEntryRetriever &retriever, const Qual
 	if (path.size() < 2) {
 		throw InternalException("Binder::BindTableName called with an empty name");
 	}
-	if (path.size() > 2 && resolved == name) {
-		// the leading component is the catalog, the name itself also knows the view it comes from
-		return name;
-	}
+	// a name that starts with a catalog keeps the view it comes from
+	auto view_catalog = path.front().empty() ? Identifier() : name.ViewCatalog();
 	vector<Identifier> schema_path(path.begin() + 1, path.end() - 1);
 	if (schema_path.size() <= 1) {
 		// unqualified, or qualified with a single schema level: keep the (catalog, schema, name) shape so that the
 		// regular search-path based lookup applies
-		return QualifiedName(path.front(), schema_path.empty() ? Identifier() : schema_path[0], resolved.Name());
+		QualifiedName result(path.front(), schema_path.empty() ? Identifier() : schema_path[0], resolved.Name());
+		result.SetViewCatalog(std::move(view_catalog));
+		return result;
 	}
 	// a nested schema path was given - resolve the catalog holding the outermost schema so that the resulting
 	// [catalog, schema path..., name] is fully qualified
@@ -286,7 +291,9 @@ QualifiedName Binder::BindTableName(CatalogEntryRetriever &retriever, const Qual
 			catalog = DatabaseManager::GetDefaultDatabase(retriever.GetContext());
 		}
 	}
-	return QualifiedName::FromCatalogSchema(std::move(catalog), std::move(schema_path), resolved.Name());
+	auto result = QualifiedName::FromCatalogSchema(std::move(catalog), std::move(schema_path), resolved.Name());
+	result.SetViewCatalog(std::move(view_catalog));
+	return result;
 }
 
 QualifiedName Binder::BindTableName(const QualifiedName &name) {
