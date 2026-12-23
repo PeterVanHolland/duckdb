@@ -37,6 +37,7 @@
 #include "duckdb/parser/tableref/table_function_ref.hpp"
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/planner/legacy_case.hpp"
+#include "duckdb/planner/macro_database_qualifier.hpp"
 #include "duckdb/planner/bound_query_node.hpp"
 #include "duckdb/planner/expression/bound_cast_expression.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
@@ -563,12 +564,15 @@ SchemaCatalogEntry &Binder::BindCreateFunctionInfo(CreateInfo &info) {
 	// Figure out if we can store typed macro parameters
 	auto &attached = catalog.GetAttached();
 	auto store_types = true;
+	// another catalog decides itself how it stores the body of a macro
+	auto drop_database = false;
 	if (attached.HasStorageManager()) {
 		// If DuckDB is used as a storage, we must check the version.
 		auto &storage_manager = attached.GetStorageManager();
 		const auto since = StorageCompatibility::FromString("v1.4.0").storage_version;
 		store_types = info.temporary || attached.IsTemporary() || storage_manager.InMemory() ||
 		              storage_manager.GetStorageVersion() >= since;
+		drop_database = !storage_manager.StoresMacroDatabase();
 	}
 	// try to bind each of the included functions
 	vector_of_logical_type_set_t type_overloads;
@@ -579,6 +583,7 @@ SchemaCatalogEntry &Binder::BindCreateFunctionInfo(CreateInfo &info) {
 		attached.GetStorageManager().CheckScopedMacrosAreSupported(base);
 	}
 	LegacyCase::Normalize(catalog, base);
+	MacroDatabaseQualifier database_qualifier(*this, catalog);
 	for (auto &function : base.macros) {
 		if (!store_types) {
 			for (const auto &type : function->types) {
@@ -592,6 +597,9 @@ SchemaCatalogEntry &Binder::BindCreateFunctionInfo(CreateInfo &info) {
 
 		identifier_map_t<Value> default_values;
 		BindMacroDefinition(*function, info.type, default_values);
+		if (drop_database) {
+			database_qualifier.DropDatabase(*function);
+		}
 
 		if (!info.temporary && attached.HasStorageManager()) {
 			// the parameter, default and return types are written to the catalog, and the stored expressions may cast
@@ -668,6 +676,7 @@ SchemaCatalogEntry &Binder::BindCreateFunctionInfo(CreateInfo &info) {
 
 			// create a copy of the expression because we do not want to alter the original
 			auto expression = function->Cast<ScalarMacroFunction>().expression->Copy();
+			database_qualifier.AddDatabase(*expression);
 			ExpressionBinder::QualifyColumnNames(*this, expression);
 			try {
 				auto bind_result = binder.Bind(*expression, 0, false);
@@ -687,6 +696,7 @@ SchemaCatalogEntry &Binder::BindCreateFunctionInfo(CreateInfo &info) {
 
 			// create a copy of the query node because we do not want to alter the original
 			auto query_node = function->Cast<TableMacroFunction>().query_node->Copy();
+			database_qualifier.AddDatabase(*query_node);
 			ParsedExpressionIterator::EnumerateQueryNodeChildren(
 			    *query_node, [&dummy_binder](unique_ptr<ParsedExpression> &child) {
 				    ExpressionBinder::QualifyColumnNames(*dummy_binder, child);

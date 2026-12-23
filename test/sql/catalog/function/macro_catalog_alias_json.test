@@ -1,0 +1,30 @@
+# name: test/sql/catalog/function/macro_catalog_alias_json.test
+# description: Test that a macro with a JSON arrow on a column written with its catalog is stored as written
+# group: [function]
+
+require json
+
+# the test attaches its own database file
+require noforcestorage
+
+statement ok
+ATTACH '{TEST_DIR}/macro_catalog_alias_json.db' AS db1 (STORAGE_VERSION 'v2.1.0');
+
+statement ok
+CREATE TABLE db1.t(j JSON);
+
+statement ok
+INSERT INTO db1.t VALUES ('{"a": 1}');
+
+statement ok
+CREATE MACRO db1.tm_arrow() AS TABLE SELECT first(db1.t.j -> 'a') AS a FROM db1.t;
+
+query I
+SELECT macro_definition FROM duckdb_functions() WHERE database_name='db1' AND function_name='tm_arrow';
+----
+SELECT "first"((db1.t.j -> 'a')) AS a FROM db1.t
+
+query I
+SELECT * FROM db1.tm_arrow();
+----
+1
