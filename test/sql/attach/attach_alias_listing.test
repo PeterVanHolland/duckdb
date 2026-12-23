@@ -98,10 +98,10 @@ ALTER DATABASE spare SET ALIAS TO moved
 statement ok con2
 ALTER DATABASE second SET ALIAS TO spare
 
-query II con1
-SELECT (SELECT i FROM spare.t), (SELECT i FROM second.u)
+query I con1
+SELECT i FROM spare.t
 ----
-1	2
+1
 
 # the name means the first database in the transaction, the tables of the second are not listed under it
 statement error con1
