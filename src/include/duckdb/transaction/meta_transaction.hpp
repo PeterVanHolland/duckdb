@@ -52,6 +52,8 @@ public:
 	transaction_t global_transaction_id;
 	//! The validity checker of the transaction
 	ValidChecker transaction_validity;
+	//! The rename count of the database manager when the transaction started
+	const idx_t start_rename_count;
 
 public:
 	DUCKDB_API static MetaTransaction &Get(ClientContext &context);
@@ -127,6 +129,9 @@ public:
 	//! The caller holds the lock of the database manager
 	void UseListedDatabases(vector<shared_ptr<AttachedDatabase>> &databases);
 	void DetachDatabase(AttachedDatabase &database);
+	//! The transaction gave the database its current name itself, the name has to lead to this database.
+	//! The caller holds the lock of the database manager
+	void RenameDatabase(shared_ptr<AttachedDatabase> &database);
 
 private:
 	//! UseDatabase for a caller that holds referenced_database_lock

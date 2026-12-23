@@ -368,6 +368,10 @@ public:
 	         const Identifier &schema_name, const Identifier &name);
 	CatalogEntry &GetEntry(ClientContext &context, CatalogType catalog_type, const Identifier &schema_name,
 	                       const Identifier &name);
+	//! Gets a table of this catalog without a lookup of the catalog by its name, which can refer to a different
+	//! database of the transaction
+	TableCatalogEntry &GetTableInCatalog(ClientContext &context, const vector<Identifier> &schema_path,
+	                                     const Identifier &table_name);
 
 	//! Append a scalar or aggregate function to the catalog
 	DUCKDB_API optional_ptr<CatalogEntry> AddFunction(ClientContext &context, CreateFunctionInfo &info);

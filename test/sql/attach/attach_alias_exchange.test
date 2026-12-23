@@ -1,0 +1,478 @@
+# name: test/sql/attach/attach_alias_exchange.test
+# description: A transaction refuses one of its databases when the alias of it means another one of its databases
+# group: [attach]
+
+statement ok
+ATTACH ':memory:' AS a
+
+statement ok
+CREATE TABLE a.t AS SELECT 1 AS i
+
+statement ok
+CREATE VIEW a.v AS SELECT i FROM t
+
+statement ok
+ATTACH ':memory:' AS b
+
+statement ok
+CREATE TABLE b.t AS SELECT 7 AS i
+
+statement ok
+CREATE VIEW b.v AS SELECT i FROM t
+
+statement ok con1
+BEGIN
+
+query II con1
+SELECT (SELECT i FROM a.t), (SELECT i FROM b.t)
+----
+1	7
+
+# another connection gives the second database the name of the first one
+statement ok con2
+ALTER DATABASE a SET ALIAS TO a_now
+
+statement ok con2
+ALTER DATABASE b SET ALIAS TO a
+
+# the first database is used as before
+query I con1
+SELECT i FROM a.v
+----
+1
+
+statement ok con1
+INSERT INTO a.t VALUES (2)
+
+query I con1
+SELECT i FROM a_now.t ORDER BY i
+----
+1
+2
+
+# the view of the second one would read the table of the first one
+statement error con1
+SELECT i FROM b.v
+----
+Database "b" was renamed to "a", but that name refers to a different database in this transaction
+
+statement ok con1
+ROLLBACK
+
+query II con1
+SELECT (SELECT i FROM a_now.v), (SELECT i FROM a.v)
+----
+1	7
+
+# a write is refused before it changes anything, also in the other direction
+statement ok con1
+BEGIN
+
+query II con1
+SELECT (SELECT i FROM a_now.t), (SELECT i FROM a.t)
+----
+1	7
+
+statement ok con2
+ALTER DATABASE a SET ALIAS TO b
+
+statement ok con2
+ALTER DATABASE a_now SET ALIAS TO a
+
+statement error con1
+INSERT INTO a_now.t VALUES (100)
+----
+Database "a_now" was renamed to "a"
+
+statement ok con1
+COMMIT
+
+query II con1
+SELECT (SELECT i FROM a.v), (SELECT i FROM b.v)
+----
+1	7
+
+# the transaction commits what it wrote before
+statement ok con1
+BEGIN
+
+query I con1
+SELECT i FROM a.t
+----
+1
+
+statement ok con1
+INSERT INTO b.t VALUES (70)
+
+statement ok con2
+ALTER DATABASE a SET ALIAS TO a_now
+
+statement ok con2
+ALTER DATABASE b SET ALIAS TO a
+
+statement ok con1
+COMMIT
+
+query I con1
+SELECT i FROM a.t ORDER BY i
+----
+7
+70
+
+# a prepared statement of the second database is refused as well
+statement ok con1
+BEGIN
+
+query I con1
+SELECT i FROM a_now.t
+----
+1
+
+statement ok con1
+PREPARE p AS DELETE FROM a.t WHERE i = 70
+
+statement ok con2
+ALTER DATABASE a_now SET ALIAS TO b
+
+statement ok con2
+ALTER DATABASE a SET ALIAS TO a_now
+
+statement error con1
+EXECUTE p
+----
+Database "a" was renamed to "a_now"
+
+statement ok con1
+ROLLBACK
+
+# both databases are refused when they exchange their names
+statement ok con1
+BEGIN
+
+query II con1
+SELECT (SELECT count(*) FROM a_now.t), (SELECT count(*) FROM b.t)
+----
+2	1
+
+statement ok con2
+ALTER DATABASE a_now SET ALIAS TO between
+
+# a name that means no other database is no reason to refuse
+query II con1
+SELECT (SELECT count(*) FROM a_now.v), (SELECT count(*) FROM between.v)
+----
+2	2
+
+statement ok con2
+ALTER DATABASE b SET ALIAS TO a_now
+
+statement ok con2
+ALTER DATABASE between SET ALIAS TO b
+
+statement error con1
+SELECT i FROM a_now.t
+----
+Database "a_now" was renamed to "b"
+
+statement ok con1
+ROLLBACK
+
+statement ok con1
+BEGIN
+
+query II con1
+SELECT (SELECT count(*) FROM b.t), (SELECT count(*) FROM a_now.t)
+----
+2	1
+
+statement ok con2
+ALTER DATABASE a_now SET ALIAS TO between
+
+statement ok con2
+ALTER DATABASE b SET ALIAS TO a_now
+
+statement ok con2
+ALTER DATABASE between SET ALIAS TO b
+
+statement error con1
+SELECT i FROM a_now.t
+----
+Database "a_now" was renamed to "b"
+
+statement ok con1
+ROLLBACK
+
+# a transaction that exchanges the names itself finds the databases under their new names
+statement ok con1
+BEGIN
+
+query II con1
+SELECT (SELECT count(*) FROM a_now.t), (SELECT count(*) FROM b.t)
+----
+2	1
+
+statement ok con1
+ALTER DATABASE a_now SET ALIAS TO between
+
+statement ok con1
+ALTER DATABASE b SET ALIAS TO a_now
+
+statement ok con1
+ALTER DATABASE between SET ALIAS TO b
+
+query II con1
+SELECT (SELECT count(*) FROM a_now.v), (SELECT count(*) FROM b.v)
+----
+1	2
+
+statement ok con1
+INSERT INTO b.t VALUES (700)
+
+query I con1
+SELECT count(*) FROM duckdb_tables() WHERE database_name = 'b' AND table_name = 't'
+----
+1
+
+statement ok con1
+COMMIT
+
+query II con1
+SELECT (SELECT string_agg(i ORDER BY i) FROM a_now.t), (SELECT string_agg(i ORDER BY i) FROM b.t)
+----
+1	7,70,700
+
+# also with a database that it did not use before, under a name that another connection took from the first one
+statement ok con1
+BEGIN
+
+query I con1
+SELECT i FROM a_now.t
+----
+1
+
+statement ok con2
+ALTER DATABASE a_now SET ALIAS TO a
+
+statement ok con1
+ALTER DATABASE b SET ALIAS TO a_now
+
+query II con1
+SELECT (SELECT count(*) FROM a_now.v), (SELECT count(*) FROM a.v)
+----
+3	1
+
+statement ok con1
+COMMIT
+
+# the names that a used database had in between are free again
+statement ok con1
+BEGIN
+
+query I con1
+SELECT count(*) FROM a_now.t
+----
+3
+
+statement ok con1
+ALTER DATABASE a_now SET ALIAS TO between
+
+statement ok con1
+ALTER DATABASE between SET ALIAS TO b
+
+statement ok con1
+ATTACH ':memory:' AS between
+
+query II con1
+SELECT (SELECT count(*) FROM b.v), (SELECT count(*) FROM a_now.v)
+----
+3	3
+
+statement ok con1
+COMMIT
+
+# an unused database gets a name that a used one had when another connection detached it
+statement ok con1
+BEGIN
+
+query I con1
+SELECT count(*) FROM b.t
+----
+3
+
+statement ok con2
+ALTER DATABASE b SET ALIAS TO a_now
+
+statement ok con2
+DETACH a_now
+
+statement ok con1
+ALTER DATABASE a SET ALIAS TO a_now
+
+query I con1
+SELECT i FROM a_now.v
+----
+1
+
+statement error con1
+SELECT count(*) FROM b.v
+----
+Database "b" was renamed to "a_now"
+
+statement ok con1
+ROLLBACK
+
+statement ok
+ALTER DATABASE a_now SET ALIAS TO a
+
+# two databases of the transaction with the same name, only one is attached
+statement ok
+ATTACH ':memory:' AS c
+
+statement ok
+CREATE TABLE c.t AS SELECT 3 AS i
+
+statement ok con1
+BEGIN
+
+query II con1
+SELECT (SELECT i FROM a.t), (SELECT i FROM c.t)
+----
+1	3
+
+statement ok con2
+ALTER DATABASE c SET ALIAS TO shared
+
+statement ok con2
+DETACH shared
+
+query I con1
+SELECT i FROM c.t
+----
+3
+
+statement ok con2
+ALTER DATABASE a SET ALIAS TO shared
+
+query I con1
+SELECT i FROM a.v
+----
+1
+
+statement error con1
+INSERT INTO c.t VALUES (100)
+----
+Database "c" was renamed to "shared"
+
+statement ok con1
+ROLLBACK
+
+# and none of them is
+statement ok
+ATTACH ':memory:' AS c
+
+statement ok
+CREATE TABLE c.t AS SELECT 3 AS i
+
+statement ok con1
+BEGIN
+
+query II con1
+SELECT (SELECT i FROM shared.t), (SELECT i FROM c.t)
+----
+1	3
+
+statement ok con2
+ALTER DATABASE shared SET ALIAS TO replaced
+
+statement ok con2
+DETACH replaced
+
+statement ok con2
+ALTER DATABASE c SET ALIAS TO replaced
+
+statement ok con2
+DETACH replaced
+
+query I con1
+SELECT name FROM pragma_table_info('c.t')
+----
+i
+
+statement ok con2
+ATTACH ':memory:' AS replaced
+
+statement ok con2
+CREATE TABLE replaced.t AS SELECT 9 AS i
+
+statement error con1
+INSERT INTO c.t VALUES (100)
+----
+Database "c" was renamed to "replaced"
+
+statement ok con1
+ROLLBACK
+
+# a database that the transaction only renames can be detached by another connection
+statement ok con1
+BEGIN
+
+statement ok con1
+ALTER DATABASE replaced SET ALIAS TO renamed
+
+statement ok con2
+DETACH renamed
+
+statement error con1
+SELECT i FROM renamed.t
+----
+does not exist
+
+statement ok con1
+ROLLBACK
+
+# the attached database has the name when the transaction uses it, even after another database took over its first name
+foreach name first second third
+
+statement ok
+ATTACH ':memory:' AS {name}
+
+statement ok
+CREATE TABLE {name}.t AS SELECT '{name}' AS i
+
+statement ok
+CREATE VIEW {name}.v AS SELECT i FROM t
+
+endloop
+
+statement ok con1
+BEGIN
+
+query II con1
+SELECT (SELECT i FROM first.t), (SELECT i FROM second.t)
+----
+first	second
+
+statement ok con2
+ALTER DATABASE first SET ALIAS TO shared
+
+statement ok con2
+DETACH shared
+
+statement ok con2
+ALTER DATABASE second SET ALIAS TO shared
+
+statement ok con1
+ALTER DATABASE third SET ALIAS TO second
+
+query I con1
+SELECT i FROM second.v
+----
+third
+
+statement error con1
+SELECT i FROM first.v
+----
+Database "first" was renamed to "shared"
+
+statement ok con1
+ROLLBACK

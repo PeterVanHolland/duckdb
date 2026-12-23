@@ -528,12 +528,20 @@ void ClientContext::CheckIfPreparedStatementIsExecutable(PreparedStatementData &
 			// database has been detached
 			throw InvalidInputException("Database %s not found", modified_database);
 		}
+		it.second.identity.VerifyDatabase(modified_database, entry->GetCatalog());
 		if (entry->IsReadOnly()) {
 			throw InvalidInputException(StringUtil::Format(
 			    "Cannot execute statement of type \"%s\" on database %s which is attached in read-only mode!",
 			    StatementTypeToString(statement.statement_type), modified_database));
 		}
 		meta_transaction.ModifyDatabase(*this, *entry, it.second.modifications);
+	}
+	// the body of a view was bound in another database if the database of the view was renamed meanwhile
+	for (auto &it : statement.properties.read_databases) {
+		auto entry = manager.GetDatabase(*this, it.first);
+		if (entry) {
+			it.second.VerifyDatabase(it.first, entry->GetCatalog());
+		}
 	}
 }
 
