@@ -9,6 +9,38 @@
 
 namespace duckdb {
 
+optional_ptr<MultiFileConvertedFilters::ConvertedFilter>
+MultiFileConvertedFilters::FindEntry(MultiFileGlobalIndex column, const Expression &global_filter,
+                                     const LogicalType &local_type) {
+	for (auto &entry : filters[column]) {
+		if (entry.local_type == local_type && entry.global_filter->Equals(global_filter)) {
+			return entry;
+		}
+	}
+	return nullptr;
+}
+
+bool MultiFileConvertedFilters::Find(MultiFileGlobalIndex column, const Expression &global_filter,
+                                     const LogicalType &local_type, unique_ptr<Expression> &result) {
+	lock_guard<mutex> guard(lock);
+	auto entry = FindEntry(column, global_filter, local_type);
+	if (!entry) {
+		return false;
+	}
+	result = entry->converted ? entry->converted->Copy() : nullptr;
+	return true;
+}
+
+void MultiFileConvertedFilters::Add(MultiFileGlobalIndex column, const Expression &global_filter,
+                                    const LogicalType &local_type, optional_ptr<const Expression> converted) {
+	ConvertedFilter entry {global_filter.Copy(), local_type, converted ? converted->Copy() : nullptr};
+	lock_guard<mutex> guard(lock);
+	// another file with the type can have converted the filter at the same time
+	if (!FindEntry(column, global_filter, local_type)) {
+		filters[column].push_back(std::move(entry));
+	}
+}
+
 MultiFileGlobalState::MultiFileGlobalState(MultiFileList &file_list_p) : file_list(file_list_p) {
 }
 

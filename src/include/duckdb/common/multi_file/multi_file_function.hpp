@@ -377,6 +377,7 @@ public:
 		// 1. The MultiFileReader::Bind call
 		// 2. The 'schema' parquet option
 		auto &global_columns = bind_data.reader_bind.schema.empty() ? bind_data.columns : bind_data.reader_bind.schema;
+		reader_data.converted_filters = global_state.converted_filters;
 		auto result = bind_data.multi_file_reader->InitializeReader(
 		    reader_data, bind_data, global_columns, global_column_ids, table_filters, context, global_state);
 		if (result == ReaderInitializeType::INITIALIZED && !reader.deletion_filter) {
