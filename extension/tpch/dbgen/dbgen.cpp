@@ -10,8 +10,11 @@
 #include <cstdio>
 #include <cstring>
 #include <deque>
+#include <iomanip>
 #include <limits>
+#include <locale>
 #include <mutex>
+#include <sstream>
 
 #define DECLARER /* EXTERN references get defined here */
 
@@ -1120,11 +1123,13 @@ string DBGenWrapper::GetQuery(int query, double sf) {
 		return result;
 	}
 	// Q11 selects the parts whose stock value exceeds FRACTION of the total, where qgen sets FRACTION = 0.0001 / SF
-	char fraction[64];
-	snprintf(fraction, sizeof(fraction), "%.10f", 0.0001 / sf);
+	std::ostringstream fraction;
+	// the classic locale writes a decimal point whatever the locale of the process is
+	fraction.imbue(std::locale::classic());
+	fraction << std::fixed << std::setprecision(10) << 0.0001 / sf;
 	auto pos = result.find(TPCH_Q11_SF1_FRACTION);
 	assert(pos != string::npos);
-	return result.replace(pos, strlen(TPCH_Q11_SF1_FRACTION), fraction);
+	return result.replace(pos, strlen(TPCH_Q11_SF1_FRACTION), fraction.str());
 }
 
 string DBGenWrapper::GetAnswer(double sf, int query) {
