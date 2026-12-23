@@ -70,14 +70,21 @@ bool BaseScanner::FinishedFile() const {
 }
 
 CSVIterator BaseScanner::SkipCSVRows(shared_ptr<CSVBufferManager> buffer_manager,
-                                     const shared_ptr<CSVStateMachine> &state_machine, idx_t rows_to_skip) {
-	if (rows_to_skip == 0) {
-		return {};
+                                     const shared_ptr<CSVStateMachine> &state_machine, idx_t rows_to_skip,
+                                     optional_ptr<idx_t> lines_skipped) {
+	CSVIterator iterator;
+	idx_t lines_read = 0;
+	if (rows_to_skip > 0) {
+		auto error_handler = make_shared_ptr<CSVErrorHandler>();
+		SkipScanner row_skipper(std::move(buffer_manager), state_machine, error_handler, rows_to_skip);
+		row_skipper.ParseChunk();
+		iterator = row_skipper.GetIterator();
+		lines_read = row_skipper.GetLinesRead();
 	}
-	auto error_handler = make_shared_ptr<CSVErrorHandler>();
-	SkipScanner row_skipper(std::move(buffer_manager), state_machine, error_handler, rows_to_skip);
-	row_skipper.ParseChunk();
-	return row_skipper.GetIterator();
+	if (lines_skipped) {
+		*lines_skipped = lines_read;
+	}
+	return iterator;
 }
 
 CSVIterator &BaseScanner::GetIterator() {
