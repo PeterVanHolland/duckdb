@@ -43,8 +43,7 @@ std::string SQLString(std::string_view text) {
 }
 
 std::string Lower(std::string text) {
-	std::transform(text.begin(), text.end(), text.begin(),
-	               [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+	std::transform(text.begin(), text.end(), text.begin(), tpch::LowerASCII);
 	return text;
 }
 
