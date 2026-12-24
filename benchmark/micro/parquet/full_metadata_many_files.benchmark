@@ -1,0 +1,22 @@
+# name: benchmark/micro/parquet/full_metadata_many_files.benchmark
+# description: Store the full metadata of 4000 small Parquet files in a table
+# group: [parquet]
+
+name Full Metadata Many Files
+group micro
+subgroup parquet
+
+require parquet
+
+load
+COPY (SELECT i AS id, i % 4000 AS p FROM range(8000) t(i)) TO '${BENCHMARK_DIR}/full_metadata_many_files'
+(FORMAT parquet, PARTITION_BY (p), OVERWRITE_OR_IGNORE TRUE);
+
+run
+CREATE OR REPLACE TABLE full_metadata AS
+SELECT * FROM parquet_full_metadata('${BENCHMARK_DIR}/full_metadata_many_files/**/*.parquet');
+
+result_query I
+SELECT count(*) FROM full_metadata
+----
+4000
