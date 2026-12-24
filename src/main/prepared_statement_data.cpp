@@ -31,7 +31,13 @@ bool CheckCatalogIdentity(ClientContext &context, const Identifier &catalog_name
 	if (!catalog_identity.catalog_version.IsValid()) {
 		return false;
 	}
-	auto database = DatabaseManager::Get(context).GetDatabase(context, catalog_name);
+	bool bind_again;
+	auto database = DatabaseManager::Get(context).GetDatabaseOfPlan(context, catalog_name, catalog_identity.catalog_oid,
+	                                                                bind_again);
+	if (bind_again) {
+		// the transaction only has a renamed database left under the recorded name: the names of the statement decide
+		return false;
+	}
 	if (!database) {
 		throw BinderException("Prepared statement requires database %s but it was not attached", catalog_name);
 	}
