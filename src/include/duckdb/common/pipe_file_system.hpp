@@ -21,6 +21,7 @@ public:
 
 	int64_t GetFileSize(FileHandle &handle) override;
 	timestamp_t GetLastModifiedTime(FileHandle &handle) override;
+	optional<timestamp_t> TryGetLastModifiedTime(FileHandle &handle) override;
 	FileType GetFileType(FileHandle &handle) override {
 		return FileType::FILE_TYPE_FIFO;
 	}
