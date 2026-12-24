@@ -1,0 +1,42 @@
+# name: test/sql/types/interval/interval_plus_sign.test
+# description: A number of an interval text can have a plus sign, PostgreSQL writes one behind a negative field
+# group: [interval]
+
+query IIII
+SELECT '+1 day'::INTERVAL, '+01:00:00'::INTERVAL, '+1.5 days'::INTERVAL, '@ +2 hours ago'::INTERVAL
+----
+1 day	01:00:00	1 day 12:00:00	-02:00:00
+
+# the texts that PostgreSQL writes for fields of mixed signs
+query III
+SELECT '-1 days +01:00:00'::INTERVAL, '-1 years -2 mons +3 days -04:05:06'::INTERVAL,
+'1 mon -2 days +00:00:00.5'::INTERVAL
+----
+-1 day 01:00:00	-1 year -2 months 3 days -04:05:06	1 month -2 days 00:00:00.5
+
+query I
+SELECT INTERVAL '+1 year -2 months'
+----
+10 months
+
+query I
+SELECT txt::INTERVAL FROM (VALUES ('+3 days'), ('1 day +02:00:00'), ('+00:00:01')) t(txt)
+----
+3 days
+1 day 02:00:00
+00:00:01
+
+# a sign has its number behind it
+foreach txt '+' '+_1_day' '++1_day' '+-1_day' '-+1_day' '1_day_+'
+
+query I
+SELECT TRY_CAST(replace({txt}, '_', ' ') AS INTERVAL)
+----
+NULL
+
+endloop
+
+statement error
+SELECT '1 day +'::INTERVAL
+----
+Could not convert string '1 day +' to INTERVAL
