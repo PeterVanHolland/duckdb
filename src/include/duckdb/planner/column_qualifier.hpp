@@ -78,6 +78,9 @@ private:
 	//! Whether the name is a lambda parameter of an enclosing lambda (while qualifying or binding its body)
 	bool IsActiveLambdaParameter(const Identifier &name);
 	optional_ptr<CatalogEntry> ResolveFunction(const FunctionExpression &function, FunctionQualification &result);
+	//! Records whether the function can be stored with its schema instead of the catalog that it starts with
+	void RecordLeadingCatalog(const FunctionExpression &function, CatalogEntry &entry,
+	                          const FunctionQualification &qualification);
 
 	unique_ptr<ParsedExpression> QualifyColumnNameInternal(const ColumnRefExpression &col_ref, ErrorData &error);
 };

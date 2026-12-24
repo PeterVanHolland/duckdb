@@ -88,18 +88,18 @@ query II
 SELECT view_name, regexp_extract_all(sql, '[a-z0-9_]+(\.[a-z0-9_]+)+') FROM duckdb_views()
 WHERE database_name='db1' ORDER BY view_name;
 ----
-v_alias	[db1.a.b, db1.i, o.i]
-v_call	[db1.a.struct_extract]
-v_catalog	[g.i, main.g.s.a.b, g.i, main.g, f.i, g.i, main.g, g.i]
-v_column	[db1.a.b, db1.a.b]
-v_deferred	[db1.g.i, db1.m]
-v_key	[g.i, g.i, r.k, r.b, r.b]
-v_lambda	[db1.a.b]
-v_match	[g.i, g.i]
-v_nested	[v_column.b]
-v_parameter	[db1.a.struct_extract]
-v_pattern	[db1.a.b]
-v_system	[db1.a.b, main.row_number, main.generate_series]
+v_alias	[db1.a.b, main.t, main.t, db1.i, o.i]
+v_call	[db1.a.struct_extract, main.t]
+v_catalog	[g.i, main.g.s.a.b, main.m, g.i, main.g, f.i, g.i, main.g, main.tm, g.i]
+v_column	[db1.a.b, main.t, db1.a.b]
+v_deferred	[db1.g.i, db1.m, main.g]
+v_key	[g.i, g.i, main.g, r.k, r.b, r.b]
+v_lambda	[db1.a.b, main.g, main.l]
+v_match	[main.g, g.i, g.i]
+v_nested	[v_column.b, main.v_column]
+v_parameter	[db1.a.struct_extract, main.g, main.l]
+v_pattern	[main.t, db1.a.b]
+v_system	[db1.a.b, main.row_number, main.t, main.generate_series]
 
 statement ok
 DETACH db1;

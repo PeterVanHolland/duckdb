@@ -62,16 +62,16 @@ ATTACH ':memory:' AS s1;
 foreach schema s1 recurring
 
 statement ok
-CREATE SCHEMA db1.${schema};
+CREATE SCHEMA db1.{schema};
 
 statement ok
-CREATE TABLE db1.${schema}.t AS SELECT 7 AS i;
+CREATE TABLE db1.{schema}.t AS SELECT 7 AS i;
 
 statement ok
-CREATE VIEW db1.${schema}.v_${schema} AS WITH t AS (SELECT 42 AS i) SELECT i FROM db1.t;
+CREATE VIEW db1.{schema}.v_{schema} AS WITH t AS (SELECT 42 AS i) SELECT i FROM db1.t;
 
 query I
-SELECT * FROM db1.${schema}.v_${schema};
+SELECT * FROM db1.{schema}.v_{schema};
 ----
 7
 
@@ -82,9 +82,9 @@ query II
 SELECT view_name, regexp_extract_all(sql, 'FROM ([a-z0-9.]+)', 1) FROM duckdb_views() WHERE database_name='db1'
 ORDER BY view_name;
 ----
-v_at	[db1.t]
+v_at	[main.t]
 v_cte	[main.t, main.t, t]
-v_later	[db1.later]
+v_later	[main.later]
 v_macro	[main.t]
 v_macro_default	[main.t]
 v_macro_table	[m, main.t]
@@ -108,6 +108,20 @@ SELECT * FROM db1.v_later;
 ----
 5
 
+# a recursive view reads the CTE that is named after it
+foreach schema db1 db1.main db1.s1
+
+statement ok
+CREATE OR REPLACE RECURSIVE VIEW {schema}.r(i) AS
+SELECT max(i) FROM db1.main.t UNION ALL SELECT i + 1 FROM r WHERE i < 4;
+
+query I
+SELECT list(i) FROM {schema}.r;
+----
+[2, 3, 4]
+
+endloop
+
 statement ok
 DETACH db1;
 
@@ -125,3 +139,9 @@ SELECT * FROM db2.v_macro UNION ALL SELECT * FROM db2.v_macro_table UNION ALL SE
 3
 3
 1
+
+query I
+SELECT list(i) FROM db2.r UNION ALL SELECT list(i) FROM db2.s1.r;
+----
+[2, 3, 4]
+[2, 3, 4]

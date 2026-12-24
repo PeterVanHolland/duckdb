@@ -110,7 +110,9 @@ public:
 
 	DUCKDB_API vector<CatalogSearchEntry> GetImplicitSearchCatalogs() const;
 
-	DUCKDB_API vector<CatalogSearchEntry> GetWithPrecedenceSchemas(ClientContext &context) const;
+	//! The entries that name a schema or whose default schema has precedence, of one catalog if it is given
+	DUCKDB_API vector<CatalogSearchEntry> GetWithPrecedenceSchemas(ClientContext &context,
+	                                                               const Identifier &catalog = Identifier()) const;
 
 	DUCKDB_API bool SchemaInSearchPath(ClientContext &context, const Identifier &catalog_name,
 	                                   const Identifier &schema_name) const;
