@@ -160,7 +160,9 @@ private:
 		FOLDED,
 		//! The expression is constant but evaluating it raises an error - the query must be
 		//! executed locally so the user sees DuckDB's error message
-		FOLD_ERROR
+		FOLD_ERROR,
+		//! Folding would change how the binder reads the expression
+		FOLD_CHANGES_BINDING
 	};
 	//! Rewrite an expression, constant-folding maximal foldable subtrees
 	CatalogPushdownResult Rewrite(unique_ptr<ParsedExpression> &expr,

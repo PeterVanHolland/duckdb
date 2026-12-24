@@ -159,3 +159,139 @@ TEST_CASE("Planning a long VALUES list with a remote catalog attached is linear"
 	// the pushdown analysis must not dominate planning
 	REQUIRE(remote_time < local_time * 3 + 1);
 }
+
+TEST_CASE("Constant-folded integers keep their type with a remote catalog attached", "[api]") {
+	DBConfig config;
+	StorageExtension::Register(config, "test_pushdown", make_shared_ptr<TestPushdownStorageExtension>());
+	DuckDB db(nullptr, &config);
+	Connection con(db);
+
+	REQUIRE_NO_FAIL(con.Query("ATTACH 'test' AS s (TYPE test_pushdown)"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE fold_types AS SELECT 32767::SMALLINT AS sm, 250::UTINYINT AS ut, "
+	                          "3000000000::UBIGINT AS ub, 1::SMALLINT AS one"));
+
+	// a folded integer is not a literal that takes the type of the column beside it
+	pushed_nodes.clear();
+	auto result = con.Query("SELECT CAST(1 AS INTEGER) + sm, typeof(CAST(1 AS INTEGER) + sm) FROM fold_types");
+	REQUIRE(CHECK_COLUMN(result, 0, {32768}));
+	REQUIRE(CHECK_COLUMN(result, 1, {"INTEGER"}));
+	result = con.Query("SELECT (1 + 1) + sm, CAST(1 AS INTEGER) - ut FROM fold_types");
+	REQUIRE(CHECK_COLUMN(result, 0, {32769}));
+	REQUIRE(CHECK_COLUMN(result, 1, {-249}));
+	result = con.Query("SELECT typeof(CAST(3000000000 AS BIGINT) + ub), typeof(abs(-5) + sm) FROM fold_types");
+	REQUIRE(CHECK_COLUMN(result, 0, {"HUGEINT"}));
+	REQUIRE(CHECK_COLUMN(result, 1, {"INTEGER"}));
+	result = con.Query("SELECT typeof(CASE WHEN sm > 0 THEN 1 + 1 ELSE sm END), typeof(coalesce(1 + 1, sm)), "
+	                   "typeof([1 + 1, sm]) FROM fold_types");
+	REQUIRE(CHECK_COLUMN(result, 0, {"INTEGER"}));
+	REQUIRE(CHECK_COLUMN(result, 1, {"INTEGER"}));
+	REQUIRE(CHECK_COLUMN(result, 2, {"INTEGER[]"}));
+	// the type decides the value of a cast to BIT
+	result = con.Query("SELECT (CAST(1 AS INTEGER) + one)::BIT::VARCHAR FROM fold_types");
+	REQUIRE(CHECK_COLUMN(result, 0, {"00000000000000000000000000000010"}));
+	// a folded select list entry that is used through its alias
+	result = con.Query("SELECT 1 + 1 AS a, typeof(a + one) FROM fold_types");
+	REQUIRE(CHECK_COLUMN(result, 0, {2}));
+	REQUIRE(CHECK_COLUMN(result, 1, {"INTEGER"}));
+
+	// literals, and expressions that the binder turns into a constant, still take the type of the column
+	REQUIRE_NO_FAIL(con.Query("CREATE MACRO one_literal() AS 1"));
+	REQUIRE_NO_FAIL(con.Query("SET VARIABLE one_variable = 1"));
+	result = con.Query("SELECT typeof(1 + sm), typeof(-1 + sm), typeof(3000000000 + ub), typeof(one_literal() + sm), "
+	                   "typeof(getvariable('one_variable') + sm) FROM fold_types");
+	REQUIRE(CHECK_COLUMN(result, 0, {"SMALLINT"}));
+	REQUIRE(CHECK_COLUMN(result, 1, {"SMALLINT"}));
+	REQUIRE(CHECK_COLUMN(result, 2, {"UBIGINT"}));
+	REQUIRE(CHECK_COLUMN(result, 3, {"SMALLINT"}));
+	REQUIRE(CHECK_COLUMN(result, 4, {"SMALLINT"}));
+
+	// the folded root expression keeps its name and its type
+	result = con.Query("SELECT column_name, column_type FROM (DESCRIBE SELECT 1 + 1)");
+	REQUIRE(CHECK_COLUMN(result, 0, {"(1 + 1)"}));
+	REQUIRE(CHECK_COLUMN(result, 1, {"INTEGER"}));
+	REQUIRE(pushed_nodes.empty());
+
+	// a pushed query node holds the folded integers with their type, the literals of the statement stay literals
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE s.fold_types AS SELECT 32767::SMALLINT AS sm, '2' AS vc"));
+	pushed_nodes.clear();
+	result = con.Query("SELECT CAST(1 AS INTEGER) + sm AS w, (1 + 1) + sm AS x, 1 + sm AS z FROM s.fold_types "
+	                   "WHERE sm > 5 * 2 AND sm <> 2");
+	REQUIRE(CHECK_COLUMN(result, 0, {"pushed"}));
+	REQUIRE(pushed_nodes.size() == 1);
+	auto pushed = pushed_nodes[0];
+	REQUIRE(StringUtil::Contains(pushed, "(CAST(1 AS INTEGER) + sm) AS w"));
+	REQUIRE(StringUtil::Contains(pushed, "(CAST(2 AS INTEGER) + sm) AS x"));
+	REQUIRE(StringUtil::Contains(pushed, "(1 + sm) AS z"));
+	REQUIRE(StringUtil::Contains(pushed, "(sm > CAST(10 AS INTEGER))"));
+	REQUIRE(StringUtil::Contains(pushed, "(sm != 2)"));
+	// a DuckDB that runs the pushed node computes the columns of the statement
+	REQUIRE_NO_FAIL(con.Query("USE s"));
+	REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers = 'remote_pushdown'"));
+	result = con.Query("SELECT w, typeof(w), x, typeof(x) FROM (" + pushed + ")");
+	REQUIRE(CHECK_COLUMN(result, 0, {32768}));
+	REQUIRE(CHECK_COLUMN(result, 1, {"INTEGER"}));
+	REQUIRE(CHECK_COLUMN(result, 2, {32769}));
+	REQUIRE(CHECK_COLUMN(result, 3, {"INTEGER"}));
+	REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers = ''"));
+	REQUIRE_NO_FAIL(con.Query("USE memory"));
+
+	// the other folded values are written as before
+	pushed_nodes.clear();
+	result = con.Query("SELECT upper('a') || vc AS y, length('abc') + sm AS v, 1 = 1 AS t, abs(-1.5) + sm AS d "
+	                   "FROM s.fold_types");
+	REQUIRE(CHECK_COLUMN(result, 0, {"pushed"}));
+	REQUIRE(pushed_nodes.size() == 1);
+	REQUIRE(StringUtil::Contains(pushed_nodes[0], "('A' || vc) AS y"));
+	REQUIRE(StringUtil::Contains(pushed_nodes[0], "(CAST(3 AS BIGINT) + sm) AS v"));
+	REQUIRE(StringUtil::Contains(pushed_nodes[0], "true AS t"));
+	REQUIRE(StringUtil::Contains(pushed_nodes[0], "(1.5 + sm) AS d"));
+}
+
+TEST_CASE("An integer variable is bound the same with a remote catalog attached", "[api]") {
+	DBConfig config;
+	StorageExtension::Register(config, "test_pushdown", make_shared_ptr<TestPushdownStorageExtension>());
+	DuckDB db(nullptr, &config);
+	Connection con(db);
+
+	REQUIRE_NO_FAIL(con.Query("ATTACH 'test' AS s (TYPE test_pushdown)"));
+	const string columns = "SELECT 32767::SMALLINT AS sm, 1::SMALLINT AS one";
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE fold_variables AS " + columns));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE s.fold_variables AS " + columns));
+	REQUIRE_NO_FAIL(con.Query("SET VARIABLE big_variable = 1::BIGINT"));
+
+	// the variable is a literal for the binder, on the local table and on the remote one
+	pushed_nodes.clear();
+	for (auto &table : {"fold_variables", "s.fold_variables"}) {
+		auto from = " FROM " + string(table);
+		auto result = con.Query("SELECT typeof(getvariable('big_variable') + sm), "
+		                        "(getvariable('big_variable') + one)::BIT::VARCHAR, "
+		                        "typeof(coalesce(getvariable('big_variable'), sm))" +
+		                        from);
+		REQUIRE(CHECK_COLUMN(result, 0, {"SMALLINT"}));
+		REQUIRE(CHECK_COLUMN(result, 1, {"0000000000000010"}));
+		REQUIRE(CHECK_COLUMN(result, 2, {"SMALLINT"}));
+		result = con.Query("SELECT getvariable('big_variable') + sm" + from);
+		REQUIRE(result->HasError());
+		REQUIRE(StringUtil::Contains(result->GetError(), "Overflow in addition of INT16"));
+		result = con.Query("SELECT one" + from + " WHERE getvariable('big_variable') + one = 2");
+		REQUIRE(CHECK_COLUMN(result, 0, {1}));
+		// also through an alias of the select list
+		result = con.Query("SELECT getvariable('big_variable') AS v, typeof(v), typeof(v + one)" + from);
+		REQUIRE(CHECK_COLUMN(result, 0, {1}));
+		REQUIRE(CHECK_COLUMN(result, 1, {"BIGINT"}));
+		REQUIRE(CHECK_COLUMN(result, 2, {"SMALLINT"}));
+	}
+	REQUIRE(pushed_nodes.empty());
+
+	// a value that has a literal of its type, and a NULL, are folded
+	REQUIRE_NO_FAIL(con.Query("SET VARIABLE int_variable = 1"));
+	REQUIRE_NO_FAIL(con.Query("SET VARIABLE wide_variable = 3000000000"));
+	REQUIRE_NO_FAIL(con.Query("SET VARIABLE null_variable = NULL::BIGINT"));
+	auto result = con.Query("SELECT getvariable('int_variable') + sm AS a, getvariable('wide_variable') + sm AS b, "
+	                        "getvariable('null_variable') + sm AS c FROM s.fold_variables");
+	REQUIRE(CHECK_COLUMN(result, 0, {"pushed"}));
+	REQUIRE(pushed_nodes.size() == 1);
+	REQUIRE(StringUtil::Contains(pushed_nodes[0], "(1 + sm) AS a"));
+	REQUIRE(StringUtil::Contains(pushed_nodes[0], "(3000000000 + sm) AS b"));
+	REQUIRE(StringUtil::Contains(pushed_nodes[0], "(CAST(NULL AS BIGINT) + sm) AS c"));
+}
