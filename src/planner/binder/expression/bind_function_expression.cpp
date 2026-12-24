@@ -411,8 +411,11 @@ BindResult ExpressionBinder::BindFunction(FunctionExpression &function, ScalarFu
 		}
 	}
 
+	// an argument can have loaded an extension that adds overloads to this function
+	auto &current_func = arguments.empty() ? func : binder.GetCurrentEntry(func).Cast<ScalarFunctionCatalogEntry>();
 	FunctionBinder function_binder(binder);
-	auto result = function_binder.BindScalarFunction(func, std::move(arguments), error, function.IsOperator(), &binder);
+	auto result =
+	    function_binder.BindScalarFunction(current_func, std::move(arguments), error, function.IsOperator(), &binder);
 	if (!result && !named_fallback.empty()) {
 		// a legacy call that does not bind positionally may use names the function declares (e.g. **kwargs)
 		ErrorData named_error;
@@ -428,7 +431,7 @@ BindResult ExpressionBinder::BindFunction(FunctionExpression &function, ScalarFu
 			named_arguments.emplace_back(arg.GetName(), std::move(bound_arg));
 		}
 		if (!named_error.HasError()) {
-			result = function_binder.BindScalarFunction(func, std::move(named_arguments), named_error,
+			result = function_binder.BindScalarFunction(current_func, std::move(named_arguments), named_error,
 			                                            function.IsOperator(), &binder);
 		}
 	}
@@ -563,9 +566,11 @@ BindResult ExpressionBinder::BindLambdaFunction(FunctionExpression &function, Sc
 	CaptureLambdaColumns(bound_lambda_expr, bound_lambda_expr.LambdaExprMutable(), capture_bind_lambda,
 	                     override_bind_lambda_context, capture_child_types);
 
+	// an argument can have loaded an extension that adds overloads to this function
+	auto &current_func = binder.GetCurrentEntry(func).Cast<ScalarFunctionCatalogEntry>();
 	FunctionBinder function_binder(binder);
 	unique_ptr<Expression> result =
-	    function_binder.BindScalarFunction(func, std::move(children), error, function.IsOperator(), &binder);
+	    function_binder.BindScalarFunction(current_func, std::move(children), error, function.IsOperator(), &binder);
 	if (!result) {
 		error.AddQueryLocation(function);
 		error.Throw();

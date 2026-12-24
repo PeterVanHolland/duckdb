@@ -1,0 +1,117 @@
+# name: test/sql/extensions/autoload_alters_bound_function.test
+# description: An argument loads the extension that adds overloads to the function it is an argument of
+# group: [extensions]
+
+require icu
+
+# every case is the first use of the icu extension in its database
+require skip_reload
+
+restart no_extension_load
+
+query I
+SELECT loaded FROM duckdb_extensions() WHERE extension_name = 'icu'
+----
+false
+
+query I
+SELECT epoch(TIMESTAMPTZ '2020-01-01 00:00:00+00') - 1
+----
+1577836799.0
+
+query I
+SELECT loaded FROM duckdb_extensions() WHERE extension_name = 'icu'
+----
+true
+
+restart no_extension_load
+
+query I
+SELECT -epoch(TIMESTAMPTZ '2020-01-01 00:00:00+00')
+----
+-1577836800.0
+
+restart no_extension_load
+
+query I
+SELECT epoch(TIMESTAMPTZ '2020-01-01 00:00:00+00') + 1
+----
+1577836801.0
+
+restart no_extension_load
+
+query I
+SELECT to_timestamp(epoch(TIMESTAMPTZ '2020-01-01 00:00:00+00') - 1) = TIMESTAMPTZ '2019-12-31 23:59:59+00'
+----
+true
+
+restart no_extension_load
+
+# the call itself needs an overload of the extension
+query I
+SELECT date_trunc('second', TIMESTAMPTZ '2020-01-01 00:00:00.5+00') - INTERVAL 1 SECOND = TIMESTAMPTZ '2019-12-31 23:59:59+00'
+----
+true
+
+restart no_extension_load
+
+# a table function that the extension adds overloads to
+query I
+SELECT count(*) FROM range(epoch(TIMESTAMPTZ '1970-01-01 00:00:05+00')::BIGINT)
+----
+5
+
+restart no_extension_load
+
+# the table function call itself needs an overload of the extension
+query I
+SELECT count(*) FROM generate_series(date_trunc('second', TIMESTAMPTZ '2020-01-01 00:00:00.5+00'), TIMESTAMPTZ '2020-01-01 02:00:00+00', INTERVAL 1 HOUR)
+----
+3
+
+restart no_extension_load
+
+# another connection loads the extension while this one binds a call of a function that the extension adds overloads
+# to: the argument of the table function is evaluated during the bind, and the other connection loads meanwhile
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+query I
+SELECT 1 - (SELECT count(*) FROM repeat(0, coalesce(sleep_ms(1500), 5)))
+----
+-4
+
+onlyif threadid=1
+statement ok
+SELECT sleep_ms(300)
+
+onlyif threadid=1
+query I
+SELECT epoch(TIMESTAMPTZ '2020-01-01 00:00:00+00')
+----
+1577836800.0
+
+endloop
+
+restart no_extension_load
+
+# the same for a table function that the extension adds overloads to
+concurrentloop threadid 0 2
+
+onlyif threadid=0
+query I
+SELECT count(*) FROM range(coalesce(sleep_ms(1500), 5))
+----
+5
+
+onlyif threadid=1
+statement ok
+SELECT sleep_ms(300)
+
+onlyif threadid=1
+query I
+SELECT epoch(TIMESTAMPTZ '2020-01-01 00:00:00+00')
+----
+1577836800.0
+
+endloop

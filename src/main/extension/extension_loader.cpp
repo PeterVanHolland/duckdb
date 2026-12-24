@@ -1,5 +1,6 @@
 #include "duckdb/main/extension/extension_loader.hpp"
 
+#include "duckdb/common/error_data.hpp"
 #include "duckdb/function/scalar_function.hpp"
 #include "duckdb/parser/parsed_data/create_aggregate_function_info.hpp"
 #include "duckdb/parser/parsed_data/create_schema_info.hpp"
@@ -15,6 +16,7 @@
 #include "duckdb/parser/parsed_data/create_collation_info.hpp"
 #include "duckdb/main/extension_install_info.hpp"
 #include "duckdb/catalog/catalog.hpp"
+#include "duckdb/catalog/duck_catalog.hpp"
 #include "duckdb/main/client_data.hpp"
 #include "duckdb/main/config.hpp"
 #include "duckdb/main/secret/secret_manager.hpp"
@@ -301,28 +303,67 @@ void ExtensionLoader::RegisterCoordinateSystem(CreateCoordinateSystemInfo &info)
 	system_catalog.CreateCoordinateSystem(data, info);
 }
 
+//! Other connections can be binding the function, so an entry that has the new overloads replaces its entry
+static void AddOverloadsToEntry(DatabaseInstance &db, CreateFunctionInfo &info) {
+	info.on_conflict = OnCreateConflict::ALTER_ON_CONFLICT;
+	auto &system_catalog = Catalog::GetSystemCatalog(db);
+	auto data = CatalogTransaction::GetSystemTransaction(db);
+	try {
+		system_catalog.CreateFunction(data, info);
+	} catch (std::exception &ex) {
+		ErrorData error(ex);
+		if (error.Type() != ExceptionType::TRANSACTION) {
+			throw;
+		}
+		throw InvalidInputException("Cannot add overloads to function %s: a transaction of a connection created or "
+		                            "changed the function, which an extension cannot alter, or another alter of "
+		                            "the function came first",
+		                            info.GetFunctionName());
+	}
+}
+
+//! Without a transaction nothing keeps an entry from the cleanup of a commit, which takes this lock
+static unique_lock<mutex> LockSystemCatalog(DatabaseInstance &db) {
+	return unique_lock<mutex>(Catalog::GetSystemCatalog(db).Cast<DuckCatalog>().GetWriteLock());
+}
+
 void ExtensionLoader::AddFunctionOverload(ScalarFunction function) {
-	auto &scalar_function = GetFunction(function.name);
-	scalar_function.functions.AddFunction(scalar_function.FinalizeFunction(std::move(function)));
+	ScalarFunctionSet set {function.name};
+	set.AddFunction(std::move(function));
+	AddFunctionOverload(std::move(set));
 }
 
 void ExtensionLoader::AddFunctionOverload(ScalarFunctionSet functions) { // NOLINT
 	D_ASSERT(!functions.name.empty());
-	auto &scalar_function = GetFunction(functions.name);
-	for (auto &function : functions.functions) {
-		function = scalar_function.FinalizeFunction(*function);
+	Identifier alias_of;
+	{
+		auto guard = LockSystemCatalog(db);
+		// throws if the function does not exist
+		alias_of = GetFunction(functions.name).alias_of;
 	}
-	for (auto &function : functions.functions) {
-		scalar_function.functions.AddFunction(std::move(function));
+	if (functions.functions.empty()) {
+		return;
 	}
+	CreateScalarFunctionInfo info(std::move(functions));
+	// the function stays the alias that it is
+	info.alias_of = alias_of;
+	AddOverloadsToEntry(db, info);
 }
 
 void ExtensionLoader::AddFunctionOverload(TableFunctionSet functions) { // NOLINT
-	auto &table_function = GetTableFunction(functions.name);
-	functions.ApplyToFunctions([&](TableFunction &function) { table_function.FinalizeFunction(function); });
-	for (auto &function : functions.functions) {
-		table_function.functions.AddFunction(std::move(function));
+	Identifier alias_of;
+	{
+		auto guard = LockSystemCatalog(db);
+		// throws if the function does not exist
+		alias_of = GetTableFunction(functions.name).alias_of;
 	}
+	if (functions.functions.empty()) {
+		return;
+	}
+	CreateTableFunctionInfo info(std::move(functions));
+	// the function stays the alias that it is
+	info.alias_of = alias_of;
+	AddOverloadsToEntry(db, info);
 }
 
 static optional_ptr<CatalogEntry> TryGetEntry(DatabaseInstance &db, const Identifier &name, CatalogType type) {
