@@ -2,15 +2,20 @@
 #include "test_helpers.hpp"
 #include "duckdb/catalog/duck_catalog.hpp"
 #include "duckdb/common/chrono.hpp"
+#include "duckdb/common/vector_operations/unary_executor.hpp"
+#include "duckdb/function/cast/cast_function_set.hpp"
+#include "duckdb/function/cast/default_casts.hpp"
 #include "duckdb/main/config.hpp"
 #include "duckdb/parser/expression/constant_expression.hpp"
 #include "duckdb/parser/parsed_data/attach_info.hpp"
+#include "duckdb/parser/parsed_data/create_type_info.hpp"
 #include "duckdb/parser/query_node/select_node.hpp"
 #include "duckdb/parser/statement/select_statement.hpp"
 #include "duckdb/parser/tableref/emptytableref.hpp"
 #include "duckdb/parser/tableref/subqueryref.hpp"
 #include "duckdb/storage/storage_extension.hpp"
 #include "duckdb/transaction/duck_transaction_manager.hpp"
+#include "duckdb/transaction/meta_transaction.hpp"
 
 using namespace duckdb;
 
@@ -80,6 +85,25 @@ string GenerateValuesQuery(idx_t rows) {
 	return sql;
 }
 
+idx_t unstable_cast_calls;
+
+bool UnstableCast(Vector &source, Vector &result, idx_t count, CastParameters &parameters) {
+	unstable_cast_calls++;
+	return DefaultCasts::ReinterpretCast(source, result, count, parameters);
+}
+
+//! Thirty days become a month, which compares as equal
+bool MonthCast(Vector &source, Vector &result, idx_t count, CastParameters &) {
+	UnaryExecutor::Execute<interval_t, interval_t>(source, result, count, [](interval_t input) {
+		if (input.days == 30) {
+			input.months++;
+			input.days = 0;
+		}
+		return input;
+	});
+	return true;
+}
+
 double PrepareSeconds(Connection &con, const string &sql) {
 	auto start = steady_clock::now();
 	auto prepared = con.Prepare(sql);
@@ -144,6 +168,86 @@ TEST_CASE("Every VALUES cell and select list entry is checked by the remote cata
 	result = con.Query("SELECT count(*) FROM (VALUES (1), (2)) t(x)");
 	REQUIRE(CHECK_COLUMN(result, 0, {2}));
 	REQUIRE(pushed_nodes.empty());
+}
+
+TEST_CASE("A constant of a type that carries its name is folded only where that name finds the type", "[api]") {
+	DBConfig config;
+	StorageExtension::Register(config, "test_pushdown", make_shared_ptr<TestPushdownStorageExtension>());
+	DuckDB db(nullptr, &config);
+	Connection con(db);
+
+	REQUIRE_NO_FAIL(con.Query("ATTACH 'test' AS s (TYPE test_pushdown)"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE s.tbl AS SELECT range AS i FROM range(5)"));
+	// the types of an attached Postgres database carry their name, the ones that DuckDB creates do not
+	auto create_type = [&](const string &catalog_name, const string &name, const LogicalType &type) {
+		con.context->RunFunctionInTransaction([&]() {
+			CreateTypeInfo info(name, type.WithAlias(name));
+			auto &catalog = Catalog::GetCatalog(*con.context, Identifier(catalog_name));
+			MetaTransaction::Get(*con.context)
+			    .ModifyDatabase(catalog.GetAttached(), DatabaseModificationType::CREATE_CATALOG_ENTRY);
+			catalog.CreateType(*con.context, info);
+		});
+		return type.WithAlias(name);
+	};
+	Vector labels(LogicalType::VARCHAR, 2);
+	labels.SetValue(0, Value("ok"));
+	labels.SetValue(1, Value("bad"));
+	create_type("s", "mood", LogicalType::ENUM(labels, 2));
+
+	// without a table the statement is not pushed down, and the name of the type keeps its catalog and schema
+	auto result = con.Query("SELECT 'ok'::s.main.mood");
+	REQUIRE(CHECK_COLUMN(result, 0, {"ok"}));
+	result = con.Query("SELECT (['ok']::s.main.mood[])[1]");
+	REQUIRE(CHECK_COLUMN(result, 0, {"ok"}));
+	result = con.Query("SELECT x::VARCHAR FROM (SELECT get_type(NULL::s.main.mood) AS x)");
+	REQUIRE(CHECK_COLUMN(result, 0, {"mood"}));
+
+	// a MAP keeps the statement local
+	pushed_nodes.clear();
+	result = con.Query("SELECT 'ok'::s.main.mood, MAP {1: 2} FROM s.tbl LIMIT 1");
+	REQUIRE(CHECK_COLUMN(result, 0, {"ok"}));
+	REQUIRE(pushed_nodes.empty());
+
+	// a pushed statement names the type with its schema
+	pushed_nodes.clear();
+	result = con.Query("SELECT 'ok'::s.main.mood FROM s.tbl");
+	REQUIRE(CHECK_COLUMN(result, 0, {"pushed"}));
+	REQUIRE(pushed_nodes.size() == 1);
+	REQUIRE(StringUtil::Contains(pushed_nodes[0], "CAST('ok' AS main.mood)"));
+
+	// a type of that name in the search path is another type, its labels have other positions
+	REQUIRE_NO_FAIL(con.Query("CREATE TYPE mood AS ENUM ('bad', 'ok')"));
+	result = con.Query("SELECT enum_code(m) FROM (SELECT 'ok'::s.main.mood AS m)");
+	REQUIRE(CHECK_COLUMN(result, 0, {0}));
+	REQUIRE_NO_FAIL(con.Query("DROP TYPE mood"));
+
+	// the constant of a value can bind to a registered cast that is not stable, it is not evaluated then
+	auto &casts = DBConfig::GetConfig(*con.context).GetCastFunctions();
+	BoundCastInfo unstable_cast(UnstableCast);
+	unstable_cast.SetStability(FunctionStability::VOLATILE);
+	casts.RegisterCastFunction(LogicalType::INTEGER, create_type("memory", "counter", LogicalType::INTEGER),
+	                           std::move(unstable_cast));
+	unstable_cast_calls = 0;
+	result = con.Query("SELECT '5'::counter");
+	REQUIRE(CHECK_COLUMN(result, 0, {5}));
+	REQUIRE(unstable_cast_calls == 0);
+
+	// or to a cast that changes the value into one that compares as equal
+	casts.RegisterCastFunction(LogicalType::INTERVAL, create_type("memory", "span", LogicalType::INTERVAL),
+	                           BoundCastInfo(MonthCast));
+	result = con.Query("SELECT x::VARCHAR FROM (SELECT '30 days'::span AS x)");
+	REQUIRE(CHECK_COLUMN(result, 0, {"30 days"}));
+	result = con.Query("SELECT x[1]::VARCHAR FROM (SELECT ['30 days'::span] AS x)");
+	REQUIRE(CHECK_COLUMN(result, 0, {"30 days"}));
+
+	// with the type in the search path the macro of a local catalog is folded away
+	REQUIRE_NO_FAIL(con.Query("CREATE MACRO as_mood(x) AS x::s.main.mood"));
+	REQUIRE_NO_FAIL(con.Query("USE s"));
+	pushed_nodes.clear();
+	result = con.Query("SELECT memory.main.as_mood('ok') FROM tbl");
+	REQUIRE(CHECK_COLUMN(result, 0, {"pushed"}));
+	REQUIRE(pushed_nodes.size() == 1);
+	REQUIRE(StringUtil::Contains(pushed_nodes[0], "CAST('ok' AS mood)"));
 }
 
 TEST_CASE("Planning a long VALUES list with a remote catalog attached is linear", "[api][.]") {
