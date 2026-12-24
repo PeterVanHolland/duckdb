@@ -29,10 +29,8 @@ public:
 	}
 
 	idx_t operator-(const LinePosition &other) const {
-		if (other.buffer_idx == buffer_idx) {
-			return buffer_pos - other.buffer_pos;
-		}
-		return other.buffer_size - other.buffer_pos + buffer_pos;
+		// the buffer of other and every buffer between the two positions are full ones
+		return GetGlobalPosition(other.buffer_size) - other.GetGlobalPosition(other.buffer_size);
 	}
 
 	bool operator==(const LinePosition &other) const {
