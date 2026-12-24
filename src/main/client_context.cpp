@@ -42,6 +42,10 @@
 #include "duckdb/parser/statement/select_statement.hpp"
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/planner/logical_plan_verifier.hpp"
+#include "duckdb/planner/operator/logical_delete.hpp"
+#include "duckdb/planner/operator/logical_insert.hpp"
+#include "duckdb/planner/operator/logical_merge_into.hpp"
+#include "duckdb/planner/operator/logical_update.hpp"
 #include "duckdb/planner/planner.hpp"
 #include "duckdb/planner/statement_preprocessor.hpp"
 #include "duckdb/storage/data_table.hpp"
@@ -483,6 +487,35 @@ vector<unique_ptr<SQLStatement>> ClientContext::ParseStatementsInternal(ClientCo
 	}
 }
 
+template <class OP>
+static void KeepTableInfo(LogicalOperator &op) {
+	auto &write = op.Cast<OP>();
+	write.kept_table_info = write.table.GetInfo();
+}
+
+//! Lets the write operators of a plan keep what they serialize of their table
+static void KeepTableInfos(LogicalOperator &op) {
+	switch (op.type) {
+	case LogicalOperatorType::LOGICAL_INSERT:
+		KeepTableInfo<LogicalInsert>(op);
+		break;
+	case LogicalOperatorType::LOGICAL_DELETE:
+		KeepTableInfo<LogicalDelete>(op);
+		break;
+	case LogicalOperatorType::LOGICAL_UPDATE:
+		KeepTableInfo<LogicalUpdate>(op);
+		break;
+	case LogicalOperatorType::LOGICAL_MERGE_INTO:
+		KeepTableInfo<LogicalMergeInto>(op);
+		break;
+	default:
+		break;
+	}
+	for (auto &child : op.children) {
+		KeepTableInfos(*child);
+	}
+}
+
 unique_ptr<LogicalOperator> ClientContext::ExtractPlan(const string &query) {
 	auto lock = LockContext();
 
@@ -509,6 +542,8 @@ unique_ptr<LogicalOperator> ClientContext::ExtractPlan(const string &query) {
 		plan->ResolveOperatorTypes();
 		ColumnBindingResolver resolver;
 		resolver.VisitOperator(*plan);
+		// the plan is handed out: the transaction that keeps the entries of its tables alive can end before it is used
+		KeepTableInfos(*plan);
 	});
 	return plan;
 }
