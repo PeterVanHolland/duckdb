@@ -133,8 +133,9 @@ if(NOT WIN32)
 endif()
 
 if(DUCKDB_EXTENSION_TPCH_SHOULD_LINK)
-  set(TEST_API_OBJECTS ${TEST_API_OBJECTS} test_tpch_with_streaming.cpp
-                       serialized_plans/test_plan_serialization_bwc.cpp)
+  set(TEST_API_OBJECTS
+      ${TEST_API_OBJECTS} test_tpch_locale.cpp test_tpch_with_streaming.cpp
+      serialized_plans/test_plan_serialization_bwc.cpp)
 endif()
 
 if(DUCKDB_EXTENSION_TPCDS_SHOULD_LINK)
