@@ -1,0 +1,89 @@
+# name: test/sql/alter/map/drop_column_in_key_unique.test
+# description: Dropping a field of a map key fails when the keys that are left are not unique
+# group: [map]
+
+load {TEST_DIR}/drop_column_in_key_unique.db
+
+statement ok
+CREATE TABLE test (id INTEGER, c MAP(STRUCT(a INTEGER, b INTEGER), VARCHAR))
+
+statement ok
+INSERT INTO test VALUES (0, MAP {{'a': 1, 'b': 1}: 'k11', {'a': 1, 'b': 2}: 'k12', {'a': 2, 'b': 3}: 'k23'})
+
+# two keys differ only in b
+statement error
+ALTER TABLE test DROP COLUMN c.key.b
+----
+Map keys must be unique
+
+query II
+SELECT id, c FROM test
+----
+0	{{'a': 1, 'b': 1}=k11, {'a': 1, 'b': 2}=k12, {'a': 2, 'b': 3}=k23}
+
+# the keys stay unique without a
+statement ok
+ALTER TABLE test DROP COLUMN c.key.a
+
+query II
+SELECT id, c FROM test
+----
+0	{{'b': 1}=k11, {'b': 2}=k12, {'b': 3}=k23}
+
+# a row that another transaction committed after this one began is checked as well
+statement ok
+CREATE TABLE concurrent (id INTEGER, c MAP(STRUCT(a INTEGER, b INTEGER), VARCHAR))
+
+statement ok con1
+BEGIN
+
+statement ok con1
+SELECT count(*) FROM concurrent
+
+statement ok con2
+INSERT INTO concurrent VALUES (0, MAP {{'a': 1, 'b': 1}: 'x', {'a': 1, 'b': 2}: 'y'})
+
+statement error con1
+ALTER TABLE concurrent DROP COLUMN c.key.b
+----
+Map keys must be unique
+
+statement ok con1
+ROLLBACK
+
+query II
+SELECT id, c FROM concurrent
+----
+0	{{'a': 1, 'b': 1}=x, {'a': 1, 'b': 2}=y}
+
+# a map in a list in a struct, with a struct in its key
+statement ok
+CREATE TABLE nested (s STRUCT(l MAP(STRUCT(k STRUCT(x INTEGER, y INTEGER), z INTEGER), INTEGER)[]))
+
+statement ok
+INSERT INTO nested VALUES ({'l': [MAP {{'k': {'x': 1, 'y': 1}, 'z': 0}: 10, {'k': {'x': 1, 'y': 2}, 'z': 0}: 20}]})
+
+statement error
+ALTER TABLE nested DROP COLUMN s.l.element.key.k.y
+----
+Map keys must be unique
+
+statement ok
+ALTER TABLE nested DROP COLUMN s.l.element.key.z
+
+query I
+SELECT s FROM nested
+----
+{'l': [{{'k': {'x': 1, 'y': 1}}=10, {'k': {'x': 1, 'y': 2}}=20}]}
+
+restart
+
+query II
+SELECT id, c FROM test
+----
+0	{{'b': 1}=k11, {'b': 2}=k12, {'b': 3}=k23}
+
+query I
+SELECT s FROM nested
+----
+{'l': [{{'k': {'x': 1, 'y': 1}}=10, {'k': {'x': 1, 'y': 2}}=20}]}

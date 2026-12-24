@@ -929,6 +929,8 @@ struct DroppedFieldMapping {
 	Value mapping;
 	LogicalType new_type;
 	ErrorData error;
+	//! Whether the field is part of a map key, so that keys can become equal
+	bool in_map_key = false;
 };
 
 DroppedFieldMapping DropFieldFromStruct(const LogicalType &type, const vector<Identifier> &column_path, idx_t depth) {
@@ -968,6 +970,8 @@ DroppedFieldMapping DropFieldFromStruct(const LogicalType &type, const vector<Id
 					// bubble up error
 					return child_result;
 				}
+				result.in_map_key =
+				    child_result.in_map_key || (type.id() == LogicalTypeId::MAP && entry.first == "key");
 				mapping_value = std::move(child_result.mapping);
 				type_value = std::move(child_result.new_type);
 			}
@@ -1013,14 +1017,19 @@ unique_ptr<CatalogEntry> DuckTableEntry::RemoveField(ClientContext &context, Rem
 		return nullptr;
 	}
 
-	// construct the struct remapping expression
-	vector<unique_ptr<ParsedExpression>> children;
-	children.push_back(make_uniq<ColumnRefExpression>(info.column_path[0]));
-	children.push_back(ConstantExpression::FromValue(Value(res.new_type)));
-	children.push_back(ConstantExpression::FromValue(res.mapping));
-	children.push_back(ConstantExpression::Null());
-
-	auto function = make_uniq<FunctionExpression>("remap_struct", std::move(children));
+	unique_ptr<ParsedExpression> function;
+	if (res.in_map_key) {
+		// a cast matches the fields by name and checks that the keys are still unique
+		function = make_uniq<CastExpression>(res.new_type, make_uniq<ColumnRefExpression>(info.column_path[0]));
+	} else {
+		// construct the struct remapping expression
+		vector<unique_ptr<ParsedExpression>> children;
+		children.push_back(make_uniq<ColumnRefExpression>(info.column_path[0]));
+		children.push_back(ConstantExpression::FromValue(Value(res.new_type)));
+		children.push_back(ConstantExpression::FromValue(res.mapping));
+		children.push_back(ConstantExpression::Null());
+		function = make_uniq<FunctionExpression>("remap_struct", std::move(children));
+	}
 
 	ChangeColumnTypeInfo change_column_type(info.GetAlterEntryData(), vector<Identifier> {info.column_path[0]},
 	                                        std::move(res.new_type), std::move(function));
