@@ -461,6 +461,9 @@ public:
 
 	//! Whether attaching a catalog with the given path and attach options would be considered a conflict
 	virtual bool HasConflictingAttachOptions(const string &path, const AttachOptions &options);
+	//! The same for the ATTACH OR REPLACE of a client, for a catalog that looks up what that client would attach
+	virtual bool HasConflictingAttachOptionsForClient(ClientContext &context, const string &path,
+	                                                  const AttachOptions &options);
 
 public:
 	template <class T>

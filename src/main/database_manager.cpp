@@ -153,7 +153,7 @@ shared_ptr<AttachedDatabase> DatabaseManager::AttachDatabase(ClientContext &cont
 					}
 				}
 				// allow custom catalogs to override this behavior
-				if (!existing_db->GetCatalog().HasConflictingAttachOptions(info.path, options)) {
+				if (!existing_db->GetCatalog().HasConflictingAttachOptionsForClient(context, info.path, options)) {
 					return existing_db;
 				}
 			} else {
