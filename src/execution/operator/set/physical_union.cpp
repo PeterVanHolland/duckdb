@@ -69,7 +69,10 @@ void PhysicalUnion::BuildPipelines(Pipeline &current, MetaPipeline &meta_pipelin
 	D_ASSERT(!children.empty());
 	auto child_it = children.begin();
 	PhysicalOperator &first_child = *child_it;
+	reference<Pipeline> previous_pipeline = current;
+	idx_t first_added = meta_pipeline.PipelineCount();
 	first_child.BuildPipelines(current, meta_pipeline);
+	idx_t last_added = meta_pipeline.PipelineCount();
 	bool can_saturate_threads = ContainsSink(first_child) && first_child.CanSaturateThreads(current.GetClientContext());
 	for (idx_t i = 1; i < children.size(); i++) {
 		PhysicalOperator &previous_child = *child_it;
@@ -78,37 +81,37 @@ void PhysicalUnion::BuildPipelines(Pipeline &current, MetaPipeline &meta_pipelin
 		auto &union_pipeline = union_pipelines[children.size() - i - 1].get();
 		vector<shared_ptr<Pipeline>> dependencies;
 		optional_ptr<MetaPipeline> last_child_ptr;
+		optional_idx first_new_child;
 		if (ContainsSink(previous_child) && previous_child.CanSaturateThreads(current.GetClientContext())) {
 			can_saturate_threads = true;
 		}
-		if (order_matters || can_saturate_threads) {
-			// we add dependencies if order matters: union_pipeline comes after all pipelines created by building
-			// current
+		if (order_matters && (!allow_out_of_order || !can_saturate_threads)) {
+			// Chain adjacent children to keep the dependency count linear.
+			dependencies = meta_pipeline.AddDependencies(union_pipeline, previous_pipeline, first_added, last_added);
+			if (!allow_out_of_order) {
+				// Explicitly ordered unions also order their children's sink pipelines.
+				first_new_child = meta_pipeline.GetChildren().size();
+			}
+		} else if (can_saturate_threads) {
+			// the LHS child can saturate all available threads, so we recursively make all RHS children depend
+			// on the LHS. This prevents breadth-first plan evaluation
 			auto dependency_type =
 			    order_matters ? PipelineDependencyType::REQUIRED : PipelineDependencyType::OPTIONAL_DEPENDENCY;
 			dependencies = meta_pipeline.AddDependenciesFrom(union_pipeline, union_pipeline, false, dependency_type);
-			if (!allow_out_of_order) {
-				// CreateUnionPipeline already orders this pipeline after current. Include current when
-				// propagating that ordering to the child sink pipelines as well.
-				dependencies.push_back(current.shared_from_this());
-			}
-			// we also add dependencies if the LHS child can saturate all available threads
-			// in that case, we recursively make all RHS children depend on the LHS.
-			// This prevents breadth-first plan evaluation
-			if (!allow_out_of_order || can_saturate_threads) {
-				last_child_ptr = meta_pipeline.GetLastChild();
-			}
+			last_child_ptr = meta_pipeline.GetLastChild();
 		}
 		// Assign proper batch index to the union pipeline
 		meta_pipeline.AssignNextBatchIndex(union_pipeline);
 		// build the union pipeline
+		previous_pipeline = union_pipeline;
+		first_added = meta_pipeline.PipelineCount();
 		child.BuildPipelines(union_pipeline, meta_pipeline);
+		last_added = meta_pipeline.PipelineCount();
 
-		if (last_child_ptr) {
-			// Explicitly ordered unions also order their children's sink pipelines.
-			auto dependency_mode =
-			    !allow_out_of_order ? RecursiveDependencyMode::FORCE : RecursiveDependencyMode::RESPECT_PARALLELISM;
-			meta_pipeline.AddRecursiveDependencies(dependencies, *last_child_ptr, dependency_mode);
+		if (first_new_child.IsValid()) {
+			meta_pipeline.AddRecursiveDependencies(dependencies, first_new_child.GetIndex());
+		} else if (last_child_ptr) {
+			meta_pipeline.AddRecursiveDependencies(dependencies, *last_child_ptr);
 		}
 	}
 }
