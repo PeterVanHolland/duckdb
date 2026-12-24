@@ -1,0 +1,45 @@
+# name: test/sql/settings/parquet_settings_null.test
+# description: A setting of the Parquet extension that is NULL is read as its default value
+# group: [settings]
+
+require parquet
+
+statement ok
+CREATE TABLE mem AS SELECT 42 AS x;
+
+statement ok
+COPY (SELECT 1 AS a, 'x'::BLOB AS b, 'POINT(1 2)'::GEOMETRY AS g) TO '{TEST_DIR}/parquet_settings_null.parquet';
+
+foreach setting binary_as_string disable_parquet_prefetching parquet_metadata_cache enable_geoparquet_conversion parquet_can_have_nan parquet_use_page_index
+
+statement ok
+SET {setting} = NULL;
+
+query I
+SELECT current_setting('{setting}') IS NULL;
+----
+true
+
+# binary_as_string is false by default and enable_geoparquet_conversion is true
+query ITTT
+SELECT a, typeof(b), typeof(g), g::VARCHAR FROM '{TEST_DIR}/parquet_settings_null.parquet' WHERE a = 1;
+----
+1	BLOB	GEOMETRY('OGC:CRS84')	POINT (1 2)
+
+statement ok
+COPY (SELECT 'POINT(1 2)'::GEOMETRY AS g) TO '{TEST_DIR}/parquet_settings_null_written.parquet';
+
+query I
+SELECT count(*) FROM parquet_kv_metadata('{TEST_DIR}/parquet_settings_null_written.parquet') WHERE decode(key) = 'geo';
+----
+1
+
+query I
+SELECT x FROM mem;
+----
+42
+
+statement ok
+RESET {setting};
+
+endloop
