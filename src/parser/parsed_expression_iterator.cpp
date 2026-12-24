@@ -385,6 +385,40 @@ void QueryExpressionIterator::Visit(QueryNode &node) {
 
 } // namespace
 
+void ParsedExpressionIterator::EnumerateLambdaFunctionChildren(
+    FunctionExpression &function, vector<identifier_set_t> &lambda_params,
+    const std::function<void(unique_ptr<ParsedExpression> &child)> &callback) {
+	for (auto &argument : function.GetArgumentsMutable()) {
+		auto &child = argument.GetExpressionMutable();
+		if (child->GetExpressionClass() != ExpressionClass::LAMBDA) {
+			callback(child);
+			continue;
+		}
+		auto &lambda = child->Cast<LambdaExpression>();
+		string error_message;
+		auto column_refs = lambda.ExtractColumnRefExpressions(error_message);
+		if (!error_message.empty()) {
+			callback(lambda.LeftMutable());
+			callback(lambda.RightMutable());
+			continue;
+		}
+		lambda_params.emplace_back();
+		for (auto &column_ref : column_refs) {
+			lambda_params.back().insert(column_ref.get().Cast<ColumnRefExpression>().GetName());
+		}
+		callback(lambda.RightMutable());
+		lambda_params.pop_back();
+	}
+	if (function.FilterMutable()) {
+		callback(function.FilterMutable());
+	}
+	if (function.OrderByMutable()) {
+		for (auto &order : function.OrderByMutable()->orders) {
+			callback(order.expression);
+		}
+	}
+}
+
 void ParsedExpressionIterator::EnumerateTableRefChildren(
     TableRef &ref, const std::function<void(unique_ptr<ParsedExpression> &child)> &expr_callback,
     const std::function<void(TableRef &ref)> &ref_callback) {

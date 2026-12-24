@@ -47,30 +47,6 @@ static void QualifyQueryNode(QueryNode &node, DefaultMacroQualifierState &state)
 	    node, [&](unique_ptr<ParsedExpression> &child) { QualifyExpression(child, state); });
 }
 
-static void QualifyLambdaArguments(FunctionExpression &function, DefaultMacroQualifierState &state) {
-	for (auto &argument : function.GetArgumentsMutable()) {
-		auto &child = argument.GetExpressionMutable();
-		if (child->GetExpressionClass() != ExpressionClass::LAMBDA) {
-			QualifyExpression(child, state);
-			continue;
-		}
-		auto &lambda = child->Cast<LambdaExpression>();
-		string error_message;
-		auto column_refs = lambda.ExtractColumnRefExpressions(error_message);
-		if (!error_message.empty()) {
-			QualifyExpression(lambda.LeftMutable(), state);
-			QualifyExpression(lambda.RightMutable(), state);
-			continue;
-		}
-		state.lambda_params.emplace_back();
-		for (auto &column_ref : column_refs) {
-			state.lambda_params.back().insert(column_ref.get().Cast<ColumnRefExpression>().GetName());
-		}
-		QualifyExpression(lambda.RightMutable(), state);
-		state.lambda_params.pop_back();
-	}
-}
-
 static void QualifyExpression(unique_ptr<ParsedExpression> &expr, DefaultMacroQualifierState &state) {
 	switch (expr->GetExpressionClass()) {
 	case ExpressionClass::COLUMN_REF: {
@@ -103,15 +79,9 @@ static void QualifyExpression(unique_ptr<ParsedExpression> &expr, DefaultMacroQu
 			function.IsOperatorMutable() = false;
 		}
 		if (function.IsLambdaFunction()) {
-			QualifyLambdaArguments(function, state);
-			if (function.FilterMutable()) {
-				QualifyExpression(function.FilterMutable(), state);
-			}
-			if (function.OrderByMutable()) {
-				for (auto &order : function.OrderByMutable()->orders) {
-					QualifyExpression(order.expression, state);
-				}
-			}
+			ParsedExpressionIterator::EnumerateLambdaFunctionChildren(
+			    function, state.lambda_params,
+			    [&](unique_ptr<ParsedExpression> &child) { QualifyExpression(child, state); });
 			return;
 		}
 		break;

@@ -24,6 +24,7 @@
 #include "duckdb/catalog/duck_catalog.hpp"
 #include "duckdb/catalog/dependency_manager.hpp"
 #include "duckdb/main/attached_database.hpp"
+#include "duckdb/planner/macro_database_qualifier.hpp"
 #include "duckdb/storage/storage_manager.hpp"
 
 namespace duckdb {
@@ -41,10 +42,25 @@ unique_ptr<LogicalOperator> Binder::BindCopyDatabaseSchema(Catalog &from_databas
 		// re-root the entry (keeping its possibly nested schema path) in the target database
 		create_info->SetQualifiedName(create_info->GetQualifiedName().WithCatalog(target_database_name));
 		// this path bypasses the CREATE binder, enforce the storage-version gates here
-		if (create_info->type == CatalogType::MACRO_ENTRY || create_info->type == CatalogType::TABLE_MACRO_ENTRY) {
-			CheckMacroStorageVersion(target_catalog, create_info->Cast<CreateMacroInfo>());
-		}
 		auto &target_attached = target_catalog.GetAttached();
+		if (create_info->type == CatalogType::MACRO_ENTRY || create_info->type == CatalogType::TABLE_MACRO_ENTRY) {
+			auto &macro_info = create_info->Cast<CreateMacroInfo>();
+			CheckMacroStorageVersion(target_catalog, macro_info);
+			// the copy of a macro binds in the target as the macro does in the source
+			auto &source_attached = from_database.GetAttached();
+			auto source_stores_database =
+			    !source_attached.HasStorageManager() || source_attached.GetStorageManager().StoresMacroDatabase();
+			auto target_stores_database =
+			    !target_attached.HasStorageManager() || target_attached.GetStorageManager().StoresMacroDatabase();
+			MacroDatabaseQualifier database_qualifier(*this, from_database);
+			for (auto &macro : macro_info.macros) {
+				if (!target_stores_database) {
+					database_qualifier.DropDatabase(*macro);
+				} else if (!source_stores_database) {
+					database_qualifier.AddDatabase(*macro, target_database_name);
+				}
+			}
+		}
 		if (!target_attached.IsTemporary() && target_attached.HasStorageManager() &&
 		    target_attached.GetStorageManager().GetStorageVersion() <
 		        StorageManager::EMPTY_MEMBER_NAMES_VERSION_ADDED) {
