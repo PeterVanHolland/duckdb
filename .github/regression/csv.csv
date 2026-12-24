@@ -6,6 +6,7 @@ benchmark/csv/projection_pushdown.benchmark
 benchmark/csv/1_byte_values.benchmark
 benchmark/csv/16_byte_values.benchmark
 benchmark/csv/multiple_small_files.benchmark
+benchmark/csv/gzip_member_small_buffers.benchmark
 benchmark/csv/time_type.benchmark
 benchmark/csv/lineitem_count.benchmark
 benchmark/csv/lineitem_noquote_count.benchmark

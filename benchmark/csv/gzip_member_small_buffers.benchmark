@@ -1,0 +1,15 @@
+# name: benchmark/csv/gzip_member_small_buffers.benchmark
+# description: Count the rows of a gzip file of one member, which is decoded in order, read in buffers of 64 KiB
+# group: [csv]
+
+name CSV gzip member read in small buffers
+group csv
+
+load
+COPY (SELECT system.compression.gzip_compress(string_agg(i::VARCHAR || ',' || md5(i::VARCHAR), chr(10) ORDER BY i)::BLOB) FROM range(3000000) t(i)) TO '${BENCHMARK_DIR}/gzip_member.csv.gz' (FORMAT BLOB, COMPRESSION none);
+
+run
+SELECT count(*) FROM read_csv('${BENCHMARK_DIR}/gzip_member.csv.gz', header=false, columns={'i': 'BIGINT', 'h': 'VARCHAR'}, buffer_size=65536);
+
+result I
+3000000
