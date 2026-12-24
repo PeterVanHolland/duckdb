@@ -1,0 +1,95 @@
+# name: test/sql/copy/csv/csv_sniffer_line_size_error_line.test
+# description: The line size error of the sniffer names the line that is too long
+# group: [csv]
+
+# five rows, a line of 200 bytes on line 6, one more row
+statement ok
+COPY (SELECT (repeat('a,b' || chr(10), 5) || repeat('x', 200) || chr(10) || 'c,d' || chr(10))::BLOB)
+TO '{TEST_DIR}/sniffer_line_six.csv' (FORMAT BLOB);
+
+statement error
+SELECT count(*) FROM read_csv('{TEST_DIR}/sniffer_line_six.csv', max_line_size = 100);
+----
+CSV Error on Line: 6
+
+# the read without the sniffer names the same line
+statement error
+SELECT count(*) FROM read_csv('{TEST_DIR}/sniffer_line_six.csv', max_line_size = 100, auto_detect = false,
+	header = false, columns = {'a': 'VARCHAR', 'b': 'VARCHAR'});
+----
+CSV Error on Line: 6
+
+# the sniffer of a later file of a list
+statement ok
+COPY (SELECT (repeat('a,b' || chr(10), 5))::BLOB) TO '{TEST_DIR}/sniffer_short_lines.csv' (FORMAT BLOB);
+
+statement error
+SELECT count(*) FROM read_csv(['{TEST_DIR}/sniffer_short_lines.csv', '{TEST_DIR}/sniffer_line_six.csv'],
+	max_line_size = 100);
+----
+CSV Error on Line: 6
+
+# skipped lines count, a comment line among them as well
+# junk / # note / junk / h1,h2 / five rows / the long line on line 10 / one more row
+statement ok
+COPY (SELECT ('junk' || chr(10) || '# note' || chr(10) || 'junk' || chr(10) || 'h1,h2' || chr(10) ||
+	repeat('1,2' || chr(10), 5) || repeat('x', 200) || chr(10) || '3,4' || chr(10))::BLOB)
+TO '{TEST_DIR}/sniffer_skip_line_ten.csv' (FORMAT BLOB);
+
+statement error
+SELECT count(*) FROM read_csv('{TEST_DIR}/sniffer_skip_line_ten.csv', max_line_size = 100, skip = 2,
+	comment = '#');
+----
+CSV Error on Line: 10
+
+statement error
+SELECT count(*) FROM read_csv('{TEST_DIR}/sniffer_skip_line_ten.csv', max_line_size = 100, skip = 2,
+	comment = '#', auto_detect = false, header = true, columns = {'a': 'VARCHAR', 'b': 'VARCHAR'});
+----
+CSV Error on Line: 10
+
+# a quoted value over three lines in front of the long line
+# without a quote given the sniffer names the line of the file, with it the record as the reader counts it
+statement ok
+COPY (SELECT ('a,"b' || chr(10) || 'still b' || chr(10) || 'end"' || chr(10) || 'a,b' || chr(10) ||
+	repeat('x', 200) || chr(10) || 'c,d' || chr(10))::BLOB)
+TO '{TEST_DIR}/sniffer_quoted_line_breaks.csv' (FORMAT BLOB);
+
+statement error
+SELECT count(*) FROM read_csv('{TEST_DIR}/sniffer_quoted_line_breaks.csv', max_line_size = 100);
+----
+CSV Error on Line: 5
+
+statement error
+SELECT count(*) FROM read_csv('{TEST_DIR}/sniffer_quoted_line_breaks.csv', max_line_size = 100, quote = '"');
+----
+CSV Error on Line: 3
+
+statement error
+SELECT count(*) FROM read_csv('{TEST_DIR}/sniffer_quoted_line_breaks.csv', max_line_size = 100, quote = '"',
+	auto_detect = false, header = false, columns = {'a': 'VARCHAR', 'b': 'VARCHAR'});
+----
+CSV Error on Line: 3
+
+# the line is over the limit where its buffer ends
+# two rows and 24 of the 60 bytes of line 3 are in the first buffer
+statement ok
+COPY (SELECT (repeat('a,b' || chr(10), 2) || repeat('x', 60) || chr(10) || 'c,d' || chr(10))::BLOB)
+TO '{TEST_DIR}/sniffer_line_three.csv' (FORMAT BLOB);
+
+statement error
+SELECT count(*) FROM read_csv('{TEST_DIR}/sniffer_line_three.csv', max_line_size = 20, buffer_size = 32);
+----
+CSV Error on Line: 3
+
+# a quoted value over 101 short lines makes its record too long, the lines themselves are short
+# the dialects with a quote are left out, and the error that they leave names the record
+statement ok
+COPY (SELECT (repeat('"a","b"' || chr(10), 5) || '"' || repeat('x' || chr(10), 100) || 'x","y"' || chr(10) ||
+	'"c","d"' || chr(10))::BLOB)
+TO '{TEST_DIR}/sniffer_quoted_record.csv' (FORMAT BLOB);
+
+statement error
+SELECT count(*) FROM read_csv('{TEST_DIR}/sniffer_quoted_record.csv', max_line_size = 100, header = false);
+----
+CSV Error on Line: 6
