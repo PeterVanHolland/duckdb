@@ -53,3 +53,69 @@ FROM read_csv('{TEST_DIR}/comment_line_before_header.csv', auto_detect = false, 
 4	5
 
 endloop
+
+# a comment behind a closing quote does not start the line either
+statement ok
+COPY (SELECT encode('p;q' || chr(10) || '"a";"y"#xxxx' || chr(10) || 'b;c' || chr(10) || 'd;e' || chr(10)))
+    TO '{TEST_DIR}/skip_comment_after_quote.csv' (FORMAT BLOB);
+
+query II
+SELECT a, b
+FROM read_csv('{TEST_DIR}/skip_comment_after_quote.csv', columns = {'a': 'VARCHAR', 'b': 'VARCHAR'},
+    auto_detect = false, delim = ';', comment = '#', quote = '"', escape = '"', new_line = '\n', header = false,
+    skip = 1, parallel = false);
+----
+a	y
+b	c
+d	e
+
+query II
+SELECT a, b
+FROM read_csv('{TEST_DIR}/skip_comment_after_quote.csv', columns = {'a': 'VARCHAR', 'b': 'VARCHAR'},
+    auto_detect = false, delim = ';', comment = '#', quote = '"', escape = '"', new_line = '\n', header = false,
+    skip = 2, parallel = false);
+----
+b	c
+d	e
+
+query II
+SELECT a, b
+FROM read_csv('{TEST_DIR}/skip_comment_after_quote.csv', columns = {'a': 'VARCHAR', 'b': 'VARCHAR'},
+    auto_detect = false, delim = ';', comment = '#', quote = '"', escape = '"', new_line = '\n', header = false,
+    skip = 3, parallel = false);
+----
+d	e
+
+# the same line as the header, with the sniffer and with the dialect given
+statement ok
+COPY (SELECT encode('"id";"name"#columns' || chr(10) || '1;x' || chr(10) || '2;y' || chr(10)))
+    TO '{TEST_DIR}/header_comment_after_quote.csv' (FORMAT BLOB);
+
+query IT
+FROM read_csv('{TEST_DIR}/header_comment_after_quote.csv', delim = ';', comment = '#', header = true);
+----
+1	x
+2	y
+
+query IT
+FROM read_csv('{TEST_DIR}/header_comment_after_quote.csv', auto_detect = false, delim = ';', comment = '#',
+    quote = '"', escape = '"', new_line = '\n', header = true, columns = {'id': 'BIGINT', 'name': 'VARCHAR'});
+----
+1	x
+2	y
+
+# such a line in front of the header is a line that the sniffer skips
+statement ok
+COPY (SELECT encode('"a note";"x"#y' || chr(10) || 'id;name;v' || chr(10) || '1;x;1' || chr(10) || '2;y;2' ||
+    chr(10))) TO '{TEST_DIR}/note_comment_after_quote.csv' (FORMAT BLOB);
+
+query ITI
+FROM read_csv('{TEST_DIR}/note_comment_after_quote.csv', delim = ';', comment = '#', header = true);
+----
+1	x	1
+2	y	2
+
+query II
+SELECT SkipRows, HasHeader FROM sniff_csv('{TEST_DIR}/note_comment_after_quote.csv', delim = ';', comment = '#');
+----
+1	true

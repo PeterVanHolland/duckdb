@@ -60,6 +60,11 @@ struct CSVStates {
 		return states[1] == CSVState::DELIMITER;
 	}
 
+	//! Whether a comment starts its line, with no value, delimiter or closing quote in front of it
+	inline bool CommentStartsLine() const {
+		return !WasStandard() && !WasState(CSVState::DELIMITER) && !IsDelimiterBytes() && !IsUnquoted();
+	}
+
 	inline bool IsNotSet() const {
 		return states[1] == CSVState::NOT_SET;
 	}
