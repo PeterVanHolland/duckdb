@@ -247,3 +247,28 @@ statement error
 CREATE VIEW other.missing AS FROM other.nothing
 ----
 Table with name nothing does not exist
+
+# a missing schema is not the database of the same name
+statement ok
+CREATE TABLE eu.orders AS SELECT 'open' AS state
+
+statement ok
+CREATE MACRO eu.read_orders() AS TABLE FROM eu.orders
+
+statement ok
+CREATE TYPE eu.order_state AS ENUM ('open')
+
+statement error
+CREATE VIEW other.missing AS FROM other.eu.orders
+----
+schema "eu" does not exist
+
+statement error
+CREATE VIEW other.missing AS FROM other.eu.read_orders()
+----
+Table Function with name read_orders does not exist
+
+statement error
+CREATE VIEW other.missing AS SELECT 'open'::other.eu.order_state AS state
+----
+Type with name order_state does not exist

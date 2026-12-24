@@ -712,8 +712,12 @@ QualifiedName Binder::StoredEntryName(const CreateViewInfo &base, bool is_stored
 		return true;
 	};
 	if (stored_name.Path().size() > 1) {
-		bool is_missing = can_be_file && !find(name) && !find(name.WithCatalog(Identifier::SystemCatalog()));
-		return is_missing && is_file() ? file_name : stored_name;
+		// the rest of the name of a missing entry can start like another database
+		bool leads_to_catalog = Catalog::GetCatalogEntry(entry_retriever, stored_name.Path().front()) != nullptr;
+		if ((!leads_to_catalog && !can_be_file) || find(name) || find(name.WithCatalog(Identifier::SystemCatalog()))) {
+			return stored_name;
+		}
+		return is_file() || leads_to_catalog ? file_name : stored_name;
 	}
 	auto entry = find(QualifiedName(view_name.Catalog(), Identifier(), name.Name()));
 	if (!entry && (type == CatalogType::SCALAR_FUNCTION_ENTRY ||
