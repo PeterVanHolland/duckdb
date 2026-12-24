@@ -20,3 +20,24 @@ query I
 FROM v1
 ----
 42
+
+# only a read of the view needs the extension of a function
+statement ok
+SET autoinstall_known_extensions = false
+
+statement ok
+SET autoload_known_extensions = true
+
+statement ok
+SET extension_directories = ['{TEST_DIR}/deferred_binding']
+
+statement ok
+ATTACH ':memory:' AS db1
+
+statement ok
+CREATE VIEW db1.v2 WITH (DEFER_BINDING) AS SELECT * FROM db1.read_xlsx('tbl.xlsx')
+
+statement error
+FROM db1.v2
+----
+<REGEX>:.*(excel|tbl.xlsx).*

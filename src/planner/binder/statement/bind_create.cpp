@@ -651,7 +651,7 @@ QualifiedName Binder::StoredEntryName(const CreateViewInfo &base, bool is_stored
 	// a window function is looked up as a scalar one, not every catalog knows aggregate functions
 	bool is_window = type == CatalogType::AGGREGATE_FUNCTION_ENTRY;
 	bool is_deferred = base.binding_mode == CreateViewBindingMode::SKIP_BINDING;
-	auto find = [&](const QualifiedName &entry_name) {
+	auto find = [&](const QualifiedName &entry_name) -> optional_ptr<CatalogEntry> {
 		EntryLookupInfo lookup(is_window ? CatalogType::SCALAR_FUNCTION_ENTRY : type, entry_name);
 		optional_ptr<CatalogEntry> entry;
 		try {
@@ -663,7 +663,12 @@ QualifiedName Binder::StoredEntryName(const CreateViewInfo &base, bool is_stored
 			// the version can call a macro of the query, or belong to a remote whose catalog has no time travel
 			entry = nullptr;
 		}
-		return entry ? entry : entry_retriever.GetEntry(lookup, OnEntryNotFound::RETURN_NULL);
+		try {
+			return entry ? entry : entry_retriever.GetEntry(lookup, OnEntryNotFound::RETURN_NULL);
+		} catch (const AutoloadException &) {
+			// only the bind of the view needs the extension of a function
+			return nullptr;
+		}
 	};
 	auto &view_name = base.GetQualifiedName();
 	auto stored_name = name;
