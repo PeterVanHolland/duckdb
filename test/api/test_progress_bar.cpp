@@ -7,6 +7,7 @@
 #include "test_helpers.hpp"
 
 #include <duckdb/execution/executor.hpp>
+#include <fstream>
 #include <future>
 #include <thread>
 
@@ -341,6 +342,55 @@ TEST_CASE("Test progress is not capped by a low cardinality estimate", "[progres
 	check_progress("SELECT i FROM tbl WHERE j = 12345 ORDER BY i");
 	check_progress("SELECT a.i FROM tbl a JOIN tbl b USING (i) WHERE a.j = 12345");
 	check_progress("CREATE TEMP TABLE ctas AS SELECT i FROM tbl WHERE j = 12345");
+}
+
+TEST_CASE("The progress of a CSV read by one scanner follows the rows that it returns", "[progress-bar]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	// the fetch runs the scan itself and takes one chunk at a time, the scan is at most a few chunks ahead
+	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	REQUIRE_NO_FAIL(con.Query("SET streaming_buffer_size='1KB'"));
+	// every row has 9 bytes, so the bytes of a file follow its rows
+	auto path = TestJoinPath(LocalTestDirectoryPath(), "csv_progress_one_scanner.csv");
+	const idx_t row_count = 100000;
+	REQUIRE_NO_FAIL(con.Query(StringUtil::Format(
+	    "COPY (SELECT lpad(i::VARCHAR, 8, '0') FROM range(%llu) t(i)) TO %s (FORMAT csv, HEADER false)", row_count,
+	    SQLString(path))));
+	// the last value of this file has no newline and crosses the last edge between two buffers of 8 KB
+	auto open_path = TestJoinPath(LocalTestDirectoryPath(), "csv_progress_open_end.csv");
+	const idx_t open_row_count = 18205;
+	{
+		std::ofstream open_file(open_path, std::ios::binary);
+		for (idx_t i = 0; i < open_row_count; i++) {
+			open_file << (i == 0 ? "" : "\n") << StringUtil::Format("%08llu", i);
+		}
+	}
+	struct ProgressCase {
+		string scan;
+		idx_t rows;
+	};
+	// chunks that span buffers, a file in one buffer, and a read without the cap of the multi file reader
+	const vector<ProgressCase> cases = {
+	    {"read_csv(" + SQLString::ToString(path) + ", buffer_size = 8192", row_count},
+	    {"read_csv(" + SQLString::ToString(path), row_count},
+	    {"read_single_csv_file(" + SQLString::ToString(open_path) + ", buffer_size = 8192", open_row_count}};
+	for (auto &progress_case : cases) {
+		auto stream = OpenStream(con, "SELECT a FROM " + progress_case.scan +
+		                                  ", columns = {'a': 'VARCHAR'}, header = false, auto_detect = false, "
+		                                  "parallel = false)");
+		idx_t rows = 0;
+		while (auto chunk = stream->Fetch()) {
+			rows += chunk->size();
+			ProgressData progress;
+			con.context->GetExecutor().GetPipelinesProgress(progress);
+			REQUIRE(progress.total > 0);
+			auto fraction = progress.done / progress.total;
+			REQUIRE(fraction >= static_cast<double>(rows) / progress_case.rows - 0.01);
+			REQUIRE(fraction <= static_cast<double>(rows + 4 * STANDARD_VECTOR_SIZE) / progress_case.rows + 0.01);
+		}
+		REQUIRE(!stream->HasError());
+		REQUIRE(rows == progress_case.rows);
+	}
 }
 
 #endif
