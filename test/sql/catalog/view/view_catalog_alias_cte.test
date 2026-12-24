@@ -108,6 +108,20 @@ SELECT * FROM db1.v_later;
 ----
 5
 
+# a recursive view reads the CTE that is named after it
+foreach schema db1 db1.main db1.s1
+
+statement ok
+CREATE OR REPLACE RECURSIVE VIEW {schema}.r(i) AS
+SELECT max(i) FROM db1.main.t UNION ALL SELECT i + 1 FROM r WHERE i < 4;
+
+query I
+SELECT list(i) FROM {schema}.r;
+----
+[2, 3, 4]
+
+endloop
+
 statement ok
 DETACH db1;
 
@@ -125,3 +139,9 @@ SELECT * FROM db2.v_macro UNION ALL SELECT * FROM db2.v_macro_table UNION ALL SE
 3
 3
 1
+
+query I
+SELECT list(i) FROM db2.r UNION ALL SELECT list(i) FROM db2.s1.r;
+----
+[2, 3, 4]
+[2, 3, 4]
