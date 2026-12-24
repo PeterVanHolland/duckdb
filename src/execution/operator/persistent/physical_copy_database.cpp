@@ -30,6 +30,31 @@ PhysicalCopyDatabase::~PhysicalCopyDatabase() {
 //===--------------------------------------------------------------------===//
 // Source
 //===--------------------------------------------------------------------===//
+template <class T>
+static void RestoreSupportedClause(Catalog &catalog, BoundCreateTableInfo &info, T &clause, T source_clause) {
+	clause = std::move(source_clause);
+	if (catalog.SupportsCreateTable(info).HasError()) {
+		clause.clear();
+	}
+}
+
+//! Leaves out the partition keys, sort keys and options of the source table that the target catalog does not take
+static void RemoveUnsupportedClauses(Catalog &catalog, BoundCreateTableInfo &info) {
+	if (!catalog.SupportsCreateTable(info).HasError()) {
+		return;
+	}
+	auto &base = info.Base();
+	auto partition_keys = std::move(base.partition_keys);
+	auto sort_keys = std::move(base.sort_keys);
+	auto options = std::move(base.options);
+	base.partition_keys.clear();
+	base.sort_keys.clear();
+	base.options.clear();
+	RestoreSupportedClause(catalog, info, base.partition_keys, std::move(partition_keys));
+	RestoreSupportedClause(catalog, info, base.sort_keys, std::move(sort_keys));
+	RestoreSupportedClause(catalog, info, base.options, std::move(options));
+}
+
 SourceResultType PhysicalCopyDatabase::GetDataInternal(ExecutionContext &context, DataChunk &chunk,
                                                        OperatorSourceInput &input) const {
 	auto &catalog = Catalog::GetCatalog(context.client, info->target_database);
@@ -54,6 +79,7 @@ SourceResultType PhysicalCopyDatabase::GetDataInternal(ExecutionContext &context
 		case CatalogType::TABLE_ENTRY: {
 			auto binder = Binder::CreateBinder(context.client);
 			auto bound_info = binder->BindCreateTableInfo(std::move(create_info));
+			RemoveUnsupportedClauses(catalog, *bound_info);
 			catalog.CreateTable(context.client, *bound_info);
 			break;
 		}
