@@ -1,4 +1,5 @@
 #include "duckdb/common/operator/convert_to_string.hpp"
+#include "duckdb/common/operator/cast_operators.hpp"
 #include "duckdb/common/operator/string_cast.hpp"
 #include "duckdb/common/types/string_heap.hpp"
 #include "duckdb/common/types/bignum.hpp"
@@ -9,6 +10,16 @@ template <class T>
 string StandardStringCast(T input) {
 	StringHeap heap;
 	return StringCast::Operation(input, heap).GetString();
+}
+
+//! A timestamp of seconds or milliseconds as a TIMESTAMP, or as its number when a TIMESTAMP cannot hold it
+template <class T>
+string TimestampUnitToString(T input) {
+	timestamp_t micros;
+	if (!TryCast::Operation(input, micros)) {
+		return to_string(input.value);
+	}
+	return StandardStringCast(micros);
 }
 
 template <>
@@ -82,6 +93,14 @@ string ConvertToString::Operation(timestamp_t input) {
 template <>
 string ConvertToString::Operation(timestamp_ns_t input) {
 	return StandardStringCast(input);
+}
+template <>
+string ConvertToString::Operation(timestamp_ms_t input) {
+	return TimestampUnitToString(input);
+}
+template <>
+string ConvertToString::Operation(timestamp_sec_t input) {
+	return TimestampUnitToString(input);
 }
 template <>
 string ConvertToString::Operation(timestamp_tz_t input) {
