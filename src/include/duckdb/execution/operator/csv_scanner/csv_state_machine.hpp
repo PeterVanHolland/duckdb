@@ -51,9 +51,13 @@ struct CSVStates {
 		       (states[1] == CSVState::CARRIAGE_RETURN && states[0] == CSVState::CARRIAGE_RETURN);
 	}
 
+	static inline bool IsDelimiterBytes(const CSVState state) {
+		return state == CSVState::DELIMITER_FIRST_BYTE || state == CSVState::DELIMITER_SECOND_BYTE ||
+		       state == CSVState::DELIMITER_THIRD_BYTE;
+	}
+
 	inline bool IsDelimiterBytes() const {
-		return states[0] == CSVState::DELIMITER_FIRST_BYTE || states[0] == CSVState::DELIMITER_SECOND_BYTE ||
-		       states[0] == CSVState::DELIMITER_THIRD_BYTE;
+		return IsDelimiterBytes(states[0]);
 	}
 
 	inline bool IsDelimiter() const {
@@ -106,9 +110,12 @@ struct CSVStates {
 			return false;
 		}
 	}
+	static inline bool IsQuotedCurrent(const CSVState state) {
+		return state == CSVState::QUOTED || state == CSVState::QUOTED_NO_FIELD || state == CSVState::QUOTED_NEW_LINE ||
+		       state == CSVState::QUOTED_CARRIAGE_RETURN;
+	}
 	inline bool IsQuotedCurrent() const {
-		return states[1] == CSVState::QUOTED || states[1] == CSVState::QUOTED_NO_FIELD ||
-		       states[1] == CSVState::QUOTED_NEW_LINE || states[1] == CSVState::QUOTED_CARRIAGE_RETURN;
+		return IsQuotedCurrent(states[1]);
 	}
 	inline bool IsState(const CSVState state) const {
 		return states[1] == state;

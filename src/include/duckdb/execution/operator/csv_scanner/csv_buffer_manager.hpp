@@ -34,6 +34,8 @@ struct CSVBufferEnd {
 	//! The state the bytes leave the state machine in, the state of their last escapes read from an unquoted value
 	//! when not exact
 	CSVState state = CSVState::STANDARD;
+	//! The state inside a delimiter of several bytes that their last line ends in, STANDARD without one
+	CSVState delimiter_state = CSVState::STANDARD;
 	//! Whether the state was read from the scan start, on from an exact end, or without quotes from a line break,
 	//! so that the bytes behind it read on from it
 	bool exact = false;
