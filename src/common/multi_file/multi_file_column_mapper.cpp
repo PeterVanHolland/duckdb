@@ -382,6 +382,11 @@ MapColumnMapComponent(ClientContext &context,
 	return child_map;
 }
 
+//! A MAP whose key has the type NULL in the file cannot hold an entry
+static bool CanHaveMapEntries(const LogicalType &local_type) {
+	return MapType::KeyType(local_type).id() != LogicalTypeId::SQLNULL;
+}
+
 static bool IsInvalidMapKeyDefault(const ColumnMapResult &mapping) {
 	if (!mapping.default_value) {
 		return false;
@@ -434,7 +439,7 @@ static ColumnMapResult MapColumnMap(ClientContext &context, const MultiFileColum
 
 		auto map_result = MapColumnMapComponent(context, selected_children, global_index, *nested_mapper, i,
 		                                        global_component, local_key_value);
-		if (name == "key" && IsInvalidMapKeyDefault(map_result)) {
+		if (name == "key" && CanHaveMapEntries(local_column.type) && IsInvalidMapKeyDefault(map_result)) {
 			throw InvalidInputException(
 			    "'key' of MAP did not map to a value and the registered DEFAULT is NULL, which is not allowed");
 		}
