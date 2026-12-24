@@ -124,6 +124,16 @@ struct ICUDateFunc {
 	static uint64_t SetTimeNS(Calendar *calendar, timestamp_tz_ns_t date);
 	//! Extracts the field from the calendar
 	static int32_t ExtractField(Calendar *calendar, CalendarField field);
+	//! Extracts the year for a DATE or TIMESTAMP from the calendar, where the years before year 1 are 0 and below
+	static inline int32_t ExtractDateYear(Calendar *calendar) {
+		const auto era = ExtractField(calendar, CAL_ERA);
+		const auto year = ExtractField(calendar, CAL_YEAR);
+		// a calendar with a single era has the years before year 1 in CAL_YEAR itself, as 0 and below
+		if (era || calendar->GetMaximum(CAL_ERA) == 0) {
+			return year;
+		}
+		return -year + 1;
+	}
 	//! Extracts the UTC offset (in seconds) of the calendar, returns false if a TIMETZ cannot represent it
 	static bool TryGetTimeTZOffset(Calendar *calendar, int32_t &offset);
 	//! Extracts the UTC offset (in seconds) of the calendar, throws if a TIMETZ cannot represent it
