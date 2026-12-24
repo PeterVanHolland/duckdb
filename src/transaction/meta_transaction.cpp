@@ -238,6 +238,20 @@ void MetaTransaction::DetachDatabase(AttachedDatabase &database) {
 	used_databases.erase(database.GetName());
 }
 
+static void ThrowDatabaseNameUsed(const Identifier &name) {
+	throw TransactionException(
+	    "Database name %s was already used by a different database in this transaction - commit or roll back "
+	    "the transaction before using the name for another database",
+	    name);
+}
+
+void MetaTransaction::VerifyDatabaseName(AttachedDatabase &database) {
+	auto used_database = GetReferencedDatabase(database.GetName());
+	if (used_database && !RefersToSameObject(*used_database, database)) {
+		ThrowDatabaseNameUsed(database.GetName());
+	}
+}
+
 AttachedDatabase &MetaTransaction::UseDatabase(shared_ptr<AttachedDatabase> &database) {
 	auto &db_ref = *database;
 	lock_guard<mutex> guard(referenced_database_lock);
@@ -245,11 +259,7 @@ AttachedDatabase &MetaTransaction::UseDatabase(shared_ptr<AttachedDatabase> &dat
 	if (entry == referenced_databases.end()) {
 		auto used_entry = used_databases.emplace(db_ref.GetName(), db_ref);
 		if (!used_entry.second) {
-			// e.g. a database was detached and another one attached under the same name in this transaction
-			throw TransactionException(
-			    "Database name %s was already used by a different database in this transaction - commit or roll back "
-			    "the transaction before using the name for another database",
-			    db_ref.GetName());
+			ThrowDatabaseNameUsed(db_ref.GetName());
 		}
 		referenced_databases.emplace(reference<AttachedDatabase>(db_ref), database);
 	}
