@@ -388,6 +388,10 @@ bool CatalogSet::AlterEntry(CatalogTransaction transaction, const Identifier &na
 		// if we don't have a transaction this alter is non-transactional
 		// in that case we are able to just directly destroy the child (if there is any)
 		entry_to_destroy = new_entry->TakeChild();
+		if (alter_info.type == AlterType::ALTER_SCALAR_FUNCTION || alter_info.type == AlterType::ALTER_TABLE_FUNCTION) {
+			// a binder can hold the entry of a function while an extension is loaded that adds overloads to it
+			replaced_functions.push_back(std::move(entry_to_destroy));
+		}
 	}
 
 	// Update shared entry state only after the alter is installed and rollbackable.
