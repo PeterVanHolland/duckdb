@@ -136,6 +136,14 @@ unique_ptr<ArrowType> ArrowTypeExtension::GetType(ClientContext &context, const 
 	if (get_type) {
 		return get_type(context, schema, schema_metadata);
 	}
+	// the conversion reads the layout of the registered format
+	const auto arrow_format = extension_metadata.GetArrowFormat();
+	if (!arrow_format.empty() && arrow_format != schema.format) {
+		const auto name = extension_metadata.IsCanonical()
+		                      ? extension_metadata.GetExtensionName()
+		                      : extension_metadata.GetVendorName() + " " + extension_metadata.GetTypeName();
+		throw InvalidInputException("Arrow extension type \"%s\" not supported for %s", schema.format, name);
+	}
 	// FIXME: THis is not good
 	auto duckdb_type = type_extension->GetDuckDBType();
 	return make_uniq<ArrowType>(duckdb_type);
