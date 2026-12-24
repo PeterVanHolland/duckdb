@@ -19,6 +19,7 @@
 #include "duckdb/parser/constraints/list.hpp"
 #include "duckdb/parser/constraints/unique_constraint.hpp"
 #include "duckdb/common/string_util.hpp"
+#include "duckdb/parser/expression/cast_expression.hpp"
 #include "duckdb/parser/expression/columnref_expression.hpp"
 #include "duckdb/parser/expression/constant_expression.hpp"
 #include "duckdb/parser/expression/function_expression.hpp"
@@ -55,6 +56,7 @@
 #include "duckdb/function/table_macro_function.hpp"
 #include "duckdb/main/settings/catalog.hpp"
 #include "duckdb/parser/expression/type_expression.hpp"
+#include "duckdb/parser/expression/window_expression.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 
 namespace duckdb {
@@ -131,7 +133,9 @@ void Binder::BindSchemaOrCatalog(CatalogEntryRetriever &retriever, QualifiedName
 	Identifier catalog;
 	Identifier schema = path[0];
 	BindSchemaOrCatalog(retriever, catalog, schema);
-	qualified_name = QualifiedName(std::move(catalog), std::move(schema), qualified_name.Name());
+	QualifiedName result(std::move(catalog), std::move(schema), qualified_name.Name());
+	result.SetViewCatalog(qualified_name.ViewCatalog());
+	qualified_name = std::move(result);
 }
 
 void Binder::BindSchemaOrCatalog(ClientContext &context, QualifiedName &qualified_name) {
@@ -258,6 +262,10 @@ QualifiedName Binder::BindTableName(CatalogEntryRetriever &retriever, const Qual
 	if (path.size() < 2) {
 		throw InternalException("Binder::BindTableName called with an empty name");
 	}
+	if (path.size() > 2 && resolved == name) {
+		// the leading component is the catalog, the name itself also knows the view it comes from
+		return name;
+	}
 	vector<Identifier> schema_path(path.begin() + 1, path.end() - 1);
 	if (schema_path.size() <= 1) {
 		// unqualified, or qualified with a single schema level: keep the (catalog, schema, name) shape so that the
@@ -346,6 +354,76 @@ void Binder::SetCatalogLookupCallback(catalog_entry_callback_t callback) {
 	entry_retriever.SetCallback(std::move(callback));
 }
 
+static void MarkViewName(QualifiedName &name, const Identifier &view_catalog) {
+	if (name.Path().size() > 1) {
+		name.SetViewCatalog(view_catalog);
+	}
+}
+
+static void MarkViewNames(ParsedExpression &expr, const Identifier &view_catalog) {
+	switch (expr.GetExpressionClass()) {
+	case ExpressionClass::FUNCTION:
+		MarkViewName(expr.Cast<FunctionExpression>().GetQualifiedNameMutable(), view_catalog);
+		break;
+	case ExpressionClass::WINDOW:
+		MarkViewName(expr.Cast<WindowExpression>().GetQualifiedNameMutable(), view_catalog);
+		break;
+	case ExpressionClass::TYPE:
+		MarkViewName(expr.Cast<TypeExpression>().GetQualifiedNameMutable(), view_catalog);
+		break;
+	case ExpressionClass::CAST:
+		MarkViewNames(expr.Cast<CastExpression>().TargetTypeMutable(), view_catalog);
+		break;
+	case ExpressionClass::SUBQUERY:
+		Binder::MarkViewNames(*expr.Cast<SubqueryExpression>().SubqueryMutable()->node, view_catalog);
+		break;
+	default:
+		break;
+	}
+	ParsedExpressionIterator::EnumerateChildren(expr,
+	                                            [&](ParsedExpression &child) { MarkViewNames(child, view_catalog); });
+}
+
+static void MarkViewNames(LogicalType &type, const Identifier &view_catalog) {
+	if (type.id() == LogicalTypeId::UNBOUND) {
+		auto type_expr = UnboundType::GetTypeExpression(type)->Copy();
+		MarkViewNames(*type_expr, view_catalog);
+		type = LogicalType::UNBOUND(std::move(type_expr));
+	}
+}
+
+static void MarkViewNames(MacroFunction &macro, const Identifier &view_catalog) {
+	for (auto &type : macro.types) {
+		MarkViewNames(type, view_catalog);
+	}
+	MarkViewNames(macro.return_type, view_catalog);
+	for (auto &default_parameter : macro.default_parameters) {
+		MarkViewNames(*default_parameter.second, view_catalog);
+	}
+	if (macro.type == MacroType::SCALAR_MACRO) {
+		MarkViewNames(*macro.Cast<ScalarMacroFunction>().expression, view_catalog);
+	} else {
+		Binder::MarkViewNames(*macro.Cast<TableMacroFunction>().query_node, view_catalog);
+	}
+}
+
+void Binder::MarkViewNames(QueryNode &node, const Identifier &view_catalog) {
+	ParsedExpressionIterator::EnumerateAllQueryNodeChildren(
+	    node, [&](unique_ptr<ParsedExpression> &child) { duckdb::MarkViewNames(*child, view_catalog); },
+	    [&](TableRef &ref) {
+		    if (ref.type == TableReferenceType::BASE_TABLE) {
+			    MarkViewName(ref.Cast<BaseTableRef>().GetQualifiedNameMutable(), view_catalog);
+		    }
+	    },
+	    [&](QueryNode &child) {
+		    for (auto &macro : child.cte_map.macros) {
+			    for (auto &function : macro.functions) {
+				    duckdb::MarkViewNames(*function, view_catalog);
+			    }
+		    }
+	    });
+}
+
 void Binder::BindView(ClientContext &context, const SelectStatement &stmt, const Identifier &catalog_name,
                       const vector<Identifier> &schema_path, optional_ptr<LogicalDependencyList> dependencies,
                       const vector<Identifier> &aliases, vector<LogicalType> &result_types,
@@ -368,6 +446,7 @@ void Binder::BindView(ClientContext &context, const SelectStatement &stmt, const
 	view_binder->entry_retriever.SetSearchPath(std::move(view_search_path));
 
 	auto copy = stmt.Copy();
+	MarkViewNames(*copy->Cast<SelectStatement>().node, catalog.GetName());
 	auto query_node = view_binder->Bind(*copy);
 	if (aliases.size() > query_node.names.size()) {
 		throw BinderException("More VIEW aliases than columns in query result");

@@ -1,0 +1,216 @@
+# name: test/sql/catalog/nested_schema/nested_view_ambiguous_catalog.test
+# description: A name in a view that means a nested schema of its catalog or an attached database is ambiguous
+# group: [nested_schema]
+
+statement ok
+ATTACH ':memory:' AS lake;
+
+statement ok
+CREATE SCHEMA lake.sales;
+
+statement ok
+CREATE SCHEMA lake.sales.europe;
+
+statement ok
+CREATE TABLE lake.sales.europe.orders AS SELECT 1 AS id;
+
+statement ok
+CREATE MACRO lake.sales.europe.m() AS 1;
+
+statement ok
+CREATE MACRO lake.sales.europe.w(x) AS sum(x);
+
+statement ok
+CREATE MACRO lake.sales.europe.tm() AS TABLE SELECT 1 AS id;
+
+statement ok
+CREATE TYPE lake.sales.europe.mood AS ENUM ('1');
+
+statement ok
+CREATE VIEW lake.v_table AS SELECT id FROM lake.sales.europe.orders;
+
+statement ok
+CREATE VIEW lake.v_scalar AS SELECT lake.sales.europe.m() AS id;
+
+statement ok
+CREATE VIEW lake.v_window AS SELECT lake.sales.europe.w(1) OVER () AS id;
+
+statement ok
+CREATE VIEW lake.v_match AS SELECT id FROM (SELECT 1 AS id)
+MATCH_RECOGNIZE (MEASURES lake.sales.europe.w(DISTINCT id) AS id PATTERN (A) DEFINE A AS true);
+
+statement ok
+CREATE VIEW lake.v_table_macro AS SELECT id FROM lake.sales.europe.tm();
+
+statement ok
+CREATE VIEW lake.v_type AS SELECT unnest(enum_range(NULL::lake.sales.europe.mood)) AS id;
+
+statement ok
+CREATE VIEW lake.v_subquery AS SELECT (SELECT max(id) FROM lake.sales.europe.orders) AS id;
+
+statement ok
+CREATE VIEW lake.v_cte AS WITH used AS (SELECT lake.sales.europe.m() AS id) SELECT id FROM used;
+
+statement ok
+CREATE VIEW lake.v_with_macro AS WITH MACRO f() AS lake.sales.europe.m() SELECT f() AS id;
+
+statement ok
+CREATE VIEW lake.v_macro_type AS WITH MACRO f(x) RETURNS lake.sales.europe.mood AS x SELECT f('1') AS id;
+
+foreach view v_table v_scalar v_window v_match v_table_macro v_type v_subquery v_cte v_with_macro v_macro_type
+
+query I
+SELECT id FROM lake.{view};
+----
+1
+
+endloop
+
+# names in the views that are never looked up
+statement ok
+CREATE VIEW lake.v_unused AS WITH unused AS (FROM lake.sales.europe.orders) SELECT 42 AS id;
+
+statement ok
+ATTACH ':memory:' AS sales;
+
+statement ok
+CREATE SCHEMA sales.europe;
+
+# the database does not have the entries
+foreach view v_table v_scalar v_window v_match v_table_macro v_type v_subquery v_cte v_with_macro v_macro_type
+
+statement error
+SELECT id FROM lake.{view};
+----
+Ambiguous reference to catalog or schema "sales" in a view of catalog lake
+
+endloop
+
+statement ok
+CREATE TABLE sales.europe.orders AS SELECT 999 AS id;
+
+statement ok
+CREATE MACRO sales.europe.m() AS 999;
+
+statement ok
+CREATE MACRO sales.europe.w(x) AS sum(x) + 998;
+
+statement ok
+CREATE MACRO sales.europe.tm() AS TABLE SELECT 999 AS id;
+
+statement ok
+CREATE TYPE sales.europe.mood AS ENUM ('999');
+
+# the database has them as well
+foreach view v_table v_scalar v_window v_match v_table_macro v_type v_subquery v_cte v_with_macro v_macro_type
+
+statement error
+SELECT id FROM lake.{view};
+----
+Ambiguous reference to catalog or schema "sales" in a view of catalog lake
+
+endloop
+
+statement error
+CREATE VIEW lake.v_new AS SELECT lake.sales.europe.m() AS id;
+----
+Ambiguous reference to catalog or schema "sales" in a view of catalog lake
+
+query I
+SELECT id FROM lake.v_unused;
+----
+42
+
+# outside of a view the first component is the database
+query II
+SELECT sales.europe.m(), lake.sales.europe.m();
+----
+999	1
+
+# the name of a macro body is the one that was written
+statement ok
+CREATE MACRO lake.other_database() AS sales.europe.m();
+
+statement ok
+CREATE VIEW lake.v_macro_body AS SELECT lake.other_database() AS id;
+
+query I
+SELECT id FROM lake.v_macro_body;
+----
+999
+
+# a method call on a column
+statement ok
+CREATE VIEW lake.v_method AS SELECT sales.europe.upper() AS id FROM (SELECT 'a' AS europe) AS sales;
+
+query I
+SELECT id FROM lake.v_method;
+----
+A
+
+# only the first component is the name of a schema in the catalog of the view
+statement ok
+CREATE SCHEMA sales.asia;
+
+statement ok
+CREATE MACRO sales.asia.m() AS 7;
+
+statement ok
+CREATE VIEW lake.v_other_schema AS SELECT sales.asia.m() AS id;
+
+query I
+SELECT id FROM lake.v_other_schema;
+----
+7
+
+statement ok
+DETACH sales;
+
+query II
+SELECT (SELECT id FROM lake.v_scalar), (SELECT id FROM lake.v_table);
+----
+1	1
+
+# a schema with the name of a database
+statement ok
+CREATE SCHEMA lake.q;
+
+statement ok
+CREATE MACRO lake.q.m() AS 1;
+
+statement ok
+CREATE VIEW lake.v_one_level AS SELECT lake.q.m() AS id;
+
+statement ok
+CREATE VIEW lake.v_one_level_with_macro AS WITH MACRO f() AS lake.q.m() SELECT f() AS id;
+
+query II
+SELECT (SELECT id FROM lake.v_one_level), (SELECT id FROM lake.v_one_level_with_macro);
+----
+1	1
+
+statement ok
+ATTACH ':memory:' AS q;
+
+statement ok
+CREATE MACRO q.m() AS 999;
+
+foreach view v_one_level v_one_level_with_macro
+
+statement error
+SELECT id FROM lake.{view};
+----
+Ambiguous reference to catalog or schema "q"
+
+endloop
+
+statement ok
+CREATE MACRO lake.other_database_one_level() AS q.m();
+
+statement ok
+CREATE VIEW lake.v_macro_body_one_level AS SELECT lake.other_database_one_level() AS id;
+
+query I
+SELECT id FROM lake.v_macro_body_one_level;
+----
+999
