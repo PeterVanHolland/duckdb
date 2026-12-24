@@ -1,0 +1,87 @@
+# name: test/sql/function/list/list_fold_null_list_parquet.test
+# description: The list fold functions on a Parquet file, which keeps a NULL child entry for a NULL list
+# group: [list]
+
+require parquet
+
+foreach type FLOAT DOUBLE
+
+statement ok
+COPY (
+	SELECT * FROM (VALUES (1, [1, 2, 3]::{type}[]), (2, [1, 2, 4]), (3, NULL), (4, [7, 8, 9])) t(id, l)
+) TO '{TEST_DIR}/list_fold_null_list.parquet';
+
+query IR
+SELECT id, list_distance(l, [1, 2, 3]) FROM '{TEST_DIR}/list_fold_null_list.parquet' ORDER BY id;
+----
+1	0.0
+2	1.0
+3	NULL
+4	10.392304
+
+query IR
+SELECT id, list_distance([1, 2, 3], l) FROM '{TEST_DIR}/list_fold_null_list.parquet' ORDER BY id;
+----
+1	0.0
+2	1.0
+3	NULL
+4	10.392304
+
+query IR
+SELECT id, list_inner_product(l, [1, 2, 3]) FROM '{TEST_DIR}/list_fold_null_list.parquet' ORDER BY id;
+----
+1	14.0
+2	17.0
+3	NULL
+4	50.0
+
+query IR
+SELECT id, list_negative_inner_product(l, [1, 2, 3]) FROM '{TEST_DIR}/list_fold_null_list.parquet' ORDER BY id;
+----
+1	-14.0
+2	-17.0
+3	NULL
+4	-50.0
+
+query IR
+SELECT id, round(list_cosine_similarity(l, [1, 2, 3]), 4) FROM '{TEST_DIR}/list_fold_null_list.parquet' ORDER BY id;
+----
+1	1.0
+2	0.9915
+3	NULL
+4	0.9594
+
+query IR
+SELECT id, round(list_cosine_distance(l, [1, 2, 3]), 4) FROM '{TEST_DIR}/list_fold_null_list.parquet' ORDER BY id;
+----
+1	0.0
+2	0.0085
+3	NULL
+4	0.0406
+
+# both arguments from the file
+query IR
+SELECT id, list_distance(l, l) FROM '{TEST_DIR}/list_fold_null_list.parquet' ORDER BY id;
+----
+1	0.0
+2	0.0
+3	NULL
+4	0.0
+
+# a NULL element of a list is refused
+statement ok
+COPY (
+	SELECT * FROM (VALUES (1, [1, 2, 3]::{type}[]), (2, NULL), (3, [1, NULL, 3])) t(id, l)
+) TO '{TEST_DIR}/list_fold_null_element.parquet';
+
+statement error
+SELECT list_distance(l, [1, 2, 3]) FROM '{TEST_DIR}/list_fold_null_element.parquet';
+----
+left argument can not contain NULL values
+
+statement error
+SELECT list_distance([1, 2, 3], l) FROM '{TEST_DIR}/list_fold_null_element.parquet';
+----
+right argument can not contain NULL values
+
+endloop
