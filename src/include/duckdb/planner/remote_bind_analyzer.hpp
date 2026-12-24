@@ -129,6 +129,11 @@ private:
 	CatalogPushdownResult ResolveDDLTarget(const QualifiedName &name, DDLTarget target, CatalogType entry_type);
 	//! Resolve an explicitly named catalog to a remote reference, or Unknown if it is local / missing
 	CatalogPushdownResult ResolveRemoteCatalog(const Identifier &catalog_name, RemoteCapability capability);
+	//! Resolve the remote catalog of a DDL target, Unknown if its name carries no schema and the binder does not
+	//! resolve it in the default schema of the catalog alone, where the remote looks for it
+	CatalogPushdownResult ResolveRemoteTarget(const Identifier &catalog_name, bool names_catalog,
+	                                          const vector<Identifier> &schema_path, DDLTarget target,
+	                                          CatalogType entry_type);
 	//! Give the resolved catalog the chance to veto pushing down this statement as a whole
 	CatalogPushdownResult VerifyStatementSupport(const SQLStatement &statement, CatalogPushdownResult target);
 	//! Resolve a (possibly nested) qualified name into the catalog it lives in and its schema path. This runs the
