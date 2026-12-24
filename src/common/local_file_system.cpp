@@ -16,6 +16,7 @@
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/database.hpp"
 #include "duckdb/main/settings/debug.hpp"
+#include "duckdb/main/settings/file_system.hpp"
 #include "duckdb/main/settings/storage.hpp"
 #include "duckdb/logging/file_system_logger.hpp"
 #include "duckdb/logging/log_manager.hpp"
@@ -2204,6 +2205,11 @@ static bool IsSymbolicLink(const string &path) {
 #endif
 }
 
+//! The directories of the file_search_path setting, none for a setting that is NULL
+static vector<string> FileSearchPaths(const Context &context) {
+	return StringUtil::Split(Settings::Get<FileSearchPathSetting>(context), ',');
+}
+
 vector<OpenFileInfo> LocalFileSystem::FetchFileWithoutGlob(const string &path, Context &context, bool absolute_path) {
 	vector<OpenFileInfo> result;
 	// a regular file comes with its type, size, modification time and version tag, as from a glob
@@ -2223,17 +2229,12 @@ vector<OpenFileInfo> LocalFileSystem::FetchFileWithoutGlob(const string &path, C
 	} else if (IsPipe(context, path)) {
 		result.emplace_back(path);
 	} else if (!absolute_path) {
-		Value value;
-		if (context.TryGetCurrentSetting("file_search_path", value)) {
-			auto search_paths_str = value.ToString();
-			vector<std::string> search_paths = StringUtil::Split(search_paths_str, ',');
-			for (const auto &search_path : search_paths) {
-				auto joined_path = JoinPath(search_path, path);
-				if (FileExists(context, joined_path)) {
-					add_file(joined_path);
-				} else if (IsPipe(context, joined_path)) {
-					result.emplace_back(joined_path);
-				}
+		for (const auto &search_path : FileSearchPaths(context)) {
+			auto joined_path = JoinPath(search_path, path);
+			if (FileExists(context, joined_path)) {
+				add_file(joined_path);
+			} else if (IsPipe(context, joined_path)) {
+				result.emplace_back(joined_path);
 			}
 		}
 	}
@@ -2371,13 +2372,8 @@ LocalGlobResult::LocalGlobResult(LocalFileSystem &fs, const string &path_p, File
 		}
 	} else {
 		// If file_search_path is set, use those paths as the first glob elements
-		Value value;
-		if (context.TryGetCurrentSetting("file_search_path", value)) {
-			auto search_paths_str = value.ToString();
-			auto search_paths = StringUtil::Split(search_paths_str, ',');
-			for (const auto &search_path : search_paths) {
-				expand_directories.emplace(search_path, 0);
-			}
+		for (const auto &search_path : FileSearchPaths(context)) {
+			expand_directories.emplace(search_path, 0);
 		}
 		if (expand_directories.empty()) {
 			expand_directories.emplace(".", 0, true);
