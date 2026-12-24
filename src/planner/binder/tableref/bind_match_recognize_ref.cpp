@@ -123,8 +123,10 @@ struct HoistedInputRefs {
 		}
 		auto entry = columns.find(key);
 		if (entry != columns.end()) {
+			duplicates.emplace_back(colref.GetQueryLocation(), locations[key]);
 			return entry->second;
 		}
+		locations.emplace(key, colref.GetQueryLocation());
 		auto hoisted = colref.Copy();
 		auto column = names.Reserve("__mr_ref_" + to_string(columns.size()));
 		// a reference the input itself answers reads the row pattern input, and so every row of the
@@ -147,6 +149,9 @@ struct HoistedInputRefs {
 	case_insensitive_map_t<string> universal;
 	//! The expressions to add to the subquery the input is reached through
 	vector<unique_ptr<ParsedExpression>> select_list;
+	//! Where each reference was first written, and the later ones that are computed with it
+	case_insensitive_map_t<QueryLocation> locations;
+	vector<pair<QueryLocation, QueryLocation>> duplicates;
 };
 
 //! A reference whose first name is a pattern variable, or one a lambda binds, is not the input's.
@@ -966,6 +971,9 @@ BoundStatement Binder::Bind(MatchRecognizeRef &ref) {
 
 	const auto reported = CollectReportedNames(*ref.config, input_column_names);
 	HoistClauseReferences(*ref.config, symbols, input_refs);
+	for (auto &duplicate : input_refs.duplicates) {
+		RecordDuplicate(duplicate.first, duplicate.second);
+	}
 
 	// The hoisted references sit in a projection of their own, so the navigation windows a DEFINE turns
 	// into can order by them. It is there even when nothing was hoisted, because it is also what makes
