@@ -56,14 +56,6 @@ void Binder::CheckInsertColumnCountMismatch(idx_t expected_columns, idx_t result
 	}
 }
 
-unique_ptr<ParsedExpression> ExpandDefaultExpression(const ColumnDefinition &column) {
-	if (column.HasDefaultValue()) {
-		return column.DefaultValue().Copy();
-	} else {
-		return ConstantExpression::FromValue(Value(column.Type()));
-	}
-}
-
 static void ResolveSQLValueFunctions(Binder &binder, unique_ptr<ParsedExpression> &expr) {
 	if (expr->GetExpressionClass() == ExpressionClass::LAMBDA) {
 		// lambda parameters are bare names too, so leave them to the lambda binder
@@ -90,17 +82,10 @@ static void MarkDefaultCatalogOwned(Binder &binder, unique_ptr<ParsedExpression>
 	Binder::MarkCatalogOwned(*expr);
 }
 
-void Binder::TryReplaceDefaultExpression(unique_ptr<ParsedExpression> &expr, const ColumnDefinition &column) {
-	if (expr->GetExpressionType() != ExpressionType::VALUE_DEFAULT) {
-		return;
-	}
-	expr = ExpandDefaultExpression(column);
-	MarkDefaultCatalogOwned(*this, expr);
-}
-
 void Binder::ExpandDefaultInValuesList(InsertQueryNode &node, TableCatalogEntry &table,
                                        optional_ptr<ExpressionListRef> values_list,
-                                       const vector<LogicalIndex> &named_column_map) {
+                                       const vector<LogicalIndex> &named_column_map,
+                                       optional_ptr<const vector<unique_ptr<Expression>>> bound_defaults) {
 	if (!values_list) {
 		return;
 	}
@@ -110,6 +95,8 @@ void Binder::ExpandDefaultInValuesList(InsertQueryNode &node, TableCatalogEntry 
 	auto &expr_list = values_list->Cast<ExpressionListRef>();
 	expr_list.expected_types.resize(expected_columns);
 	expr_list.expected_names.resize(expected_columns);
+	expr_list.bound_defaults.clear();
+	expr_list.bound_defaults.resize(expected_columns);
 
 	D_ASSERT(!expr_list.values.empty());
 	CheckInsertColumnCountMismatch(expected_columns, expr_list.values[0].size(), !node.columns.empty(), table.name);
@@ -124,9 +111,20 @@ void Binder::ExpandDefaultInValuesList(InsertQueryNode &node, TableCatalogEntry 
 		expr_list.expected_types[col_idx] = table.GetExpectedTypeForInsert(column);
 		expr_list.expected_names[col_idx] = column.Name();
 
-		// now replace any DEFAULT values with the corresponding default expression
-		for (idx_t list_idx = 0; list_idx < expr_list.values.size(); list_idx++) {
-			TryReplaceDefaultExpression(expr_list.values[list_idx][col_idx], column);
+		// a DEFAULT value takes the default that is bound with the search path of the table
+		for (auto &value_list : expr_list.values) {
+			if (value_list[col_idx]->GetExpressionType() != ExpressionType::VALUE_DEFAULT) {
+				continue;
+			}
+			if (bound_defaults) {
+				expr_list.bound_defaults[col_idx] = (*bound_defaults)[column.StorageOid()]->Copy();
+			} else {
+				vector<unique_ptr<Expression>> bound_default;
+				BindDefaultValue(column, bound_default, table.ParentCatalog().GetName().GetIdentifierName(),
+				                 table.ParentSchema().GetSchemaPath());
+				expr_list.bound_defaults[col_idx] = std::move(bound_default[0]);
+			}
+			break;
 		}
 	}
 }
@@ -790,7 +788,7 @@ BoundStatement Binder::BindNode(InsertQueryNode &node) {
 	}
 	// Exclude the generated columns from this amount
 	idx_t expected_columns = node.columns.empty() ? table.GetColumns().PhysicalColumnCount() : node.columns.size();
-	ExpandDefaultInValuesList(node, table, values_list, named_column_map);
+	ExpandDefaultInValuesList(node, table, values_list, named_column_map, insert->bound_defaults);
 
 	// parse select statement and add to logical plan
 	unique_ptr<LogicalOperator> root;
