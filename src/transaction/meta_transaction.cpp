@@ -118,6 +118,11 @@ Transaction &Transaction::Get(ClientContext &context, Catalog &catalog) {
 
 ErrorData MetaTransaction::Commit() {
 	ErrorData error;
+	// an invalidated database fails the commit, so no other database commits before it is reached
+	bool has_invalidated = false;
+	for (auto &db : all_transactions) {
+		has_invalidated = has_invalidated || ValidChecker::IsInvalidated(db.get());
+	}
 #ifdef DEBUG
 	reference_set_t<AttachedDatabase> committed_tx;
 #endif
@@ -147,7 +152,7 @@ ErrorData MetaTransaction::Commit() {
 		}
 		auto &transaction = transaction_ref.transaction;
 		try {
-			if (!error.HasError()) {
+			if (!error.HasError() && !has_invalidated) {
 				// Commit the transaction.
 				error = transaction_manager.CommitTransaction(context, transaction);
 				transaction_ref.state = error.HasError() ? TransactionState::ROLLED_BACK : TransactionState::COMMITTED;

@@ -59,3 +59,9 @@ statement error con1
 COMMIT;
 ----
 <REGEX>:.*Database "a" has been invalidated because checkpointing failed.*
+
+# the failed commit did not commit the row of "b"
+query I con1
+SELECT COUNT(*) FROM b.tbl;
+----
+0
