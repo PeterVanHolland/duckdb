@@ -91,8 +91,7 @@ idx_t CSVBufferManager::KnownBufferSize(const idx_t buffer_idx) const {
 void CSVBufferManager::ReadBufferEnds(shared_ptr<CSVStateMachine> state_machine, const idx_t range_size_p,
                                       const idx_t scan_start_buffer_p, const idx_t scan_start_pos_p) {
 	if (HasPredictableBufferRanges()) {
-		// parts are handed out before the file is read, so the ends cannot be read ahead of the decode; the rules
-		// that need exact ends read such files single threaded instead
+		// parts are handed out before they are decoded, a scan that needs exact ends reads such a file with one scanner
 		return;
 	}
 	{
@@ -105,7 +104,7 @@ void CSVBufferManager::ReadBufferEnds(shared_ptr<CSVStateMachine> state_machine,
 			buffer_ends.clear();
 			range_states.clear();
 		}
-		exact_ends = ReadsExactEnds(state_machine->state_machine_options);
+		exact_ends = ReadsExactEnds(*state_machine);
 		buffer_end_state_machine = std::move(state_machine);
 		range_size = range_size_p;
 		scan_start_buffer = scan_start_buffer_p;
@@ -123,6 +122,11 @@ idx_t CSVBufferManager::ScanStartIn(idx_t buffer_idx) {
 bool CSVBufferManager::ReadsExactEnds(const CSVStateMachineOptions &options) {
 	const char escape = options.escape.GetValue();
 	return options.UnquotedEscapes() && escape != '\0' && escape != options.quote.GetValue();
+}
+
+bool CSVBufferManager::ReadsExactEnds(const CSVStateMachine &state_machine) {
+	// no validator checks the range starts when errors are ignored
+	return ReadsExactEnds(state_machine.state_machine_options) || state_machine.options.ignore_errors.GetValue();
 }
 
 idx_t CSVBufferManager::RangeStatesPerBuffer() const {
@@ -327,8 +331,8 @@ CSVBufferEnd CSVBufferManager::ScanBufferEnd(const char *bytes, const idx_t size
 	const auto &options = state_machine.state_machine_options;
 	const char escape = options.escape.GetValue();
 	const char quote = options.quote.GetValue();
-	if (!ReadsExactEnds(options)) {
-		// without unquoted escapes the start search needs no more than the last byte
+	if (!ReadsExactEnds(state_machine)) {
+		// a start search that guesses needs no more than the last byte
 		CSVBufferEnd result;
 		result.last_byte = size > 0 ? bytes[size - 1] : '\0';
 		result.known = true;
@@ -338,6 +342,7 @@ CSVBufferEnd CSVBufferManager::ScanBufferEnd(const char *bytes, const idx_t size
 	const auto &transitions = state_machine.transition_array;
 	const auto standard = static_cast<uint8_t>(CSVState::STANDARD);
 	const bool scan_starts = scan_start != DConstants::INVALID_INDEX;
+	const bool unquoted_escapes = ReadsExactEnds(options);
 	if (quote == '\0') {
 		// without quotes a line break behind an even run of escapes surely ends a line, one behind an odd run only
 		// inside a comment, with quotes any line break may lie inside a quoted value
@@ -361,7 +366,7 @@ CSVBufferEnd CSVBufferManager::ScanBufferEnd(const char *bytes, const idx_t size
 				pos--;
 			}
 			idx_t escapes = 0;
-			while (escapes < pos - floor && bytes[pos - 1 - escapes] == escape) {
+			while (unquoted_escapes && escapes < pos - floor && bytes[pos - 1 - escapes] == escape) {
 				escapes++;
 			}
 			if (escapes % 2 == 0 && (escapes < pos - floor || scan_starts)) {
@@ -384,6 +389,10 @@ CSVBufferEnd CSVBufferManager::ScanBufferEnd(const char *bytes, const idx_t size
 	CSVBufferEnd result;
 	result.last_byte = size > 0 ? bytes[size - 1] : '\0';
 	result.read = true;
+	if (!unquoted_escapes) {
+		// inside quotes or not, only the exact end of the buffer before tells
+		return result;
+	}
 	const idx_t run_end = result.last_byte == '\r' ? size - 1 : size;
 	idx_t run_start = run_end;
 	while (run_start > 0 && bytes[run_start - 1] == escape) {

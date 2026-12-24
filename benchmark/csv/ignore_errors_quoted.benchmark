@@ -1,0 +1,15 @@
+# name: benchmark/csv/ignore_errors_quoted.benchmark
+# description: Run CSV scan with ignored errors over quoted values without errors
+# group: [csv]
+
+name CSV Read Benchmark with ignore errors over quoted values
+group csv
+
+load
+COPY (SELECT i AS id, 'value ' || i % 1000 AS name FROM range(0,10000000) tbl(i)) TO '${BENCHMARK_DIR}/ignore_errors_quoted.csv' (FORMAT CSV, HEADER 0, FORCE_QUOTE *);
+
+run
+SELECT count(*), sum(column0) from read_csv('${BENCHMARK_DIR}/ignore_errors_quoted.csv', delim=',', quote='"', header = 0, types=['BIGINT', 'VARCHAR'], ignore_errors = true)
+
+result II
+10000000	49999995000000

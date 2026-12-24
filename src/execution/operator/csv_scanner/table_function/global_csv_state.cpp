@@ -105,10 +105,9 @@ void CSVLocalState::Materialize() {
 }
 
 bool CSVGlobalState::FileSingleThreaded(const CSVFileScan &file) const {
-	// a manager that hands out parts before the file is read has no exact buffer ends, the rules that need them
-	// read its file with one scanner
-	return single_threaded || (file.buffer_manager->HasPredictableBufferRanges() &&
-	                           CSVBufferManager::ReadsExactEnds(file.state_machine->state_machine_options));
+	// one scanner reads a file whose manager cannot give the exact buffer ends that its scan needs
+	return single_threaded ||
+	       (file.buffer_manager->HasPredictableBufferRanges() && CSVBufferManager::ReadsExactEnds(*file.state_machine));
 }
 
 bool CSVGlobalState::Next(shared_ptr<CSVFileScan> &current_file_ptr, CSVLocalState &lstate) {
