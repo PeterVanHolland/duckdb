@@ -658,3 +658,23 @@ TEST_CASE("Time travel scans cannot prove that a column has the current table's 
 	REQUIRE(ColumnOriginHelper::GetTableColumnOrigin(*current, 0));
 	REQUIRE_FALSE(ColumnOriginHelper::GetTableColumnOrigin(*historical, 0));
 }
+
+TEST_CASE("A name with an AT clause is not read by a replacement scan", "[api]") {
+	DBConfig config;
+	StorageExtension::Register(config, "test_time_travel", make_shared_ptr<TimeTravelTestStorageExtension>());
+	DuckDB db(nullptr, &config);
+	Connection con(db);
+	auto file = "'" + TestCreatePath("at_clause_replacement_scan.csv") + "'";
+	REQUIRE_NO_FAIL(con.Query("ATTACH 'tt' AS tt (TYPE test_time_travel)"));
+	REQUIRE_NO_FAIL(con.Query("USE tt"));
+	REQUIRE_NO_FAIL(con.Query("COPY (SELECT 42 AS i) TO " + file));
+	REQUIRE_NO_FAIL(con.Query("CREATE VIEW v AS FROM " + file));
+
+	auto result = con.Query("FROM " + file + " AT (VERSION => 1)");
+	REQUIRE(result->HasError());
+	REQUIRE(StringUtil::Contains(result->GetError(), "does not exist at version 1"));
+
+	// the clause picks the version of the view and not of the file that it reads
+	result = con.Query("FROM v AT (VERSION => 1)");
+	REQUIRE(CHECK_COLUMN(result, 0, {42}));
+}

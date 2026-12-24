@@ -219,7 +219,8 @@ BoundStatement Binder::Bind(BaseTableRef &ref) {
 			return result;
 		}
 	}
-	if (!table_or_view) {
+	// a replacement scan has no older versions, so a name with an AT clause is left to the catalog
+	if (!table_or_view && !ref.at_clause) {
 		// table could not be found: try to bind a replacement scan
 		// Try replacement scan bind
 		auto replacement_scan_bind_result = BindWithReplacementScan(context, ref);
@@ -247,7 +248,8 @@ BoundStatement Binder::Bind(BaseTableRef &ref) {
 				    full_path);
 			}
 		}
-
+	}
+	if (!table_or_view) {
 		// if we found a CTE that cannot be referenced that means that there is a circular reference
 		if (ctebinding) {
 			D_ASSERT(!ctebinding->CanBeReferenced());
