@@ -234,8 +234,35 @@ shared_ptr<AttachedDatabase> MetaTransaction::GetReferencedDatabaseOwning(const 
 }
 
 void MetaTransaction::DetachDatabase(AttachedDatabase &database) {
+	ReleaseDatabaseName(database.GetName());
+}
+
+optional_ptr<AttachedDatabase> MetaTransaction::ReleaseDatabaseName(const Identifier &name) {
 	lock_guard<mutex> guard(referenced_database_lock);
-	used_databases.erase(database.GetName());
+	auto entry = used_databases.find(name);
+	if (entry == used_databases.end()) {
+		return nullptr;
+	}
+	optional_ptr<AttachedDatabase> database = entry->second.get();
+	used_databases.erase(entry);
+	return database;
+}
+
+void MetaTransaction::RestoreDatabaseName(const Identifier &name, optional_ptr<AttachedDatabase> database,
+                                          AttachedDatabase &failed_database) {
+	lock_guard<mutex> guard(referenced_database_lock);
+	auto entry = used_databases.find(name);
+	if (database) {
+		if (entry != used_databases.end()) {
+			used_databases.erase(entry);
+		}
+		used_databases.emplace(name, *database);
+		return;
+	}
+	// a name that the load took for the attached database stays with it
+	if (entry != used_databases.end() && RefersToSameObject(entry->second.get(), failed_database)) {
+		used_databases.erase(entry);
+	}
 }
 
 AttachedDatabase &MetaTransaction::UseDatabase(shared_ptr<AttachedDatabase> &database) {
