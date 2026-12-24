@@ -58,6 +58,10 @@ void BaseSecret::Serialize(Serializer &serializer) const {
 }
 
 string KeyValueSecret::ToString(SecretDisplayType mode) const {
+	return ToStringForType(mode, identifier_set_t());
+}
+
+string KeyValueSecret::ToStringForType(SecretDisplayType mode, const identifier_set_t &type_redact_keys) const {
 	string result;
 
 	result += "name=" + name + ";";
@@ -75,7 +79,8 @@ string KeyValueSecret::ToString(SecretDisplayType mode) const {
 		result.append("=");
 		// Refresh metadata can contain credentials even when the stored redaction list omits it.
 		if (mode == SecretDisplayType::REDACTED &&
-		    (it->first == "refresh_info" || redact_keys.find(it->first) != redact_keys.end())) {
+		    (it->first == "refresh_info" || redact_keys.find(it->first) != redact_keys.end() ||
+		     type_redact_keys.find(it->first) != type_redact_keys.end())) {
 			result.append("redacted");
 		} else {
 			result.append(it->second.ToString());

@@ -116,11 +116,10 @@ unique_ptr<BaseSecret> SecretManager::DeserializeSecret(Deserializer &deserializ
 	case SecretSerializationType::KEY_VALUE_SECRET: {
 		auto result =
 		    KeyValueSecret::Deserialize<KeyValueSecret>(deserializer, BaseSecret(scope, type, provider, name));
-		if (type == "http") {
-			// Preserve stored keys and apply current HTTP redaction rules to older secrets.
-			const auto keys = CreateHTTPSecretFunctions::GetRedactedKeys();
-			auto &secret = result->Cast<KeyValueSecret>();
-			secret.redact_keys.insert(keys.begin(), keys.end());
+		SecretType secret_type;
+		if (TryLookupRegisteredTypeInternal(type, secret_type)) {
+			// Preserve stored keys and apply the current redaction rules of the type to older secrets.
+			result->AddRedactedKeys(secret_type.redact_keys);
 		}
 		return result;
 	}
@@ -142,7 +141,9 @@ unique_ptr<BaseSecret> SecretManager::DeserializeSecret(Deserializer &deserializ
 		    "Attempted to deserialize secret type %s which does not have a deserialization method", type);
 	}
 
-	return deserialized_type.deserializer(deserializer, BaseSecret(scope, type, provider, name));
+	auto result = deserialized_type.deserializer(deserializer, BaseSecret(scope, type, provider, name));
+	result->AddRedactedKeys(deserialized_type.redact_keys);
+	return result;
 }
 
 void SecretManager::RegisterSecretType(SecretType &type) {
@@ -280,6 +281,7 @@ unique_ptr<SecretEntry> SecretManager::CreateSecret(ClientContext &context, cons
 		throw InternalException("CreateSecretFunction for type: %s and provider: %s did not return a secret!",
 		                        input.type, input.provider);
 	}
+	secret->AddRedactedKeys(LookupTypeInternal(function_input.type).redact_keys);
 
 	// Register the secret at the secret_manager
 	return RegisterSecretInternal(transaction, std::move(secret), input.on_conflict, input.persist_type,
@@ -497,26 +499,32 @@ void SecretManager::RegisterSecretTypeInternal(SecretType &type) {
 	secret_types[type.name] = type;
 }
 
-bool SecretManager::TryLookupTypeInternal(const Identifier &type, SecretType &type_out) {
-	unique_lock<mutex> lck(manager_lock);
+bool SecretManager::TryLookupRegisteredTypeInternal(const Identifier &type, SecretType &type_out) {
+	lock_guard<mutex> lck(manager_lock);
 	auto lookup = secret_types.find(type);
 	if (lookup != secret_types.end()) {
 		type_out = lookup->second;
 		return true;
 	}
+	return false;
+}
 
-	// Try autoloading
-	lck.unlock();
-	AutoloadExtensionForType(type);
-	lck.lock();
-
-	lookup = secret_types.find(type);
-	if (lookup != secret_types.end()) {
-		type_out = lookup->second;
+bool SecretManager::TryLookupTypeInternal(const Identifier &type, SecretType &type_out) {
+	if (TryLookupRegisteredTypeInternal(type, type_out)) {
 		return true;
 	}
+	// Try autoloading
+	AutoloadExtensionForType(type);
+	return TryLookupRegisteredTypeInternal(type, type_out);
+}
 
-	return false;
+string SecretManager::ToString(const BaseSecret &secret, SecretDisplayType mode) {
+	SecretType secret_type;
+	// a secret can have been read or registered without the keys of its type
+	if (!TryLookupRegisteredTypeInternal(secret.GetType(), secret_type) || secret_type.redact_keys.empty()) {
+		return secret.ToString(mode);
+	}
+	return secret.ToStringForType(mode, secret_type.redact_keys);
 }
 
 SecretType SecretManager::LookupTypeInternal(const Identifier &type) {
