@@ -144,8 +144,9 @@ vector<CatalogSearchEntry> CatalogSearchEntry::ParseList(const string &input) {
 	return result;
 }
 
-CatalogSearchPath::CatalogSearchPath(ClientContext &context_p, vector<CatalogSearchEntry> entries)
-    : context(context_p) {
+CatalogSearchPath::CatalogSearchPath(ClientContext &context_p, vector<CatalogSearchEntry> entries,
+                                     idx_t leading_entries_p)
+    : context(context_p), leading_entries(leading_entries_p) {
 	SetPathsInternal(std::move(entries));
 }
 
@@ -385,8 +386,9 @@ vector<CatalogSearchEntry> CatalogSearchPath::GetWithPrecedenceSchemas(ClientCon
 
 const CatalogSearchEntry &CatalogSearchPath::GetDefault() const {
 	D_ASSERT(paths.size() >= 2);
-	D_ASSERT(!paths[1].GetSchema().empty());
-	return paths[1];
+	auto &entry = paths[0].GetCatalog() == TEMP_CATALOG ? paths[1] : paths[0];
+	D_ASSERT(!entry.GetSchema().empty());
+	return entry;
 }
 
 void CatalogSearchPath::SetPathsInternal(vector<CatalogSearchEntry> new_paths) {
@@ -394,9 +396,13 @@ void CatalogSearchPath::SetPathsInternal(vector<CatalogSearchEntry> new_paths) {
 
 	paths.clear();
 	paths.reserve(set_paths.size() + 4);
+	idx_t path_idx = 0;
+	for (; path_idx < set_paths.size() && path_idx < leading_entries; path_idx++) {
+		paths.push_back(set_paths[path_idx]);
+	}
 	paths.emplace_back(TEMP_CATALOG, DEFAULT_SCHEMA);
-	for (auto &path : set_paths) {
-		paths.push_back(path);
+	for (; path_idx < set_paths.size(); path_idx++) {
+		paths.push_back(set_paths[path_idx]);
 	}
 	paths.emplace_back(INVALID_CATALOG, DEFAULT_SCHEMA);
 	paths.emplace_back(SYSTEM_CATALOG, DEFAULT_SCHEMA);
