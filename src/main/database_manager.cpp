@@ -54,6 +54,13 @@ void DatabaseManager::FinalizeStartup() {
 }
 
 optional_ptr<AttachedDatabase> DatabaseManager::GetDatabase(ClientContext &context, const Identifier &name) {
+	bool bind_again;
+	return GetDatabaseOfPlan(context, name, optional_idx(), bind_again);
+}
+
+optional_ptr<AttachedDatabase> DatabaseManager::GetDatabaseOfPlan(ClientContext &context, const Identifier &name,
+                                                                  optional_idx plan_oid, bool &bind_again) {
+	bind_again = false;
 	auto &meta_transaction = MetaTransaction::Get(context);
 	// first check if we have a local reference to this database already
 	auto database = meta_transaction.GetReferencedDatabase(name);
@@ -67,6 +74,19 @@ optional_ptr<AttachedDatabase> DatabaseManager::GetDatabase(ClientContext &conte
 		db = meta_transaction.GetTemporaryObjectsPtr();
 	} else {
 		db = GetDatabaseInternal(guard, name);
+		// a database that this transaction uses and that was renamed to this name comes before the databases of
+		// the manager, where it can be detached or replaced by now
+		auto renamed = meta_transaction.GetRenamedDatabase(name, db.get());
+		if (renamed) {
+			if (!plan_oid.IsValid()) {
+				return renamed;
+			}
+			// a cached plan is compared with the attached database it was made for, otherwise it is bound again
+			if (!db || db->oid != plan_oid.GetIndex()) {
+				bind_again = true;
+				return nullptr;
+			}
+		}
 	}
 	if (!db) {
 		return nullptr;
@@ -77,6 +97,12 @@ optional_ptr<AttachedDatabase> DatabaseManager::GetDatabase(ClientContext &conte
 shared_ptr<AttachedDatabase> DatabaseManager::GetDatabase(const Identifier &name) {
 	lock_guard<mutex> guard(databases_lock);
 	return GetDatabaseInternal(guard, name);
+}
+
+void DatabaseManager::UseListedDatabases(ClientContext &context, vector<shared_ptr<AttachedDatabase>> &databases) {
+	// the lock protects the names of the databases
+	lock_guard<mutex> guard(databases_lock);
+	MetaTransaction::Get(context).UseListedDatabases(databases);
 }
 
 shared_ptr<AttachedDatabase> DatabaseManager::GetDatabaseInternal(const lock_guard<mutex> &, const Identifier &name) {

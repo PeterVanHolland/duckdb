@@ -5,6 +5,12 @@
   "inherit_skip_tests": "test/configs/stats_dependent_tests.json",
   "skip_tests": [
     {
+      "reason": "Relies on the database name filter that the optimizer pushes into the catalog scan.",
+      "paths": [
+        "test/sql/attach/attach_alias_listing_filter.test"
+      ]
+    },
+    {
       "reason": "Checks selected-row UTF8 validation through a pushed-down Parquet filter.",
       "paths": [
         "test/parquet/selected_dlba_validation.test"
