@@ -41,6 +41,8 @@ private:
 	CatalogSet types;
 	//! The catalog set holding the coordinate systems
 	CatalogSet coordinate_systems;
+	//! Held while overloads are merged into the entry of a function, a second registration merges into the result
+	mutex function_overload_lock;
 
 public:
 	optional_ptr<CatalogEntry> AddEntry(CatalogTransaction transaction, unique_ptr<StandardEntry> entry,

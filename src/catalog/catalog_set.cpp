@@ -2,6 +2,8 @@
 #include "duckdb/transaction/transaction_data.hpp"
 
 #include "duckdb/catalog/catalog_entry/duck_table_entry.hpp"
+#include "duckdb/catalog/catalog_entry/scalar_function_catalog_entry.hpp"
+#include "duckdb/catalog/catalog_entry/table_function_catalog_entry.hpp"
 #include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
 #include "duckdb/storage/data_table.hpp"
 #include "duckdb/transaction/local_storage.hpp"
@@ -50,13 +52,14 @@ identifier_tree_t<unique_ptr<CatalogEntry>> &CatalogEntryMap::Entries() {
 	return entries;
 }
 
-void CatalogEntryMap::DropEntry(CatalogEntry &entry) {
+unique_ptr<CatalogEntry> CatalogEntryMap::DropEntry(CatalogEntry &entry) {
 	auto &name = entry.name;
 	auto chain = GetEntry(name);
 	if (!chain) {
 		throw InternalException("Attempting to drop entry with name %s but no chain with that name exists", name);
 	}
 	auto child = entry.TakeChild();
+	unique_ptr<CatalogEntry> dropped;
 	if (!entry.HasParent()) {
 		// This is the top of the chain
 		D_ASSERT(chain.get() == &entry);
@@ -64,7 +67,7 @@ void CatalogEntryMap::DropEntry(CatalogEntry &entry) {
 		D_ASSERT(it != entries.end());
 
 		// Remove the entry
-		it->second.reset();
+		dropped = std::move(it->second);
 		if (child) {
 			// Replace it with its child
 			it->second = std::move(child);
@@ -74,8 +77,10 @@ void CatalogEntryMap::DropEntry(CatalogEntry &entry) {
 	} else {
 		// Just replace the entry with its child
 		auto &parent = entry.Parent();
+		dropped = parent.TakeChild();
 		parent.SetChild(std::move(child));
 	}
+	return dropped;
 }
 
 optional_ptr<CatalogEntry> CatalogEntryMap::GetEntry(const Identifier &name) {
@@ -308,7 +313,84 @@ bool CatalogSet::RenameEntryInternal(CatalogTransaction transaction, CatalogEntr
 	return CreateEntryInternal(transaction, new_name, std::move(renamed_node), read_lock);
 }
 
+//! Copies the entry of a function, the copy shares the overloads
+static unique_ptr<CatalogEntry> CopyFunctionEntry(CatalogEntry &entry) {
+	switch (entry.type) {
+	case CatalogType::SCALAR_FUNCTION_ENTRY:
+		return entry.Cast<ScalarFunctionCatalogEntry>().CopyEntry();
+	case CatalogType::TABLE_FUNCTION_ENTRY:
+		return entry.Cast<TableFunctionCatalogEntry>().CopyEntry();
+	default:
+		throw InternalException("Cannot add function overloads to entry %s of type %s", entry.name,
+		                        CatalogTypeToString(entry.type));
+	}
+}
+
+bool CatalogSet::AlterFunctionWithoutTransaction(CatalogTransaction transaction, const Identifier &name,
+                                                 AlterInfo &alter_info) {
+	// a cleanup can free the entry once the lock is released, and the alter runs code of the extension
+	unique_ptr<CatalogEntry> copy;
+	optional_ptr<CatalogEntry> copied_entry;
+	{
+		lock_guard<mutex> read_lock(catalog_lock);
+		// a change of a connection is a conflict, also once its old version is cleaned up
+		copied_entry = GetEntryInternal(transaction, name);
+		if (!copied_entry) {
+			return false;
+		}
+		if (!alter_info.allow_internal && copied_entry->internal) {
+			throw CatalogException("Cannot alter entry %s because it is an internal system entry", copied_entry->name);
+		}
+		copy = CopyFunctionEntry(*copied_entry);
+		copy->oid = copied_entry->oid;
+	}
+	auto value = copy->AlterEntry(transaction, alter_info);
+	if (!value) {
+		// alter failed, but did not result in an error
+		return true;
+	}
+	value->timestamp = transaction.GetTransactionId();
+	value->set = this;
+	// Preserve the oid across the alter: an altered entry is the same logical object as before
+	value->oid = copy->oid;
+
+	// lock the catalog for writing
+	unique_lock<mutex> write_lock(catalog.GetWriteLock());
+	// lock this catalog set to disallow reading
+	unique_lock<mutex> read_lock(catalog_lock);
+	if (kept_functions.size() == kept_functions.capacity()) {
+		// an entry is kept below, which cannot fail once the new entry is installed
+		kept_functions.reserve(MaxValue<idx_t>(16, kept_functions.size() * 2));
+	}
+	auto entry = GetEntryInternal(transaction, name);
+	if (entry != copied_entry || entry->oid != copy->oid) {
+		// another alter without a transaction came first, a conflict like the change of a connection
+		// the entry that was built is kept: destroying its overloads runs code of the extension
+		kept_functions.push_back(std::move(value));
+		throw TransactionException("Catalog write-write conflict on alter with %s", name);
+	}
+	D_ASSERT(value->name == entry->name);
+	auto new_entry = value.get();
+	map.UpdateEntry(std::move(value));
+	// a binder can hold the entry of a function while an extension is loaded that adds overloads to it
+	kept_functions.push_back(new_entry->TakeChild());
+	// the dependency manager does nothing for an internal entry, which a function of the system catalog is
+	bool check_dependencies = !new_entry->internal;
+	read_lock.unlock();
+	write_lock.unlock();
+
+	if (check_dependencies) {
+		// Check the dependency manager to verify that there are no conflicting dependencies with this alter
+		catalog.GetDependencyManager()->AlterObject(transaction, *entry, *new_entry, alter_info);
+	}
+	return true;
+}
+
 bool CatalogSet::AlterEntry(CatalogTransaction transaction, const Identifier &name, AlterInfo &alter_info) {
+	if (!transaction.transaction &&
+	    (alter_info.type == AlterType::ALTER_SCALAR_FUNCTION || alter_info.type == AlterType::ALTER_TABLE_FUNCTION)) {
+		return AlterFunctionWithoutTransaction(transaction, name, alter_info);
+	}
 	// If the entry does not exist, we error
 	auto entry = GetEntry(transaction, name);
 	if (!entry) {
@@ -503,7 +585,11 @@ void CatalogSet::CleanupEntry(CatalogEntry &catalog_entry) {
 	lock_guard<mutex> write_lock(catalog.GetWriteLock());
 	lock_guard<mutex> lock(catalog_lock);
 	auto &parent = catalog_entry.Parent();
-	map.DropEntry(catalog_entry);
+	auto dropped = map.DropEntry(catalog_entry);
+	if (held_entries.find(catalog_entry) != held_entries.end()) {
+		// a caller without a transaction still reads the entry
+		kept_held_entries.push_back(std::move(dropped));
+	}
 	if (parent.deleted && !parent.HasChild() && !parent.HasParent()) {
 		// The entry's parent is a tombstone and the entry had no child
 		// clean up the mapping and the tombstone entry as well
@@ -648,6 +734,27 @@ optional_ptr<CatalogEntry> CatalogSet::GetEntry(CatalogTransaction transaction, 
 
 optional_ptr<CatalogEntry> CatalogSet::GetEntry(ClientContext &context, const Identifier &name) {
 	return GetEntry(catalog.GetCatalogTransaction(context), name);
+}
+
+optional_ptr<CatalogEntry> CatalogSet::GetEntryAndKeep(const Identifier &name) {
+	auto transaction = CatalogTransaction::GetSystemTransaction(catalog.GetDatabase());
+	lock_guard<mutex> lock(catalog_lock);
+	auto entry_value = map.GetEntry(name);
+	if (!entry_value) {
+		return nullptr;
+	}
+	auto &entry = GetEntryForTransaction(transaction, *entry_value);
+	if (entry.deleted) {
+		return nullptr;
+	}
+	if (held_entries.find(entry) == held_entries.end()) {
+		// room to keep the entry is made here, a cleanup cannot fail
+		if (kept_held_entries.capacity() <= held_entries.size()) {
+			kept_held_entries.reserve(MaxValue<idx_t>(16, held_entries.size() * 2));
+		}
+		held_entries.insert(entry);
+	}
+	return &entry;
 }
 
 void CatalogSet::UpdateTimestamp(CatalogEntry &entry, transaction_t timestamp) {
