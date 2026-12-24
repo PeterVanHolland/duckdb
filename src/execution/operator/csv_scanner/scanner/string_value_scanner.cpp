@@ -1739,7 +1739,9 @@ StringValueScanner::MoveBufferResult StringValueScanner::TryMoveToNextBuffer() {
 		LinePosition current_line_start = {iterator.pos.buffer_idx, iterator.pos.buffer_pos, result.buffer_size};
 		result.current_line_position.begin = result.current_line_position.end;
 		result.current_line_position.end = current_line_start;
-		result.InvalidState(result);
+		if (!result.current_errors.HasErrorType(UNTERMINATED_QUOTES, result.cur_col_id)) {
+			result.InvalidState(result);
+		}
 		if (!iterator.IsBoundarySet()) {
 			// without a boundary there is no FinishBoundaryScan to handle the error of this row
 			const auto chunk_col_id_before = result.chunk_col_id;

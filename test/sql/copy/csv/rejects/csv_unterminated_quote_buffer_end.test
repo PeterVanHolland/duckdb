@@ -1,0 +1,56 @@
+# name: test/sql/copy/csv/rejects/csv_unterminated_quote_buffer_end.test
+# description: The open quote of a last line that crosses a buffer end is recorded once
+# group: [rejects]
+
+# the last line opens a quote that the file never closes, the second buffer starts at its escaped quote
+statement ok
+COPY (SELECT ('1' || chr(10) || '2' || chr(10) || '"1""2')::BLOB)
+TO '__TEST_DIR__/open_quote_escape.csv' (FORMAT BLOB)
+
+# a value with text behind its quote in front of the open quote
+statement ok
+COPY (SELECT ('1,1' || chr(10) || '"a"x,"b')::BLOB) TO '__TEST_DIR__/open_quote_second_column.csv' (FORMAT BLOB)
+
+foreach parallel true false
+
+query I
+SELECT * FROM read_csv('__TEST_DIR__/open_quote_escape.csv', auto_detect=false, header=false, new_line='\n',
+quote='"', escape='"', columns={'a': 'INTEGER'}, max_line_size=6, buffer_size=6, strict_mode=true,
+store_rejects=true, parallel={parallel}) ORDER BY ALL
+----
+1
+2
+
+query III
+SELECT line, column_idx, error_type FROM reject_errors ORDER BY error_type
+----
+3	1	CAST
+3	1	UNQUOTED VALUE
+
+statement ok
+DROP TABLE reject_errors
+
+statement ok
+DROP TABLE reject_scans
+
+# the open quote of another column of the line is an error of its own
+query II
+SELECT * FROM read_csv('__TEST_DIR__/open_quote_second_column.csv', auto_detect=false, header=false,
+new_line='\n', quote='"', escape='"', columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, strict_mode=true,
+store_rejects=true, parallel={parallel})
+----
+1	1
+
+query III
+SELECT line, column_idx, error_type FROM reject_errors ORDER BY column_idx
+----
+2	1	UNQUOTED VALUE
+2	2	UNQUOTED VALUE
+
+statement ok
+DROP TABLE reject_errors
+
+statement ok
+DROP TABLE reject_scans
+
+endloop
