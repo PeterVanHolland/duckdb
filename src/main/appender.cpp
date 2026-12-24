@@ -11,6 +11,7 @@
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/connection.hpp"
 #include "duckdb/main/database.hpp"
+#include "duckdb/main/error_manager.hpp"
 #include "duckdb/storage/data_table.hpp"
 #include "duckdb/planner/expression_binder/constant_binder.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
@@ -29,6 +30,7 @@
 #include "duckdb/parser/expression/parameter_expression.hpp"
 #include "duckdb/parser/tableref/expressionlistref.hpp"
 #include "duckdb/planner/binder.hpp"
+#include "utf8proc_wrapper.hpp"
 
 namespace duckdb {
 
@@ -111,6 +113,18 @@ void BaseAppender::AppendDecimalValueInternal(Vector &col, SRC input) {
 	default:
 		InternalException::Throw("Type not implemented for AppenderType");
 	}
+}
+
+//! A text that the caller hands over as bytes is copied as it is, so it has to be valid UTF-8
+static void VerifyAppendedText(const string_t &input) {
+	if (Utf8Proc::Analyze(input.GetData(), input.GetSize()) == UnicodeType::INVALID) {
+		throw ErrorManager::InvalidUnicodeError(input.GetString(), "appender");
+	}
+}
+
+//! Every other value is cast to a text by the appender
+template <class T>
+static void VerifyAppendedText(const T &) {
 }
 
 template <class T>
@@ -197,6 +211,7 @@ void BaseAppender::AppendValueInternal(T input) {
 		AppendValueInternal<T, interval_t>(col, input);
 		break;
 	case LogicalTypeId::VARCHAR:
+		VerifyAppendedText(input);
 		FlatVector::GetDataMutable<string_t>(col)[chunk.size()] =
 		    StringCast::Operation<T>(input, StringVector::GetStringHeap(col));
 		break;
