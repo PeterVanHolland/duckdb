@@ -204,7 +204,8 @@ bool NotNullExpressionAnalyzer::IsNotNull(LogicalOperator &op, const Expression 
 			}
 		}
 		auto table = get.GetTable();
-		if (!table || has_dml_cte) {
+		// the statistics of a table do not describe the version that a time travel scan reads
+		if (!table || has_dml_cte || get.at_clause) {
 			return false;
 		}
 		auto &column_index = get.GetColumnIndex(binding);
