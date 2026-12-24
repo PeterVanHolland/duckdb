@@ -232,6 +232,24 @@ SELECT list_transform([j], x -> x->>'a') FROM t;
 ----
 <REGEX>:.*Referenced column "x" not found.*
 
+# a stored arrow lambda whose body is a ->> without a value stays a lambda
+statement ok
+ATTACH '{TEST_DIR}/arrow_chain_lambda.db' AS stored;
+
+statement ok
+CREATE VIEW stored.v AS SELECT list_transform([1], x -> ('7' ->> 'k')) AS r;
+
+statement ok
+DETACH stored;
+
+statement ok
+ATTACH '{TEST_DIR}/arrow_chain_lambda.db' AS stored;
+
+query I
+SELECT r FROM stored.v;
+----
+[NULL]
+
 statement ok
 SET lambda_syntax = 'DISABLE_SINGLE_ARROW';
 

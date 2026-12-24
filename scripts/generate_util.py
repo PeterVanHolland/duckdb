@@ -276,6 +276,9 @@ def generate_subclass_equals(entry):
     if class_name == 'FunctionExpression':
         # a call inlined from the catalog binds differently from the same call in the query
         lines.extend(['\tif (catalog_owned != other_p.catalog_owned) {', '\t\treturn false;', '\t}'])
+    if class_name == 'LambdaExpression':
+        # a chain that DuckDB 2.0.0 stored binds differently from the same arrow in the query
+        lines.extend(['\tif (stored_chain != other_p.stored_chain) {', '\t\treturn false;', '\t}'])
     lines.append('\treturn true;')
     lines.append('}')
     return lines
@@ -385,6 +388,8 @@ def generate_subclass_copy(entry):
         lines.append('\tcopy->is_legacy_function_call = is_legacy_function_call;')
     if class_name == 'FunctionExpression':
         lines.append('\tcopy->catalog_owned = catalog_owned;')
+    if class_name == 'LambdaExpression':
+        lines.append('\tcopy->stored_chain = stored_chain;')
 
     for member in entry.get('members', []):
         if member_should_be_copied(member):

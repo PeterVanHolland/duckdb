@@ -27,6 +27,7 @@
 #include "duckdb/main/database_manager.hpp"
 #include "duckdb/main/settings/debug.hpp"
 #include "duckdb/parser/constraints/unique_constraint.hpp"
+#include "duckdb/parser/expression/lambda_expression.hpp"
 #include "duckdb/parser/parsed_data/alter_table_info.hpp"
 #include "duckdb/parser/parsed_data/create_schema_info.hpp"
 #include "duckdb/parser/parsed_data/create_type_info.hpp"
@@ -947,6 +948,7 @@ void WriteAheadLogDeserializer::ReplayCreateTable() {
 	if (DeserializeOnly()) {
 		return;
 	}
+	LambdaExpression::MarkStoredChains(*info);
 	// bind the constraints to the table again
 	// the qualified name is [catalog, schema_path..., name] - navigate the (possibly nested) schema path
 	auto &path = info->GetQualifiedName().Path();
@@ -983,6 +985,7 @@ void ReplayWithoutIndex(ClientContext &context, Catalog &catalog, AlterInfo &inf
 	if (only_deserialize) {
 		return;
 	}
+	LambdaExpression::MarkStoredChains(info);
 	// the WAL carries the catalog name the entry had when it was written - re-root it in the catalog we replay into
 	// (the database can be attached under a different name)
 	info.SetQualifiedName(info.GetQualifiedName().WithCatalog(catalog.GetName()));
@@ -1174,6 +1177,7 @@ void WriteAheadLogDeserializer::ReplayCreateView() {
 	if (DeserializeOnly()) {
 		return;
 	}
+	LambdaExpression::MarkStoredChains(entry);
 	catalog.CreateView(context, entry);
 }
 
@@ -1342,6 +1346,7 @@ void WriteAheadLogDeserializer::ReplayCreateMacro() {
 		return;
 	}
 
+	LambdaExpression::MarkStoredChains(entry);
 	catalog.CreateFunction(context, entry);
 }
 
@@ -1366,6 +1371,7 @@ void WriteAheadLogDeserializer::ReplayCreateTableMacro() {
 	if (DeserializeOnly()) {
 		return;
 	}
+	LambdaExpression::MarkStoredChains(entry);
 	catalog.CreateFunction(context, entry);
 }
 
