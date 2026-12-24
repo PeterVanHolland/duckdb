@@ -1,0 +1,87 @@
+# name: test/sql/copy/csv/test_last_line_columns_buffer_end.test
+# description: A last line without a line break keeps its column count error when a buffer ends before its last byte
+# group: [csv]
+
+# nine bytes, with buffers of 8 bytes the second one holds the last byte
+statement ok
+COPY (SELECT ('1,2' || chr(10) || '3,4,5')::BLOB) TO '{TEST_DIR}/last_line_too_many.csv' (FORMAT BLOB)
+
+loop buffer_size 7 10
+
+statement error
+SELECT count(*) FROM read_csv('{TEST_DIR}/last_line_too_many.csv', auto_detect=false, header=false, delim=',',
+    quote='', escape='', new_line='\n', columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, parallel=false,
+    max_line_size={buffer_size}, buffer_size={buffer_size})
+----
+Expected Number of Columns: 2 Found: 3
+
+statement error
+SELECT count(*) FROM read_csv('{TEST_DIR}/last_line_too_many.csv', auto_detect=false, header=false, delim=',',
+    quote='', escape='', new_line='\n', columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, parallel=false,
+    max_line_size={buffer_size}, buffer_size={buffer_size}, null_padding=true)
+----
+Expected Number of Columns: 2 Found: 3
+
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/last_line_too_many.csv', auto_detect=false, header=false, delim=',',
+    quote='', escape='', new_line='\n', columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, parallel=false,
+    max_line_size={buffer_size}, buffer_size={buffer_size}, ignore_errors=true)
+----
+1
+
+endloop
+
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/last_line_too_many.csv', auto_detect=false, header=false, delim=',',
+    quote='', escape='', new_line='\n', columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, parallel=false,
+    max_line_size=8, buffer_size=8, store_rejects=true)
+----
+1
+
+query IT
+SELECT line, error_type FROM reject_errors
+----
+2	TOO MANY COLUMNS
+
+statement ok
+DROP TABLE reject_errors
+
+statement ok
+DROP TABLE reject_scans
+
+statement ok
+CREATE TABLE loaded(a VARCHAR, b VARCHAR)
+
+statement error
+COPY loaded FROM '{TEST_DIR}/last_line_too_many.csv' (AUTO_DETECT false, HEADER false, DELIM ',', QUOTE '',
+    ESCAPE '', NEW_LINE '\n', PARALLEL false, MAX_LINE_SIZE 8, BUFFER_SIZE 8)
+----
+Expected Number of Columns: 2 Found: 3
+
+query I
+SELECT count(*) FROM loaded
+----
+0
+
+# ten bytes with \r\n line ends, with buffers of 9 bytes the second one holds the last byte
+statement ok
+COPY (SELECT ('1,2' || chr(13) || chr(10) || '3,4,5')::BLOB) TO '{TEST_DIR}/last_line_too_many_crlf.csv'
+    (FORMAT BLOB)
+
+statement error
+SELECT count(*) FROM read_csv('{TEST_DIR}/last_line_too_many_crlf.csv', auto_detect=false, header=false,
+    delim=',', quote='', escape='', new_line='\r\n', columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, parallel=false,
+    max_line_size=9, buffer_size=9)
+----
+Expected Number of Columns: 2 Found: 3
+
+# a last line of one value is a row with null_padding, also when no column of it is read
+statement ok
+COPY (SELECT ('1,2' || chr(10) || '34567')::BLOB) TO '{TEST_DIR}/last_line_too_few.csv' (FORMAT BLOB)
+
+query II
+SELECT count(*), count(b) FROM read_csv('{TEST_DIR}/last_line_too_few.csv', auto_detect=false, header=false,
+    delim=',', quote='', escape='', new_line='\n', columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, parallel=false,
+    max_line_size=8, buffer_size=8, null_padding=true)
+----
+2	1
