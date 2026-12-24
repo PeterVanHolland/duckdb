@@ -1,0 +1,160 @@
+# name: test/sql/upsert/upsert_value_functions.test
+# description: Value functions without parentheses in ON CONFLICT DO UPDATE
+# group: [upsert]
+
+statement ok
+CREATE TABLE tbl (id INTEGER PRIMARY KEY, v VARCHAR, l VARCHAR[]);
+
+statement ok
+INSERT INTO tbl VALUES (1, 'old', ['a']);
+
+# in the SET clause
+statement ok
+INSERT INTO tbl VALUES (1, 'new', NULL) ON CONFLICT (id) DO UPDATE SET v = current_schema;
+
+query I
+SELECT v = current_schema() FROM tbl;
+----
+true
+
+# in the condition of the update
+statement ok
+INSERT INTO tbl VALUES (1, 'new', NULL)
+ON CONFLICT (id) DO UPDATE SET v = excluded.v WHERE current_schema = current_schema();
+
+query I
+SELECT v FROM tbl;
+----
+new
+
+statement ok
+INSERT INTO tbl VALUES (1, 'other', NULL)
+ON CONFLICT (id) DO UPDATE SET v = excluded.v WHERE current_schema <> current_schema();
+
+query I
+SELECT v FROM tbl;
+----
+new
+
+# inside an expression, in upper case, quoted, and with an alias of the table
+statement ok
+INSERT INTO tbl VALUES (1, 'other', NULL)
+ON CONFLICT (id) DO UPDATE SET v = CASE WHEN CURRENT_SCHEMA = current_schema() THEN 'case' ELSE tbl.v END;
+
+query I
+SELECT v FROM tbl;
+----
+case
+
+statement ok
+INSERT INTO tbl AS target VALUES (1, 'other', NULL)
+ON CONFLICT (id) DO UPDATE SET v = target.v || ' ' || "current_schema";
+
+query I
+SELECT v = 'case ' || current_schema() FROM tbl;
+----
+true
+
+# in the body of a lambda
+statement ok
+INSERT INTO tbl VALUES (1, 'other', NULL)
+ON CONFLICT (id) DO UPDATE SET l = list_transform(l, lambda x: x || ' ' || current_schema || ' ' || v);
+
+query I
+SELECT l = ['a ' || current_schema() || ' ' || v] FROM tbl;
+----
+true
+
+foreach value_function current_catalog current_schema current_role current_user session_user user
+
+statement ok
+UPDATE tbl SET v = NULL;
+
+statement ok
+INSERT INTO tbl VALUES (1, 'other', NULL) ON CONFLICT (id) DO UPDATE SET v = {value_function};
+
+query I
+SELECT v = {value_function} FROM tbl;
+----
+true
+
+endloop
+
+# a column of the table with the name of a value function is the column
+statement ok
+CREATE TABLE named (id INTEGER PRIMARY KEY, "user" VARCHAR, "current_schema" VARCHAR, v VARCHAR);
+
+statement ok
+INSERT INTO named VALUES (1, 'old user', 'old schema', NULL);
+
+statement ok
+INSERT INTO named VALUES (1, 'new user', 'new schema', NULL)
+ON CONFLICT (id) DO UPDATE SET v = user || ', ' || current_schema || ', ' || excluded.user;
+
+query I
+SELECT v FROM named;
+----
+old user, old schema, new user
+
+# a name that is neither a column nor a value function
+statement error
+INSERT INTO tbl VALUES (1, 'other', NULL) ON CONFLICT (id) DO UPDATE SET v = current_schem;
+----
+<REGEX>:.*Binder Error.*does not have a column named "current_schem".*
+
+# a value function that is qualified with the table is a column
+statement error
+INSERT INTO tbl VALUES (1, 'other', NULL) ON CONFLICT (id) DO UPDATE SET v = tbl.current_schema;
+----
+<REGEX>:.*Binder Error.*does not have a column named "current_schema".*
+
+# the value functions of dates and times
+require icu
+
+statement ok
+CREATE TABLE dates (id INTEGER PRIMARY KEY, d DATE, ts TIMESTAMP);
+
+statement ok
+INSERT INTO dates VALUES (1, NULL, NULL);
+
+# one transaction has one current date
+statement ok
+BEGIN;
+
+statement ok
+INSERT INTO dates VALUES (1, NULL, NULL) ON CONFLICT (id) DO UPDATE SET d = current_date;
+
+statement ok
+INSERT INTO dates VALUES (1, NULL, NULL) ON CONFLICT (id) DO UPDATE SET ts = localtimestamp;
+
+query II
+SELECT d = current_date, ts = localtimestamp FROM dates;
+----
+true	true
+
+statement ok
+COMMIT;
+
+statement ok
+INSERT INTO dates VALUES (1, DATE '2000-01-01', NULL)
+ON CONFLICT (id) DO UPDATE SET d = excluded.d WHERE current_date > excluded.d;
+
+query I
+SELECT d FROM dates;
+----
+2000-01-01
+
+foreach value_function current_date current_time current_timestamp localtime localtimestamp
+
+statement ok
+UPDATE tbl SET v = NULL;
+
+statement ok
+INSERT INTO tbl VALUES (1, 'other', NULL) ON CONFLICT (id) DO UPDATE SET v = {value_function}::VARCHAR;
+
+query I
+SELECT v IS NOT NULL FROM tbl;
+----
+true
+
+endloop
