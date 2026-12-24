@@ -1,0 +1,75 @@
+# name: test/sql/copy/csv/csv_invalid_last_row_buffer_start.test
+# description: A last row in an invalid state raises its error when its last value starts the last buffer
+# group: [csv]
+
+# the last line ends in a quoted value and a line feed alone, which a strict read of a \r\n file refuses
+statement ok
+COPY (SELECT ('1;2' || chr(13) || chr(10) || '3;4' || chr(13) || chr(10) || '56;"x"' || chr(10))::BLOB)
+    TO '{TEST_DIR}/quote_lf.csv' (FORMAT BLOB)
+
+# text behind the closing quote, the file ends without a line break
+statement ok
+COPY (SELECT ('1;2' || chr(10) || '3;4' || chr(10) || '56;"x"y')::BLOB) TO '{TEST_DIR}/quote_text.csv' (FORMAT BLOB)
+
+foreach parallel true false
+
+# the last buffer of 12 bytes starts at the delimiter, the one of 13 bytes at the opening quote
+foreach size 12 13 17
+
+statement error
+SELECT * FROM read_csv('{TEST_DIR}/quote_lf.csv', auto_detect=false, header=false, delim=';', quote='"', escape='',
+    new_line='\r\n', columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, max_line_size={size}, buffer_size={size},
+    parallel={parallel})
+----
+Value with unterminated quote found
+
+# the error shows the last line
+statement error
+SELECT * FROM read_csv('{TEST_DIR}/quote_lf.csv', auto_detect=false, header=false, delim=';', quote='"', escape='',
+    new_line='\r\n', columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, max_line_size={size}, buffer_size={size},
+    parallel={parallel})
+----
+56;"x"
+
+query II
+SELECT * FROM read_csv('{TEST_DIR}/quote_lf.csv', auto_detect=false, header=false, delim=';', quote='"', escape='',
+    new_line='\r\n', columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, max_line_size={size}, buffer_size={size},
+    parallel={parallel}, store_rejects=true)
+----
+1	2
+3	4
+
+query III
+SELECT line, column_idx, error_type FROM reject_errors
+----
+3	2	UNQUOTED VALUE
+
+statement ok
+DROP TABLE reject_errors
+
+statement ok
+DROP TABLE reject_scans
+
+query II
+SELECT * FROM read_csv('{TEST_DIR}/quote_lf.csv', auto_detect=false, header=false, delim=';', quote='"', escape='',
+    new_line='\r\n', columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, max_line_size={size}, buffer_size={size},
+    parallel={parallel}, ignore_errors=true)
+----
+1	2
+3	4
+
+endloop
+
+# the last buffer of 10 bytes starts at the delimiter, the one of 11 bytes at the opening quote
+foreach size 10 11 16
+
+statement error
+SELECT * FROM read_csv('{TEST_DIR}/quote_text.csv', auto_detect=false, header=false, delim=';', quote='"', escape='',
+    new_line='\n', columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, max_line_size={size}, buffer_size={size},
+    parallel={parallel})
+----
+Value with unterminated quote found
+
+endloop
+
+endloop
