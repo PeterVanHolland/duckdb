@@ -1,0 +1,249 @@
+# name: test/sql/catalog/view/view_catalog_alias_file.test
+# description: Test that a view reads an unquoted file name that starts with the name of its own database
+# group: [view]
+
+statement ok
+SET file_search_path = '{TEST_DIR}'
+
+foreach file main.csv eu.csv old.csv sales.csv sales.main.csv sales.eu.csv sales.old.csv sales.sales.csv
+
+statement ok
+COPY (SELECT '{file}' AS name) TO '{TEST_DIR}/{file}'
+
+endloop
+
+statement ok
+ATTACH '{TEST_DIR}/view_catalog_alias_file.db' AS sales
+
+statement ok
+CREATE TABLE memory.csv AS SELECT 'table' AS name
+
+statement ok
+ATTACH ':memory:' AS eu
+
+statement ok
+CREATE TABLE eu.csv AS SELECT 'other database' AS name
+
+statement ok
+CREATE SCHEMA sales.old
+
+statement ok
+CREATE SCHEMA sales.s1
+
+statement ok
+CREATE TABLE sales.old.csv AS SELECT 'own table' AS name
+
+statement ok
+CREATE VIEW sales.one AS FROM sales.csv
+
+# the file has one name in every database
+query I
+SELECT contains(sql, 'FROM "sales.csv"') FROM duckdb_views() WHERE view_name = 'one'
+----
+true
+
+statement ok
+CREATE VIEW sales.two AS FROM sales.eu.csv
+
+statement ok
+CREATE VIEW sales.with_main AS FROM sales.main.csv
+
+statement ok
+CREATE VIEW sales.s1.in_schema AS FROM sales.csv
+
+statement ok
+CREATE VIEW sales.of_table AS FROM sales.old.csv
+
+# a table of the database goes before the file
+statement ok
+CREATE TABLE sales.csv AS SELECT 'main table' AS name
+
+statement ok
+CREATE VIEW sales.table_first AS FROM sales.csv
+
+query I
+FROM sales.table_first
+----
+main table
+
+# the rest of this name is that table
+statement ok
+CREATE VIEW sales.twice AS FROM sales.sales.csv
+
+statement ok
+DROP TABLE sales.csv
+
+# a table or a CTE can have the name of the file
+statement ok
+CREATE TABLE memory."sales.csv" AS SELECT 'table' AS name
+
+statement ok
+CREATE VIEW sales.beside_table AS FROM sales.csv
+
+query I
+FROM sales.beside_table
+----
+sales.csv
+
+statement ok
+DROP TABLE memory."sales.csv"
+
+statement ok
+CREATE VIEW sales.beside_cte AS WITH "sales.csv" AS (SELECT 'cte' AS name) FROM sales.csv
+
+query I
+FROM sales.beside_cte
+----
+sales.csv
+
+# the recurring table of a CTE is no file
+statement ok
+CREATE VIEW sales.recurring AS WITH RECURSIVE csv(n) AS (
+	SELECT 1 UNION SELECT n + 1 FROM sales.recurring.csv WHERE n < 3
+) SELECT max(n) FROM csv
+
+query I
+FROM sales.recurring
+----
+3
+
+# a system table is no file
+statement ok
+CREATE VIEW sales.built_in AS SELECT count(*) > 0 AS name FROM sales.information_schema.tables
+
+# a deferred view can wait for a table, also with the name of a file
+statement ok
+CREATE VIEW sales.deferred WITH (DEFER_BINDING) AS FROM sales.s1.later
+
+statement ok
+CREATE VIEW sales.deferred_csv WITH (DEFER_BINDING) AS FROM sales.s1.csv
+
+statement ok
+CREATE VIEW sales.deferred_file WITH (DEFER_BINDING) AS FROM sales.eu.csv
+
+statement ok
+CREATE VIEW sales.sheet WITH (DEFER_BINDING) AS FROM sales.xlsx
+
+query I
+SELECT contains(sql, 'sales.xlsx') FROM duckdb_views() WHERE view_name = 'sheet'
+----
+true
+
+# a version is one of a table
+statement ok
+CREATE VIEW sales.at_version WITH (DEFER_BINDING) AS FROM sales.csv AT (VERSION => 1)
+
+query I
+SELECT contains(sql, 'sales') FROM duckdb_views() WHERE view_name = 'at_version'
+----
+false
+
+# a part of a view that nothing reads can also wait for a table
+statement ok
+CREATE VIEW sales.unused AS WITH u AS (FROM sales.absent), w AS (FROM sales.s1.absent) SELECT 'unused' AS name
+
+query I
+SELECT contains(sql, 'sales') FROM duckdb_views() WHERE view_name = 'unused'
+----
+false
+
+statement ok
+DETACH sales
+
+statement ok
+ATTACH '{TEST_DIR}/view_catalog_alias_file.db' AS sales
+
+foreach table later csv
+
+statement ok
+CREATE TABLE sales.s1.{table} AS SELECT 'later table' AS name
+
+endloop
+
+query I
+FROM sales.deferred_csv
+----
+later table
+
+foreach db sales other
+
+query I
+FROM {db}.one
+----
+sales.csv
+
+query I
+FROM {db}.two
+----
+sales.eu.csv
+
+query I
+FROM {db}.with_main
+----
+sales.main.csv
+
+query I
+FROM {db}.s1.in_schema
+----
+sales.csv
+
+query I
+FROM {db}.of_table
+----
+own table
+
+query I
+FROM {db}.twice
+----
+sales.sales.csv
+
+query I
+FROM {db}.built_in
+----
+true
+
+query I
+FROM {db}.deferred
+----
+later table
+
+query I
+FROM {db}.deferred_file
+----
+sales.eu.csv
+
+onlyif db=sales
+statement ok
+DETACH sales
+
+onlyif db=sales
+statement ok
+ATTACH '{TEST_DIR}/view_catalog_alias_file.db' AS other
+
+onlyif db=sales
+statement ok
+ATTACH ':memory:' AS sales
+
+onlyif db=sales
+statement ok
+CREATE TABLE sales.csv AS SELECT 'other database' AS name
+
+endloop
+
+# neither does a schema of the database
+statement ok
+CREATE SCHEMA other.sales
+
+statement ok
+CREATE TABLE other.sales.csv AS SELECT 'own schema' AS name
+
+query I
+FROM other.one
+----
+sales.csv
+
+# a missing table is an error as before
+statement error
+CREATE VIEW other.missing AS FROM other.nothing
+----
+Table with name nothing does not exist

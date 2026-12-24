@@ -635,6 +635,8 @@ private:
 
 	//! Tries to bind the table name with replacement scans
 	BoundStatement BindWithReplacementScan(ClientContext &context, BaseTableRef &ref);
+	//! Whether a replacement scan takes the table name, which becomes one identifier when that means the same file
+	bool HasReplacementScan(QualifiedName &name);
 
 	BoundStatement Bind(SelectStatement &stmt);
 	//! The statement that executes a fully remote statement remotely, or nullptr if the statement is bound as is.

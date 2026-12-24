@@ -26,54 +26,79 @@
 
 namespace duckdb {
 
-static bool TryLoadExtensionForReplacementScan(ClientContext &context, const string &table_name) {
+static string ExtensionForReplacementScan(const string &table_name) {
 	auto lower_name = StringUtil::Lower(table_name);
-	if (!Settings::Get<AutoloadKnownExtensionsSetting>(context)) {
-		return false;
-	}
-
 	for (const auto &entry : EXTENSION_FILE_POSTFIXES) {
 		if (StringUtil::EndsWith(lower_name, entry.name)) {
-			ExtensionHelper::AutoLoadExtension(context, entry.extension);
-			return true;
+			return entry.extension;
 		}
 	}
 
 	for (const auto &entry : EXTENSION_FILE_CONTAINS) {
 		if (StringUtil::Contains(lower_name, entry.name)) {
-			ExtensionHelper::AutoLoadExtension(context, entry.extension);
-			return true;
+			return entry.extension;
 		}
 	}
 
-	return false;
+	return string();
 }
 
-BoundStatement Binder::BindWithReplacementScan(ClientContext &context, BaseTableRef &ref) {
-	if (!ClientConfig::GetConfig(context).use_replacement_scans) {
-		return BoundStatement();
+static bool TryLoadExtensionForReplacementScan(ClientContext &context, const string &table_name) {
+	if (!Settings::Get<AutoloadKnownExtensionsSetting>(context)) {
+		return false;
 	}
-	ReplacementScanInput input(ref.GetQualifiedName());
-	unique_ptr<TableRef> replacement_function;
+	auto extension = ExtensionForReplacementScan(table_name);
+	if (extension.empty()) {
+		return false;
+	}
+	ExtensionHelper::AutoLoadExtension(context, extension);
+	return true;
+}
+
+static unique_ptr<TableRef> GetReplacementScan(ClientContext &context, const QualifiedName &name) {
+	if (!ClientConfig::GetConfig(context).use_replacement_scans) {
+		return nullptr;
+	}
+	ReplacementScanInput input(name);
 
 	// Connection-scoped replacement scans are consulted first
 	for (const auto &scan : ClientConfig::GetConfig(context).replacement_scans) {
 		if (auto result = scan->function(context, input, scan->data.get())) {
-			replacement_function = std::move(result);
-			break;
+			return result;
 		}
 	}
 
 	// Then the database-wide ones, including the built-in file scans
-	if (!replacement_function) {
-		for (const auto &scan : DBConfig::GetConfig(context).replacement_scans.Snapshot()) {
-			if (auto result = scan->function(context, input, scan->data.get())) {
-				replacement_function = std::move(result);
-				break;
-			}
+	for (const auto &scan : DBConfig::GetConfig(context).replacement_scans.Snapshot()) {
+		if (auto result = scan->function(context, input, scan->data.get())) {
+			return result;
 		}
 	}
+	return nullptr;
+}
 
+bool Binder::HasReplacementScan(QualifiedName &name) {
+	auto path = ReplacementScan::GetFullPath(name);
+	try {
+		auto scan = GetReplacementScan(context, name);
+		if (!scan) {
+			// the bind can load an extension that reads the file
+			return !ExtensionForReplacementScan(path).empty();
+		}
+		QualifiedName file_name(Identifier(std::move(path)));
+		auto file_scan = GetReplacementScan(context, file_name);
+		// a scan without an alias of its own gets one from the last part of the name
+		if (file_scan && !file_scan->alias.empty() && file_scan->Equals(*scan)) {
+			name = std::move(file_name);
+		}
+	} catch (std::exception &) {
+		// the bind asks the scan again and reports why it refuses the name
+	}
+	return true;
+}
+
+BoundStatement Binder::BindWithReplacementScan(ClientContext &context, BaseTableRef &ref) {
+	auto replacement_function = GetReplacementScan(context, ref.GetQualifiedName());
 	if (!replacement_function) {
 		return BoundStatement();
 	}

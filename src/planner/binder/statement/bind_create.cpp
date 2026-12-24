@@ -694,14 +694,35 @@ QualifiedName Binder::StoredEntryName(const CreateViewInfo &base, bool is_stored
 		}
 		return name;
 	}
+	// an unquoted file name such as sales.csv parses as a table of the database sales
+	bool can_be_file = type == CatalogType::TABLE_ENTRY && !at_clause;
+	auto file_name = name;
+	auto is_file = [&]() {
+		if (!can_be_file || !HasReplacementScan(file_name)) {
+			return false;
+		}
+		identifier_set_t cte_names;
+		CollectCTENames(*base.query->node, cte_names);
+		bool can_be_cte =
+		    cte_names.count(file_name.Name()) > 0 || (name.Schema() == "recurring" && cte_names.count(name.Name()) > 0);
+		// a view that is not bound yet can also wait for a table
+		if (can_be_cte || is_stored || is_deferred || find(file_name)) {
+			file_name = name;
+		}
+		return true;
+	};
 	if (stored_name.Path().size() > 1) {
-		return stored_name;
+		bool is_missing = can_be_file && !find(name) && !find(name.WithCatalog(Identifier::SystemCatalog()));
+		return is_missing && is_file() ? file_name : stored_name;
 	}
 	auto entry = find(QualifiedName(view_name.Catalog(), Identifier(), name.Name()));
 	if (!entry && (type == CatalogType::SCALAR_FUNCTION_ENTRY ||
 	               find(QualifiedName(Identifier::SystemCatalog(), Identifier(), name.Name())))) {
 		// a built-in entry
 		return stored_name;
+	}
+	if (!entry && is_file()) {
+		return file_name;
 	}
 	if (!entry && is_deferred && type != CatalogType::TABLE_ENTRY) {
 		auto default_schema = Catalog::GetCatalog(context, view_name.Catalog()).GetDefaultSchema();
