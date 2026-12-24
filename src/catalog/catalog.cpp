@@ -1384,9 +1384,52 @@ CatalogEntryLookup Catalog::TryLookupDefaultSchema(CatalogEntryRetriever &retrie
 	return {nullptr, nullptr, ErrorData()};
 }
 
+[[noreturn]] static void ThrowAmbiguousViewName(const QualifiedName &name) {
+	throw BinderException("Ambiguous reference to catalog or schema %s in a view of catalog %s, which stores the "
+	                      "references to its own schemas without the catalog name",
+	                      name.Catalog(), SQLIdentifier(name.ViewCatalog()));
+}
+
+//! Throws if a name in the query of a view leads to a database, but can mean a schema of the view's catalog as well
+static void CheckViewName(ClientContext &context, const QualifiedName &name) {
+	auto &view_catalog = name.ViewCatalog();
+	if (view_catalog.empty() || name.Catalog().empty() || name.Catalog() == view_catalog) {
+		return;
+	}
+	auto catalog = Catalog::GetCatalogEntry(context, view_catalog);
+	auto schema_path = name.SchemaPath();
+	schema_path.insert(schema_path.begin(), name.Catalog());
+	if (!catalog || !catalog->CheckAmbiguousCatalogOrSchema(context, schema_path[0]) ||
+	    !Catalog::GetSchema(context, view_catalog, schema_path, OnEntryNotFound::RETURN_NULL)) {
+		return;
+	}
+	ThrowAmbiguousViewName(name);
+}
+
+void Catalog::TryLookupSchemaOfView(CatalogEntryRetriever &retriever, const EntryLookupInfo &lookup_info,
+                                    CatalogEntryLookup &result) {
+	auto &name = lookup_info.GetQualifiedName();
+	if (name.ViewCatalog().empty() || name.Catalog() != name.ViewCatalog()) {
+		return;
+	}
+	auto schema_path = name.SchemaPath();
+	schema_path.insert(schema_path.begin(), name.Catalog());
+	EntryLookupInfo schema_lookup(
+	    lookup_info, QualifiedName::FromCatalogSchema(name.Catalog(), std::move(schema_path), name.Name()));
+	auto schema_result = TryLookupEntryAcrossCatalogs(retriever, schema_lookup, OnEntryNotFound::RETURN_NULL);
+	if (!schema_result.Found() || schema_result.entry == result.entry) {
+		return;
+	}
+	if (result.Found()) {
+		ThrowAmbiguousViewName(name);
+	}
+	result = std::move(schema_result);
+}
+
 optional_ptr<CatalogEntry> Catalog::GetEntry(CatalogEntryRetriever &retriever, const EntryLookupInfo &lookup_info,
                                              OnEntryNotFound if_not_found) {
 	auto result = TryLookupEntryAcrossCatalogs(retriever, lookup_info, if_not_found);
+	TryLookupSchemaOfView(retriever, lookup_info, result);
 
 	// Try autoloading extension to resolve lookup
 	if (!result.Found()) {
@@ -1396,6 +1439,9 @@ optional_ptr<CatalogEntry> Catalog::GetEntry(CatalogEntryRetriever &retriever, c
 		}
 	}
 
+	if (result.Found() || result.error.HasError()) {
+		CheckViewName(retriever.GetContext(), lookup_info.GetQualifiedName());
+	}
 	if (result.error.HasError()) {
 		result.error.Throw();
 	}

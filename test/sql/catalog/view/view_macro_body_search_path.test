@@ -1,0 +1,54 @@
+# name: test/sql/catalog/view/view_macro_body_search_path.test
+# description: The body of a scalar macro is qualified with the search path of the view or the default that calls it
+# group: [view]
+
+statement ok
+ATTACH ':memory:' AS lake;
+
+statement ok
+USE lake;
+
+statement ok
+CREATE SCHEMA fmt;
+
+# the names of the macros in the schema are also names of built-in functions
+statement ok
+CREATE MACRO fmt.round(x) AS 'macro ' || x;
+
+statement ok
+CREATE MACRO fmt.upper() AS 'macro';
+
+statement ok
+CREATE MACRO price(x) AS fmt.round(x);
+
+statement ok
+CREATE MACRO label() AS fmt.upper();
+
+statement ok
+CREATE VIEW v AS
+WITH MACRO scoped(x) AS fmt.round(x)
+SELECT price(1) AS price, scoped(2) AS scoped, label() AS label FROM (SELECT 'column' AS fmt);
+
+statement ok
+CREATE TABLE t(i INTEGER, r VARCHAR DEFAULT price(3));
+
+foreach db lake memory
+
+statement ok
+USE {db};
+
+query III
+FROM lake.main.v;
+----
+macro 1	macro 2	macro
+
+statement ok
+INSERT INTO lake.main.t (i) VALUES (1);
+
+endloop
+
+query I
+SELECT r FROM lake.main.t;
+----
+macro 3
+macro 3

@@ -51,7 +51,7 @@ WindowExpression::WindowExpression(const string &catalog_name, const string &sch
 
 WindowExpression::WindowExpression(const QualifiedName &name)
     : ParsedExpression(WindowToExpressionType(name.Name().GetIdentifierName()), ExpressionClass::WINDOW),
-      qualified_name {name.Catalog(), name.Schema(), Identifier(StringUtil::Lower(name.Name().GetIdentifierName()))},
+      qualified_name(name.WithName(Identifier(StringUtil::Lower(name.Name().GetIdentifierName())))),
       ignore_nulls(false), distinct(false) {
 }
 

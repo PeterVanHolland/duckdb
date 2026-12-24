@@ -557,6 +557,10 @@ private:
 	static CatalogEntryLookup TryLookupEntry(CatalogEntryRetriever &retriever, const vector<CatalogLookup> &lookups,
 	                                         const EntryLookupInfo &lookup_info, OnEntryNotFound if_not_found,
 	                                         bool allow_default_lookup);
+	//! A view stores its names without its catalog, so one that starts with that catalog can also be a name in a schema
+	//! of the same name. Takes the entry of that schema if there is no other one, and throws if there are both
+	static void TryLookupSchemaOfView(CatalogEntryRetriever &retriever, const EntryLookupInfo &lookup_info,
+	                                  CatalogEntryLookup &result);
 
 	//! Looks for a Catalog with a DefaultTable that matches the lookup
 	static CatalogEntryLookup TryLookupDefaultTable(CatalogEntryRetriever &retriever,
