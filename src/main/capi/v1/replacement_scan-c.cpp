@@ -31,7 +31,7 @@ struct CAPIReplacementScanInfo {
 
 unique_ptr<TableRef> duckdb_capi_replacement_callback(ClientContext &context, ReplacementScanInput &input,
                                                       optional_ptr<ReplacementScanData> data) {
-	auto &table_name = input.table_name;
+	auto table_name = ReplacementScan::GetFullPath(input);
 	auto &scan_data = data->Cast<CAPIReplacementScanData>();
 
 	CAPIReplacementScanInfo info(&scan_data);

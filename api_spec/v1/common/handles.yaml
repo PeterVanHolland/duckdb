@@ -317,7 +317,7 @@ callbacks:
     lifecycle:
       - ["stable", "v0.3.3", "2022-04-11"]
     return_type: opaque
-    description: "The callback function for replacement scans."
+    description: "The callback function for replacement scans. A qualified table name is passed in full, such as memory.main.tbl."
     parameters:
       info:
         type: replacement_scan_info

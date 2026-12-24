@@ -1437,7 +1437,7 @@ typedef void (*duckdb_table_function_init_t)(duckdb_init_info info);
 typedef void (*duckdb_table_function_t)(duckdb_function_info info, duckdb_data_chunk output);
 
 /*!
- * The callback function for replacement scans.
+ * The callback function for replacement scans. A qualified table name is passed in full, such as memory.main.tbl.
  *
  * history:
  * - stable: v0.3.3
