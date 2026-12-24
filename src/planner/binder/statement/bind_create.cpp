@@ -379,13 +379,65 @@ void Binder::BindView(ClientContext &context, const SelectStatement &stmt, const
 	result_names = query_node.names;
 }
 
+//! Collects the names of the CTEs of a query, of its subqueries and of the macros of its WITH clauses
+static void CollectCTENames(QueryNode &query, identifier_set_t &cte_names) {
+	std::function<void(QueryNode &)> collect = [&](QueryNode &node) {
+		for (auto &cte : node.cte_map.map) {
+			cte_names.insert(cte.first);
+		}
+		for (auto &macro : node.cte_map.macros) {
+			for (auto &function : macro.functions) {
+				for (auto &parameter : function->default_parameters) {
+					ParsedExpressionIterator::EnumerateQueryNodes(*parameter.second, collect);
+				}
+				if (function->type == MacroType::SCALAR_MACRO) {
+					auto &expression = *function->Cast<ScalarMacroFunction>().expression;
+					ParsedExpressionIterator::EnumerateQueryNodes(expression, collect);
+				} else if (function->type == MacroType::TABLE_MACRO) {
+					auto &query_node = *function->Cast<TableMacroFunction>().query_node;
+					ParsedExpressionIterator::EnumerateQueryNodes(query_node, collect);
+				}
+			}
+		}
+	};
+	ParsedExpressionIterator::EnumerateQueryNodes(query, collect);
+}
+
 void Binder::BindCreateViewInfo(Catalog &catalog, CreateViewInfo &base) {
 	LegacyCase::Normalize(catalog, base);
 	// references to the view's own catalog are resolved through the view's search path anyway - drop the qualifier so
 	// the view keeps working when the database is attached under a different alias
 	auto &view_catalog = base.GetQualifiedName().Catalog();
 	if (base.query && !view_catalog.empty()) {
-		CatalogNameStripper::Strip(*base.query, view_catalog);
+		identifier_set_t cte_names;
+		CollectCTENames(*base.query->node, cte_names);
+		CatalogEntryRetriever retriever(context);
+		retriever.SetSearchPath(GetSearchPath(catalog, base.GetQualifiedName().SchemaPath(), true));
+		// the name alone could refer to a CTE of that name, the schema stands in for the catalog where it can
+		CatalogNameStripper::unqualified_table_t table_name = [&](const BaseTableRef &ref) {
+			auto &name = ref.GetQualifiedName();
+			if (cte_names.count(name.Name()) == 0) {
+				return QualifiedName(name.Name());
+			}
+			if (ref.at_clause) {
+				// the lookup finds the table as it is now
+				return name;
+			}
+			EntryLookupInfo lookup(CatalogType::TABLE_ENTRY, QualifiedName(view_catalog, Identifier(), name.Name()));
+			auto entry = retriever.GetEntry(lookup, OnEntryNotFound::RETURN_NULL);
+			if (!entry) {
+				return name;
+			}
+			auto schema_name = entry->ParentSchema().GetQualifiedName(name.Name());
+			schema_name.StripCatalog();
+			auto &schema = schema_name.Path().front();
+			if (schema_name.Schema() == "recurring" || Catalog::GetCatalogEntry(retriever, schema)) {
+				// read as the recurring table of a CTE or as a table of that database
+				return name;
+			}
+			return schema_name;
+		};
+		CatalogNameStripper::Strip(*base.query->node, view_catalog, table_name);
 	}
 	if (base.binding_mode == CreateViewBindingMode::SKIP_BINDING) {
 		return;
