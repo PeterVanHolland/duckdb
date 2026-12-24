@@ -58,8 +58,9 @@ private:
 	CatalogEntryLookup TryLookupEntryInternal(CatalogTransaction transaction, const EntryLookupInfo &lookup) override {
 		EntryLookupInfo schema_lookup(CatalogType::SCHEMA_ENTRY, QualifiedName(lookup.GetSchema()));
 		auto schema = LookupSchema(transaction, schema_lookup, OnEntryNotFound::RETURN_NULL);
-		if (!schema) {
-			return {nullptr, nullptr, ErrorData()};
+		if (!schema || lookup.GetCatalogType() == CatalogType::AGGREGATE_FUNCTION_ENTRY) {
+			// this catalog has macros but no aggregate functions
+			return {schema, nullptr, ErrorData()};
 		}
 		EntryLookupInfo flat_lookup(lookup, QualifiedName(GetName(), lookup.GetSchema(), lookup.GetEntryIdentifier()));
 		return {schema, schema->LookupEntry(transaction, flat_lookup), ErrorData()};
@@ -86,6 +87,23 @@ struct FlatStorageExtension : StorageExtension {
 };
 
 } // namespace
+
+TEST_CASE("A view finds its own macro for a window in a catalog without aggregate functions", "[api][view]") {
+	DBConfig config;
+	StorageExtension::Register(config, "flat_schema_test", make_shared_ptr<FlatStorageExtension>());
+	DuckDB db(nullptr, &config);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("ATTACH 'override' AS flat (TYPE flat_schema_test)"));
+	REQUIRE_NO_FAIL(con.Query("CREATE SCHEMA flat.a"));
+	REQUIRE_NO_FAIL(con.Query("CREATE MACRO flat.main.total(x) AS sum(x) + 100"));
+	REQUIRE_NO_FAIL(con.Query("CREATE MACRO memory.main.total(x) AS sum(x) + 900"));
+	for (string name : {"main.total", "flat.total", "flat.main.total"}) {
+		INFO(name);
+		REQUIRE_NO_FAIL(con.Query("CREATE OR REPLACE VIEW flat.a.v AS SELECT " + name + "(1) OVER () AS r"));
+		auto result = con.Query("SELECT r FROM flat.a.v");
+		REQUIRE(CHECK_COLUMN(result, 0, {101}));
+	}
+}
 
 TEST_CASE("Unsupported catalogs reject nested schemas", "[api][nested_schema]") {
 	string mode = "standard";

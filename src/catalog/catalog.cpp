@@ -729,15 +729,11 @@ vector<CatalogSearchEntry> GetCatalogEntries(CatalogEntryRetriever &retriever, c
 	auto &context = retriever.GetContext();
 	vector<CatalogSearchEntry> entries;
 	auto &search_path = retriever.GetSearchPath();
+	// for non-table lookups, resolve implicit catalogs that requested precedence to their default schema in place
+	bool resolve_implicit = lookup_type != CatalogType::INVALID && lookup_type != CatalogType::TABLE_ENTRY;
 	if (IsInvalidCatalog(catalog) && IsInvalidSchema(schema)) {
 		// no catalog or schema provided - scan the entire search path.
-		if (lookup_type == CatalogType::INVALID || lookup_type == CatalogType::TABLE_ENTRY) {
-			entries = search_path.Get();
-		} else {
-			// for non-table lookups, resolve implicit catalogs that requested precedence to their default schema in
-			// place
-			entries = search_path.GetWithPrecedenceSchemas(context);
-		}
+		entries = resolve_implicit ? search_path.GetWithPrecedenceSchemas(context) : search_path.Get();
 	} else if (IsInvalidCatalog(catalog)) {
 		auto catalogs = search_path.GetCatalogsForSchema(schema);
 		for (auto &catalog_name : catalogs) {
@@ -753,7 +749,8 @@ vector<CatalogSearchEntry> GetCatalogEntries(CatalogEntryRetriever &retriever, c
 			}
 		}
 	} else if (IsInvalidSchema(schema)) {
-		entries = search_path.GetEntriesForCatalog(catalog);
+		entries = resolve_implicit ? search_path.GetWithPrecedenceSchemas(context, catalog)
+		                           : search_path.GetEntriesForCatalog(catalog);
 		if (entries.empty()) {
 			auto catalog_entry = Catalog::GetCatalogEntry(context, catalog);
 			if (!catalog_entry) {
@@ -1153,6 +1150,12 @@ CatalogEntryLookup Catalog::TryLookupEntryAcrossCatalogs(CatalogEntryRetriever &
 		return TryLookupEntry(retriever, lookups, lookup_info, if_not_found, false);
 	}
 	auto entries = GetCatalogEntries(retriever, catalog, schema, lookup_info.GetCatalogType());
+	auto &view_catalog = lookup_info.GetQualifiedName().ViewCatalog();
+	if (!view_catalog.empty() && catalog.empty() && !schema.empty() &&
+	    !DefaultSchemaGenerator::IsDefaultSchema(schema)) {
+		// a schema that a view names without a catalog is one of its own catalog, or holds built-in entries
+		entries = {CatalogSearchEntry(view_catalog, schema), CatalogSearchEntry(Identifier::SystemCatalog(), schema)};
+	}
 	vector<CatalogLookup> final_lookups;
 	lookups.reserve(entries.size());
 	for (auto &entry : entries) {

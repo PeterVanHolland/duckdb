@@ -6,6 +6,7 @@
 #include "duckdb/parser/expression/cast_expression.hpp"
 #include "duckdb/parser/expression/columnref_expression.hpp"
 #include "duckdb/parser/expression/function_expression.hpp"
+#include "duckdb/parser/expression/lambda_expression.hpp"
 #include "duckdb/parser/expression/subquery_expression.hpp"
 #include "duckdb/parser/expression/type_expression.hpp"
 #include "duckdb/parser/expression/window_expression.hpp"
@@ -43,24 +44,29 @@ static void StripCatalogFromName(QualifiedName &name, const Identifier &catalog_
 	}
 }
 
+//! The name that the callback keeps, or else the name without the catalog
+static QualifiedName StrippedName(CatalogType type, const QualifiedName &qualified_name, const Identifier &catalog_name,
+                                  const CatalogNameStripper::entry_name_t &entry_name,
+                                  optional_ptr<AtClause> at_clause = nullptr) {
+	if (entry_name) {
+		return entry_name(type, qualified_name, at_clause);
+	}
+	auto name = qualified_name;
+	StripCatalogFromName(name, catalog_name);
+	return name;
+}
+
 static void StripCatalogFromTable(TableRef &ref, const Identifier &catalog_name,
-                                  const CatalogNameStripper::unqualified_table_t &unqualified_table) {
+                                  const CatalogNameStripper::entry_name_t &entry_name) {
 	if (ref.type != TableReferenceType::BASE_TABLE) {
 		return;
 	}
 	auto &base = ref.Cast<BaseTableRef>();
-	auto &qualified_name = base.GetQualifiedName();
-	auto name = qualified_name;
-	StripCatalogFromName(name, catalog_name);
-	bool qualified = !qualified_name.Catalog().empty() || !qualified_name.Schema().empty();
-	if (unqualified_table && qualified && name.Catalog().empty() && name.Schema().empty()) {
-		name = unqualified_table(base);
-	}
-	base.SetQualifiedName(std::move(name));
+	base.SetQualifiedName(
+	    StrippedName(CatalogType::TABLE_ENTRY, base.GetQualifiedName(), catalog_name, entry_name, base.at_clause));
 }
 
-template <class T>
-static bool StripCatalogFromFunction(T &function, const Identifier &catalog_name, bool strip) {
+static bool StripCatalogFromFunction(FunctionExpression &function, const Identifier &catalog_name, bool strip) {
 	// keep the whole schema path, which a nested schema makes longer than one schema
 	auto name = function.GetQualifiedName();
 	StripCatalogFromName(name, catalog_name);
@@ -96,31 +102,45 @@ static bool StripLeadingCatalogInternal(ParsedExpression &expr, const Identifier
 	}
 }
 
+//! In the body of a lambda a function whose only qualifier is a parameter can be a call on that parameter
+static CatalogNameStripper::entry_name_t LambdaEntryName(const LambdaExpression &lambda,
+                                                         const CatalogNameStripper::entry_name_t &entry_name) {
+	string error_message;
+	identifier_set_t parameters;
+	for (auto &parameter : lambda.ExtractColumnRefExpressions(error_message)) {
+		parameters.insert(parameter.get().Cast<ColumnRefExpression>().GetName());
+	}
+	return [parameters, &entry_name](CatalogType type, const QualifiedName &name, optional_ptr<AtClause> at_clause) {
+		bool is_call = type == CatalogType::SCALAR_FUNCTION_ENTRY && name.Path().size() == 2 &&
+		               parameters.count(name.Schema()) > 0;
+		return is_call ? name : entry_name(type, name, at_clause);
+	};
+}
+
 static void StripUnboundType(LogicalType &type, const Identifier &catalog_name,
-                             const CatalogNameStripper::unqualified_table_t &unqualified_table,
+                             const CatalogNameStripper::entry_name_t &entry_name,
                              const CatalogNameStripper::leading_catalog_t &leading_catalog) {
 	if (type.id() != LogicalTypeId::UNBOUND) {
 		return;
 	}
 	auto type_expr = UnboundType::GetTypeExpression(type)->Copy();
-	CatalogNameStripper::Strip(*type_expr, catalog_name, unqualified_table, leading_catalog);
+	CatalogNameStripper::Strip(*type_expr, catalog_name, entry_name, leading_catalog);
 	type = LogicalType::UNBOUND(std::move(type_expr));
 }
 
 void CatalogNameStripper::StripMacroFunction(MacroFunction &macro, const Identifier &catalog_name,
-                                             const unqualified_table_t &unqualified_table,
-                                             const leading_catalog_t &leading_catalog) {
+                                             const entry_name_t &entry_name, const leading_catalog_t &leading_catalog) {
 	for (auto &type : macro.types) {
-		StripUnboundType(type, catalog_name, unqualified_table, leading_catalog);
+		StripUnboundType(type, catalog_name, entry_name, leading_catalog);
 	}
-	StripUnboundType(macro.return_type, catalog_name, unqualified_table, leading_catalog);
+	StripUnboundType(macro.return_type, catalog_name, entry_name, leading_catalog);
 	for (auto &default_param : macro.default_parameters) {
-		Strip(*default_param.second, catalog_name, unqualified_table, leading_catalog);
+		Strip(*default_param.second, catalog_name, entry_name, leading_catalog);
 	}
 	if (macro.type == MacroType::SCALAR_MACRO) {
-		Strip(*macro.Cast<ScalarMacroFunction>().expression, catalog_name, unqualified_table, leading_catalog);
+		Strip(*macro.Cast<ScalarMacroFunction>().expression, catalog_name, entry_name, leading_catalog);
 	} else if (macro.type == MacroType::TABLE_MACRO) {
-		Strip(*macro.Cast<TableMacroFunction>().query_node, catalog_name, unqualified_table, leading_catalog);
+		Strip(*macro.Cast<TableMacroFunction>().query_node, catalog_name, entry_name, leading_catalog);
 	}
 }
 
@@ -132,46 +152,62 @@ void CatalogNameStripper::StripLeadingCatalog(ParsedExpression &expr, const Iden
 	StripLeadingCatalogInternal(expr, catalog_name, true);
 }
 
-void CatalogNameStripper::Strip(ParsedExpression &expr, const Identifier &catalog_name,
-                                const unqualified_table_t &unqualified_table,
+void CatalogNameStripper::Strip(ParsedExpression &expr, const Identifier &catalog_name, const entry_name_t &entry_name,
                                 const leading_catalog_t &leading_catalog) {
 	// a callback decides for a column reference or a function whose name starts with the catalog
-	if (!leading_catalog || (StripLeadingCatalogInternal(expr, catalog_name, false) && leading_catalog(expr))) {
+	auto starts_with_catalog = StripLeadingCatalogInternal(expr, catalog_name, false);
+	if (starts_with_catalog && (!leading_catalog || leading_catalog(expr))) {
 		StripLeadingCatalogInternal(expr, catalog_name, true);
 	}
 	switch (expr.GetExpressionClass()) {
 	case ExpressionClass::COLUMN_REF:
 		return;
-	case ExpressionClass::WINDOW:
-		// a window function is never a call on a column, so nothing is asked
-		StripCatalogFromFunction(expr.Cast<WindowExpression>(), catalog_name, true);
+	case ExpressionClass::FUNCTION:
+		if (entry_name && !starts_with_catalog) {
+			auto &function = expr.Cast<FunctionExpression>();
+			function.SetQualifiedName(
+			    entry_name(CatalogType::SCALAR_FUNCTION_ENTRY, function.GetQualifiedName(), nullptr));
+		}
 		break;
+	case ExpressionClass::LAMBDA: {
+		// an arrow can be the JSON operator, which has no parameters
+		auto &lambda = expr.Cast<LambdaExpression>();
+		if (entry_name && lambda.GetLambdaSyntaxType() == LambdaSyntaxType::LAMBDA_KEYWORD) {
+			Strip(*lambda.RightMutable(), catalog_name, LambdaEntryName(lambda, entry_name), leading_catalog);
+			return;
+		}
+		break;
+	}
+	case ExpressionClass::WINDOW: {
+		// a window function is never a call on a column, so leading_catalog is not asked
+		auto &window = expr.Cast<WindowExpression>();
+		window.SetQualifiedName(
+		    StrippedName(CatalogType::AGGREGATE_FUNCTION_ENTRY, window.GetQualifiedName(), catalog_name, entry_name));
+		break;
+	}
 	case ExpressionClass::SUBQUERY: {
 		auto &subquery = expr.Cast<SubqueryExpression>();
-		Strip(*subquery.SubqueryMutable()->node, catalog_name, unqualified_table, leading_catalog);
+		Strip(*subquery.SubqueryMutable()->node, catalog_name, entry_name, leading_catalog);
 		if (subquery.GetChild()) {
-			Strip(*subquery.GetChildMutable(), catalog_name, unqualified_table, leading_catalog);
+			Strip(*subquery.GetChildMutable(), catalog_name, entry_name, leading_catalog);
 		}
 		return;
 	}
 	case ExpressionClass::CAST:
 		// the cast target is not an expression child, so the children enumeration below only visits the cast value
-		Strip(expr.Cast<CastExpression>().TargetTypeMutable(), catalog_name, unqualified_table, leading_catalog);
+		Strip(expr.Cast<CastExpression>().TargetTypeMutable(), catalog_name, entry_name, leading_catalog);
 		break;
 	case ExpressionClass::TYPE: {
 		auto &type_expr = expr.Cast<TypeExpression>();
-		if (type_expr.GetCatalog() == catalog_name) {
-			type_expr.SetCatalog("");
-		} else if (type_expr.GetCatalog().empty() && type_expr.GetSchema() == catalog_name) {
-			type_expr.SetSchema("");
-		}
+		type_expr.SetQualifiedName(
+		    StrippedName(CatalogType::TYPE_ENTRY, type_expr.GetQualifiedName(), catalog_name, entry_name));
 		break;
 	}
 	default:
 		break;
 	}
 	ParsedExpressionIterator::EnumerateChildren(
-	    expr, [&](ParsedExpression &child) { Strip(child, catalog_name, unqualified_table, leading_catalog); });
+	    expr, [&](ParsedExpression &child) { Strip(child, catalog_name, entry_name, leading_catalog); });
 }
 
 void CatalogNameStripper::Strip(TableRef &ref, const Identifier &catalog_name) {
@@ -180,10 +216,9 @@ void CatalogNameStripper::Strip(TableRef &ref, const Identifier &catalog_name) {
 	    [&](TableRef &child) { StripCatalogFromTable(child, catalog_name, nullptr); });
 }
 
-void CatalogNameStripper::Strip(QueryNode &node, const Identifier &catalog_name,
-                                const unqualified_table_t &unqualified_table,
+void CatalogNameStripper::Strip(QueryNode &node, const Identifier &catalog_name, const entry_name_t &entry_name,
                                 const leading_catalog_t &leading_catalog) {
-	// a table function is never a call on a column either, its name goes before the callback is asked
+	// a table function is never a call on a column either
 	reference_set_t<ParsedExpression> table_functions;
 	if (leading_catalog) {
 		ParsedExpressionIterator::EnumerateAllQueryNodeChildren(
@@ -203,15 +238,16 @@ void CatalogNameStripper::Strip(QueryNode &node, const Identifier &catalog_name,
 	    node,
 	    [&](unique_ptr<ParsedExpression> &expr) {
 		    if (table_functions.find(*expr) == table_functions.end()) {
-			    Strip(*expr, catalog_name, unqualified_table, leading_catalog);
+			    Strip(*expr, catalog_name, entry_name, leading_catalog);
 			    return;
 		    }
-		    StripLeadingCatalogInternal(*expr, catalog_name, true);
-		    ParsedExpressionIterator::EnumerateChildren(*expr, [&](ParsedExpression &child) {
-			    Strip(child, catalog_name, unqualified_table, leading_catalog);
-		    });
+		    auto &function = expr->Cast<FunctionExpression>();
+		    function.SetQualifiedName(
+		        StrippedName(CatalogType::TABLE_FUNCTION_ENTRY, function.GetQualifiedName(), catalog_name, entry_name));
+		    ParsedExpressionIterator::EnumerateChildren(
+		        *expr, [&](ParsedExpression &child) { Strip(child, catalog_name, entry_name, leading_catalog); });
 	    },
-	    [&](TableRef &child) { StripCatalogFromTable(child, catalog_name, unqualified_table); },
+	    [&](TableRef &child) { StripCatalogFromTable(child, catalog_name, entry_name); },
 	    [&](QueryNode &child) {
 		    if (child.type == QueryNodeType::INSERT_QUERY_NODE) {
 			    // the name of the target table is what ToString() serializes - also for an INSERT nested in a CTE
@@ -219,7 +255,7 @@ void CatalogNameStripper::Strip(QueryNode &node, const Identifier &catalog_name,
 		    }
 		    for (auto &macro : child.cte_map.macros) {
 			    for (auto &function : macro.functions) {
-				    StripMacroFunction(*function, catalog_name, unqualified_table, leading_catalog);
+				    StripMacroFunction(*function, catalog_name, entry_name, leading_catalog);
 			    }
 		    }
 	    });

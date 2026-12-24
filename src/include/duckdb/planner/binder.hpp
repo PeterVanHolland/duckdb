@@ -367,7 +367,8 @@ public:
 	void SetCatalogLookupCallback(catalog_entry_callback_t callback);
 	//! Tells the names in the query of a view, which are stored without its catalog, which catalog that is
 	static void MarkViewNames(QueryNode &node, const Identifier &view_catalog);
-	void BindCreateViewInfo(Catalog &catalog, CreateViewInfo &base);
+	//! Binds the query of a view, a query that is stored already keeps the schemas that it names without a catalog
+	void BindCreateViewInfo(Catalog &catalog, CreateViewInfo &base, bool is_stored = false);
 	static void BindView(ClientContext &context, const SelectStatement &stmt, const Identifier &catalog_name,
 	                     const vector<Identifier> &schema_path, optional_ptr<LogicalDependencyList> dependencies,
 	                     const vector<Identifier> &aliases, vector<LogicalType> &result_types,
@@ -777,6 +778,9 @@ private:
 	void ExtractUnpivotColumnName(ParsedExpression &expr, vector<Identifier> &result);
 
 	unique_ptr<BoundAtClause> BindAtClause(optional_ptr<AtClause> at_clause);
+	//! Resolves the name that the stored query of a view keeps for an entry
+	QualifiedName StoredEntryName(const CreateViewInfo &base, bool is_stored, CatalogType type,
+	                              const QualifiedName &name, optional_ptr<AtClause> at_clause);
 
 	bool BindTableFunctionParameters(TableFunctionCatalogEntry &table_function, vector<FunctionArgument> &arguments,
 	                                 vector<unique_ptr<Expression>> &positional_arguments,

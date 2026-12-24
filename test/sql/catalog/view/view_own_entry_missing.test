@@ -1,0 +1,446 @@
+# name: test/sql/catalog/view/view_own_entry_missing.test
+# description: Test that a view reads no other database in place of an entry that its own database has lost
+# group: [view]
+
+statement ok
+ATTACH '{TEST_DIR}/view_own_entry_missing.db' AS db1 (STORAGE_VERSION 'latest');
+
+statement ok
+CREATE SCHEMA db1.s1;
+
+statement ok
+CREATE SCHEMA db1.s1.s2;
+
+statement ok
+CREATE SCHEMA db1.recurring;
+
+foreach schema main s1 s1.s2 recurring
+
+statement ok
+CREATE TABLE db1.{schema}.t AS SELECT 1 AS i;
+
+statement ok
+CREATE VIEW db1.{schema}.w AS SELECT 1 AS i;
+
+statement ok
+CREATE MACRO db1.{schema}.m(x) AS x;
+
+statement ok
+CREATE MACRO db1.{schema}.total(x) AS sum(x);
+
+statement ok
+CREATE MACRO db1.{schema}.tm() AS TABLE SELECT 1 AS i;
+
+statement ok
+CREATE TYPE db1.{schema}.mood AS ENUM ('1');
+
+statement ok
+CREATE VIEW db1.{schema}.v_table AS SELECT i FROM db1.t;
+
+statement ok
+CREATE VIEW db1.{schema}.v_schema AS SELECT i FROM db1.{schema}.t;
+
+statement ok
+CREATE VIEW db1.{schema}.v_deferred WITH (DEFER_BINDING) AS SELECT i FROM db1.t;
+
+statement ok
+CREATE VIEW db1.{schema}.v_view AS SELECT i FROM db1.w;
+
+statement ok
+CREATE VIEW db1.{schema}.v_macro AS WITH m AS (SELECT 1 AS x) SELECT db1.m(x) AS i FROM m;
+
+statement ok
+CREATE VIEW db1.{schema}.v_window AS SELECT db1.total(1) OVER () AS i;
+
+statement ok
+CREATE VIEW db1.{schema}.v_table_macro AS SELECT i FROM db1.tm();
+
+statement ok
+CREATE VIEW db1.{schema}.v_type AS SELECT enum_last(NULL::db1.mood) AS i;
+
+endloop
+
+# a lambda parameter that is named like the schema of the function
+statement ok
+CREATE VIEW db1.v_lambda AS SELECT list_transform([1], lambda main: db1.m(main))[1] AS i;
+
+query I
+SELECT i FROM db1.v_lambda;
+----
+1
+
+# a parameter that is named like the last schema of a nested one stands for no schema
+statement ok
+CREATE VIEW db1.v_lambda_nested AS SELECT list_transform([1], lambda s2: db1.s1.s2.m(s2))[1] AS i;
+
+# a call on a column, an alias or a parameter that is named like a schema of the database
+statement ok
+CREATE VIEW db1.v_call AS
+SELECT s1.lower() AS a, (SELECT s1.lower()) AS b, list_transform(['C'], lambda s1: s1.lower())[1] AS c
+FROM (SELECT 'A' AS s1);
+
+statement ok
+CREATE VIEW db1.v_call_alias AS
+SELECT 'A' AS s1, s1.lower() AS a WHERE s1.lower() = 'a' ORDER BY s1.lower();
+
+statement ok
+DETACH db1;
+
+statement ok
+ATTACH '{TEST_DIR}/view_own_entry_missing.db' AS db2;
+
+query III
+SELECT * FROM db2.v_call;
+----
+a	a	c
+
+query II
+SELECT * FROM db2.v_call_alias;
+----
+A	a
+
+query I
+SELECT i FROM db2.v_lambda_nested;
+----
+1
+
+# the function keeps the name of the database beside such a parameter
+statement error
+SELECT i FROM db2.v_lambda;
+----
+Macro m() does not support the supplied arguments
+
+statement ok
+ATTACH ':memory:' AS db3;
+
+# entries of the same names in the default database, in another one that becomes the default and in the temporary one
+foreach db memory db3
+
+statement ok
+CREATE TABLE {db}.t AS SELECT 99 AS i;
+CREATE VIEW {db}.w AS SELECT 99 AS i;
+CREATE MACRO {db}.m(x) AS 99;
+CREATE MACRO {db}.total(x) AS sum(99);
+CREATE MACRO {db}.tm() AS TABLE SELECT 99 AS i;
+CREATE TYPE {db}.mood AS ENUM ('99');
+
+endloop
+
+statement ok
+CREATE TEMP TABLE t AS SELECT 99 AS i;
+CREATE TEMP VIEW w AS SELECT 99 AS i;
+CREATE TEMP MACRO m(x) AS 99;
+CREATE TEMP MACRO total(x) AS sum(99);
+CREATE TEMP MACRO tm() AS TABLE SELECT 99 AS i;
+CREATE TEMP TYPE mood AS ENUM ('99');
+
+foreach schema main s1 s1.s2 recurring
+
+foreach view v_table v_schema v_deferred v_view v_macro v_window v_table_macro v_type
+
+query I
+SELECT i FROM db2.{schema}.{view};
+----
+1
+
+endloop
+
+statement ok
+ALTER TABLE db2.{schema}.t RENAME TO t_old;
+DROP VIEW db2.{schema}.w;
+DROP MACRO db2.{schema}.m;
+DROP MACRO db2.{schema}.total;
+DROP MACRO TABLE db2.{schema}.tm;
+DROP TYPE db2.{schema}.mood;
+
+foreach db memory db3
+
+statement ok
+USE {db};
+
+foreach view v_table v_schema v_deferred v_view v_macro v_window v_table_macro v_type
+
+statement error
+SELECT i FROM db2.{schema}.{view};
+----
+<REGEX>:.*with name (t|w|m|total|tm|mood) does not exist.*
+
+endloop
+
+endloop
+
+endloop
+
+# an entry that is only in another database is not taken when the view is created either
+foreach name db2 db2.main
+
+statement error
+CREATE VIEW db2.v_missing AS SELECT i FROM {name}.t;
+----
+Table with name t does not exist
+
+statement error
+CREATE VIEW db2.v_missing AS SELECT {name}.m(1) AS i;
+----
+<REGEX>:.*(Scalar Function with name m does not exist|Macro m\(\) does not support the supplied arguments).*
+
+statement error
+CREATE VIEW db2.v_missing AS SELECT {name}.total(1) OVER () AS i;
+----
+Aggregate Function with name total does not exist
+
+statement error
+CREATE VIEW db2.v_missing AS SELECT i FROM {name}.tm();
+----
+Table Function with name tm does not exist
+
+statement error
+CREATE VIEW db2.v_missing AS SELECT enum_last(NULL::{name}.mood) AS i;
+----
+Type with name mood does not exist
+
+endloop
+
+# a version that cannot be looked up leads to the table as it is now
+statement ok
+USE db2;
+CREATE TABLE only_main AS SELECT 1 AS i;
+CREATE VIEW db2.s1.v_version WITH (DEFER_BINDING) AS SELECT i FROM db2.only_main AT (VERSION => 1);
+
+query I
+SELECT sql FROM duckdb_views() WHERE view_name = 'v_version';
+----
+CREATE VIEW s1.v_version AS SELECT i FROM main.only_main AT (VERSION => 1);
+
+# a schema alone can lead to another database when the view is created, which the stored query names
+statement ok
+USE memory;
+
+statement ok
+CREATE TABLE other AS SELECT 2 AS i;
+CREATE MACRO other(x) AS x + 1;
+CREATE MACRO other_total(x) AS sum(x) + 2;
+CREATE MACRO other() AS TABLE SELECT 4 AS i;
+CREATE TYPE other AS ENUM ('5');
+
+statement ok
+CREATE VIEW db2.v_other AS
+SELECT (SELECT i FROM main.other), main.other(2), main.other_total(2) OVER (), (SELECT i FROM main.other()),
+       enum_last(NULL::main.other), list_transform(['5'], lambda main: main::main.other)[1];
+
+# a name that starts with a database stays as it is, a macro can hide a built-in function
+statement ok
+CREATE MACRO reverse(x) AS x || '!';
+CREATE VIEW db2.v_database AS SELECT i, main.reverse('ab') AS r FROM memory.other;
+
+query I
+SELECT sql FROM duckdb_views() WHERE view_name = 'v_database';
+----
+CREATE VIEW v_database AS SELECT i, memory.main.reverse('ab') AS r FROM memory.other;
+
+# a view that is not bound yet waits for an entry of its own database
+statement ok
+CREATE TABLE later AS SELECT 99 AS i;
+CREATE VIEW db2.v_later WITH (DEFER_BINDING) AS SELECT i FROM main.later;
+CREATE TABLE db2.later AS SELECT 1 AS i;
+
+query I
+SELECT i FROM db2.v_later;
+----
+1
+
+# a function or type that such a view waits for can be created in the default schema too
+statement ok
+CREATE VIEW db2.v_wait WITH (DEFER_BINDING) AS SELECT * FROM db2.next();
+CREATE VIEW db2.s1.v_wait WITH (DEFER_BINDING) AS
+SELECT i, enum_last(NULL::db2.next) AS t, db2.next_total(1) OVER () AS w FROM db2.next();
+CREATE MACRO next() AS TABLE SELECT 99 AS i;
+
+statement error
+SELECT * FROM db2.v_wait;
+----
+Table Function with name next does not exist
+
+statement ok
+CREATE MACRO db2.next() AS TABLE SELECT 1 AS i;
+CREATE MACRO db2.next_total(x) AS sum(x) + 1;
+CREATE TYPE db2.next AS ENUM ('a');
+
+query III
+SELECT * FROM db2.s1.v_wait;
+----
+1	a	2
+
+query I
+SELECT * FROM db2.v_wait;
+----
+1
+
+# a table that it waits for is only read from its own database
+statement ok
+CREATE VIEW db2.s1.v_wait_table WITH (DEFER_BINDING) AS SELECT i FROM db2.next_table;
+CREATE TABLE next_table AS SELECT 99 AS i;
+
+statement error
+SELECT * FROM db2.s1.v_wait_table;
+----
+Table with name next_table does not exist
+
+statement ok
+CREATE TABLE db2.s1.next_table AS SELECT 1 AS i;
+
+query I
+SELECT * FROM db2.s1.v_wait_table;
+----
+1
+
+# a call on a parameter of a lambda is no function of a schema with that name
+statement ok
+CREATE VIEW db2.v_lambda_call AS SELECT list_transform([2], lambda main : main.other()) AS l;
+
+query I
+SELECT * FROM db2.v_lambda_call;
+----
+[3]
+
+# only a lone qualifier of a function is such a parameter, a window function takes its schema before a database
+statement ok
+ATTACH ':memory:' AS s5;
+CREATE SCHEMA s5;
+CREATE MACRO s5.main.other_total(x) AS sum(x);
+CREATE MACRO memory.s5.other_total(x) AS sum(x) + 3;
+CREATE SCHEMA s6;
+CREATE SCHEMA s6.s7;
+CREATE MACRO s6.s7.other(x) AS x + 4;
+SET search_path = 'memory.s5,memory.s6';
+
+statement ok
+CREATE VIEW db2.v_schema_first AS
+SELECT list_transform([2], lambda s6: s6.s7.other(s6)) AS l, list_transform([2], lambda s7: s6.s7.other(s7)) AS n,
+       s5.other_total(1) OVER () AS t;
+
+statement ok
+USE db3;
+
+query IIIIII
+SELECT * FROM db2.v_other;
+----
+2	3	4	4	5	5
+
+query III
+SELECT * FROM db2.v_schema_first;
+----
+[6]	[6]	4
+
+# the built-in entries are found in every database
+statement ok
+CREATE VIEW db2.v_system AS
+SELECT main.lower('A') AS a, main.sum(1) OVER () AS b, i, 'x'::main.VARCHAR AS c,
+       (SELECT count(*) FROM main.sqlite_master) >= 0 AS d
+FROM main.range(1, 2) t(i);
+
+query IIIII
+SELECT * FROM db2.v_system;
+----
+a	1	1	x	true
+
+query I
+SELECT contains(sql, '"system"') FROM duckdb_views() WHERE database_name = 'db2' AND view_name = 'v_system';
+----
+false
+
+# the macros and types of the default schema are found from the other schemas, also from one named like the database
+statement ok
+ATTACH ':memory:' AS db4;
+CREATE SCHEMA db4.db4;
+CREATE SCHEMA db4.s1;
+CREATE MACRO db4.main.m(x) AS x;
+CREATE MACRO db4.main.total(x) AS sum(x);
+CREATE MACRO db4.main.tm() AS TABLE SELECT 1 AS i;
+CREATE TYPE db4.main.mood AS ENUM ('1');
+
+foreach schema db4 s1
+
+statement ok
+CREATE VIEW db4.{schema}.v AS
+SELECT db4.m(1), db4.total(1) OVER (), (SELECT i FROM db4.tm()), enum_last(NULL::db4.mood);
+
+query IIII
+SELECT * FROM db4.{schema}.v;
+----
+1	1	1	1
+
+statement ok
+CREATE VIEW db4.{schema}.v_system AS
+SELECT db4.sum(1) OVER () AS a, i, 'x'::db4.VARCHAR AS b, (SELECT count(*) FROM db4.sqlite_master) >= 0 AS c
+FROM db4.range(1, 2) t(i);
+
+query IIII
+SELECT * FROM db4.{schema}.v_system;
+----
+1	1	x	true
+
+endloop
+
+statement ok
+DROP MACRO db4.main.m;
+
+foreach schema db4 s1
+
+statement error
+SELECT * FROM db4.{schema}.v;
+----
+Scalar Function with name m does not exist
+
+endloop
+
+# a call on a column that is named like the schema reaches no function of another database either
+statement ok
+CREATE MACRO db4.s1.pick(x) AS x;
+CREATE VIEW db4.v_column AS SELECT db4.s1.pick(1) AS i, s1.lower() AS l FROM (SELECT 'A' AS s1);
+CREATE MACRO pick(x, y) AS 99;
+
+query II
+SELECT * FROM db4.v_column;
+----
+1	a
+
+statement ok
+DROP MACRO db4.s1.pick;
+
+statement error
+SELECT * FROM db4.v_column;
+----
+Scalar Function with name pick does not exist
+
+# such a call still finds the functions of the own database, and with a name that is no own schema those of every one
+statement ok
+CREATE MACRO db4.main.own(x) AS x || x;
+CREATE MACRO suffix(x) AS x || '!';
+CREATE VIEW db4.v_column_call AS
+SELECT s1.own() AS a, c.suffix() AS b, db3.s1.suffix() AS d FROM (SELECT 'A' AS s1, 'B' AS c) db3;
+
+query III
+SELECT * FROM db4.v_column_call;
+----
+AA	B!	A!
+
+# a temporary view keeps the name of its database, a schema alone can lead to the default database
+statement ok
+CREATE TEMP TABLE local AS SELECT 1 AS i;
+CREATE TABLE local AS SELECT 99 AS i;
+CREATE TABLE plain AS SELECT 2 AS j;
+CREATE TEMP VIEW v_local AS SELECT i, j FROM temp.local, main.plain;
+
+query II
+SELECT * FROM v_local;
+----
+1	2
+
+statement ok
+DROP TABLE temp.local;
+
+statement error
+SELECT i FROM v_local;
+----
+Table with name local does not exist
