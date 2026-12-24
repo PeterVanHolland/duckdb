@@ -366,7 +366,7 @@ static unique_ptr<ExplainTreeNode> BuildExplainTree(RenderTree &tree, idx_t x, i
 		}
 		if (key == RenderTreeNode::TIMING) {
 			// stored as a formatted "<seconds>s" string - parse the leading number back to seconds
-			node->timing = std::strtod(value.c_str(), nullptr);
+			node->timing = RenderTreeNode::ParseTiming(value);
 			continue;
 		}
 		auto values = StringUtil::Split(value, "\n");

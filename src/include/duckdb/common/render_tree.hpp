@@ -45,6 +45,8 @@ public:
 	void AddChildPosition(idx_t x, idx_t y) {
 		child_positions.emplace_back(x, y);
 	}
+	//! The seconds at the start of a timing text, 0 if it has none
+	static double ParseTiming(const string &timing);
 
 public:
 	string name;
