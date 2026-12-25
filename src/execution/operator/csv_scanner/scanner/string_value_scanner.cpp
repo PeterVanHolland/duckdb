@@ -1857,9 +1857,12 @@ void StringValueScanner::ProcessOverBufferValue() {
 				return;
 			}
 			idx_t pre_carry_pos = iterator.pos.buffer_pos;
+			// an invalid line break byte is left to the state machine below
 			while (iterator.pos.buffer_pos < cur_buffer_handle->actual_size &&
 			       (buffer_handle_ptr[iterator.pos.buffer_pos] == '\n' ||
-			        buffer_handle_ptr[iterator.pos.buffer_pos] == '\r')) {
+			        buffer_handle_ptr[iterator.pos.buffer_pos] == '\r') &&
+			       transitions[static_cast<uint8_t>(buffer_handle_ptr[iterator.pos.buffer_pos])]
+			                  [static_cast<uint8_t>(states.states[1])] != CSVState::INVALID) {
 				if (buffer_handle_ptr[iterator.pos.buffer_pos] == '\r') {
 					if (result.last_position.buffer_pos <= previous_buffer_handle->actual_size) {
 						// we add the value
@@ -2642,6 +2645,14 @@ void StringValueScanner::FinishBoundaryScan(const bool moved) {
 		if (cur_buffer_handle->is_last_buffer && iterator.pos.buffer_pos >= cur_buffer_handle->actual_size) {
 			// the last buffer has no next buffer to wait for
 			TryMoveToNextBuffer();
+		}
+	}
+	if (cur_buffer_handle && states.IsCarriageReturn() && iterator.pos.buffer_pos < cur_buffer_handle->actual_size) {
+		// the next scan does not read the byte behind this carriage return in its state
+		const auto next_byte = static_cast<uint8_t>(buffer_handle_ptr[iterator.pos.buffer_pos]);
+		const auto carriage_return = static_cast<uint8_t>(CSVState::CARRIAGE_RETURN);
+		if (state_machine->transition_array[next_byte][carriage_return] == CSVState::INVALID) {
+			result.InvalidState(result);
 		}
 	}
 	const bool found_error =

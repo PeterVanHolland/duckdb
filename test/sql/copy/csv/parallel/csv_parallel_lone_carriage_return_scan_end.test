@@ -1,0 +1,115 @@
+# name: test/sql/copy/csv/parallel/csv_parallel_lone_carriage_return_scan_end.test
+# description: A carriage return without its line feed right behind the row that ends a scan range is an invalid state
+# group: [parallel]
+
+# the files depend on exact byte offsets
+require notwindows
+
+statement ok
+PRAGMA verify_parallelism
+
+# rows of 8 bytes, the row with the carriage return alone covers byte 4096, the start of the second scan range
+statement ok
+COPY (SELECT encode(repeat('1234;7' || chr(13) || chr(10), 511) || '1234;5678' || chr(13) || '90;12' || chr(13) ||
+	chr(10) || repeat('1234;8' || chr(13) || chr(10), 600))) TO '{TEST_DIR}/lone_cr_covers_start.csv' (FORMAT BLOB)
+
+foreach options parallel=true ignore_errors=true store_rejects=true parallel=false
+
+statement error
+SELECT count(*) FROM read_csv('{TEST_DIR}/lone_cr_covers_start.csv', auto_detect=false, delim=';', quote='"',
+	escape='', new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size=4096, {options})
+----
+The CSV Parser state machine reached an invalid state
+
+endloop
+
+# one column, the carriage return alone is the first byte of the last scan range and of its buffer
+statement ok
+COPY (SELECT (repeat('123456' || chr(13) || chr(10), 512) || repeat('x', 4094) || chr(13) || chr(10) || chr(13) ||
+	'8' || chr(13) || chr(10) || '5' || chr(13) || chr(10))::BLOB) TO '{TEST_DIR}/lone_cr_starts_range.csv' (FORMAT BLOB)
+
+foreach options parallel=true ignore_errors=true parallel=false
+
+statement error
+SELECT count(*) FROM read_csv('{TEST_DIR}/lone_cr_starts_range.csv', auto_detect=false, delim=';', quote='',
+	escape='', new_line='\r\n', header=false, columns={'a': 'VARCHAR'}, buffer_size=4096, {options})
+----
+The CSV Parser state machine reached an invalid state
+
+endloop
+
+# one column, the carriage return alone ends a buffer of 4096 bytes and a carriage return starts the next one
+statement ok
+COPY (SELECT (repeat('123456' || chr(13) || chr(10), 511) || '12345' || chr(13) || chr(10) || chr(13) || chr(13) ||
+	chr(10) || '8' || chr(13) || chr(10) || '5' || chr(13) || chr(10))::BLOB)
+TO '{TEST_DIR}/lone_cr_ends_buffer.csv' (FORMAT BLOB)
+
+foreach options parallel=true ignore_errors=true parallel=false
+
+statement error
+SELECT count(*) FROM read_csv('{TEST_DIR}/lone_cr_ends_buffer.csv', auto_detect=false, delim=';', quote='',
+	escape='', new_line='\r\n', header=false, columns={'a': 'VARCHAR'}, buffer_size=4096, {options})
+----
+The CSV Parser state machine reached an invalid state
+
+endloop
+
+# default sizes, the row covers the start of the last of two scan ranges of one buffer
+statement ok
+COPY (SELECT encode(repeat('1234;7' || chr(13) || chr(10), 1048447) || '1234;5678' || chr(13) || '90;12' ||
+	chr(13) || chr(10) || repeat('1234;8' || chr(13) || chr(10), 600)))
+TO '{TEST_DIR}/lone_cr_last_range.csv' (FORMAT BLOB)
+
+foreach options parallel=true ignore_errors=true parallel=false
+
+statement error
+SELECT count(*) FROM read_csv('{TEST_DIR}/lone_cr_last_range.csv', auto_detect=false, delim=';', quote='"',
+	escape='', new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, {options})
+----
+The CSV Parser state machine reached an invalid state
+
+endloop
+
+# the pair lies around the start of the last scan range and ends a record under line records
+statement ok
+COPY (SELECT encode(repeat('1234;7' || chr(13) || chr(10), 1048447) || '123;567' || chr(13) || chr(10) ||
+	repeat('1234;8' || chr(13) || chr(10), 600))) TO '{TEST_DIR}/pair_around_range_start.csv' (FORMAT BLOB)
+
+query IIII
+SELECT count(*), count(*) FILTER (b = '7'), count(*) FILTER (b = '567'), count(*) FILTER (b = '8')
+FROM read_csv('{TEST_DIR}/pair_around_range_start.csv', auto_detect=false, delim=';', quote='"', escape='',
+	new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, unterminated_quote='null_at_line_end')
+----
+1049048	1048447	1	600
+
+# a line feed behind the carriage return is the pair, the rows on both sides of the range start are read
+statement ok
+COPY (SELECT encode(repeat('1234;7' || chr(13) || chr(10), 511) || '1234;5678' || chr(13) || chr(10) || '90;12' ||
+	chr(13) || chr(10) || repeat('1234;8' || chr(13) || chr(10), 600))) TO '{TEST_DIR}/pair_covers_start.csv' (FORMAT BLOB)
+
+query IIII
+SELECT count(*), count(*) FILTER (b = '7'), count(*) FILTER (b = '5678' OR b = '12'), count(*) FILTER (b = '8')
+FROM read_csv('{TEST_DIR}/pair_covers_start.csv', auto_detect=false, delim=';', quote='"', escape='',
+	new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size=4096)
+----
+1113	511	2	600
+
+# a carriage return as the last byte of the file has no byte behind it
+statement ok
+COPY (SELECT encode(repeat('1234;7' || chr(13) || chr(10), 600) || '1234;8' || chr(13)))
+TO '{TEST_DIR}/cr_ends_file.csv' (FORMAT BLOB)
+
+query III
+SELECT count(*), count(*) FILTER (b = '7'), count(*) FILTER (b = '8')
+FROM read_csv('{TEST_DIR}/cr_ends_file.csv', auto_detect=false, delim=';', quote='"', escape='',
+	new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size=4096)
+----
+601	600	1
+
+# where a carriage return alone ends a row the byte behind it starts the next row
+query IIII
+SELECT count(*), count(*) FILTER (b = '7'), count(*) FILTER (b = '5678' OR b = '12'), count(*) FILTER (b = '8')
+FROM read_csv('{TEST_DIR}/lone_cr_covers_start.csv', auto_detect=false, delim=';', quote='"', escape='',
+	new_line=['\r', '\r\n'], header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size=4096)
+----
+1113	511	2	600
