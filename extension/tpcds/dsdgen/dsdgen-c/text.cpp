@@ -37,7 +37,6 @@
 #include "porting.h"
 #include <stdio.h>
 #include <stdlib.h>
-#include <ctype.h>
 #include <string>
 #include "decimal.h"
 #include "date.h"
@@ -105,6 +104,11 @@ static void mk_sentence(std::string &verbiage, int stream) {
 	}
 }
 
+// toupper follows the locale of the process
+static char UpperASCII(char c) {
+	return c >= 'a' && c <= 'z' ? static_cast<char>(c - 'a' + 'A') : c;
+}
+
 /*
  * Routine: gen_text()
  * Purpose: entry point for this module. Generate a truncated sentence in a
@@ -135,7 +139,7 @@ char *gen_text(char *dest, int min, int max, int stream) {
 	while (target_len > 0) {
 		mk_sentence(sentence, stream);
 		if (capitalize)
-			sentence[0] = static_cast<char>(toupper(sentence[0]));
+			sentence[0] = UpperASCII(sentence[0]);
 		generated_length = static_cast<int>(sentence.size());
 		capitalize = (sentence[generated_length - 1] == '.');
 		if (target_len <= generated_length)
