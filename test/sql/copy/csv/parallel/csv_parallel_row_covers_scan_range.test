@@ -1,0 +1,222 @@
+# name: test/sql/copy/csv/parallel/csv_parallel_row_covers_scan_range.test
+# description: The row behind a \r\n that a scan range start splits is read when the row in front covers the range
+# group: [parallel]
+
+# the files depend on exact byte offsets
+require notwindows
+
+statement ok
+PRAGMA verify_parallelism
+
+# ranges of 64 bytes, an oversized row leaves its line feed at the start of the next buffer
+statement ok
+COPY (SELECT encode(repeat('1234;7' || chr(13) || chr(10), 23) || repeat('y', 69) || ';7' || chr(13) || chr(10) ||
+	'77;8' || chr(13) || chr(10) || repeat('1234;7' || chr(13) || chr(10), 40)))
+	TO '{TEST_DIR}/row_covers_range_buffer_end.csv' (FORMAT BLOB)
+
+foreach options ignore_errors=true store_rejects=true ignore_errors=true,parallel=false
+
+query II
+SELECT count(*), count(*) FILTER (a = '77') FROM read_csv('{TEST_DIR}/row_covers_range_buffer_end.csv',
+	auto_detect=false, delim=';', new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'},
+	max_line_size=64, buffer_size=256, {options})
+----
+64	1
+
+endloop
+
+# the line feed of the pair starts a range inside the buffer
+statement ok
+COPY (SELECT encode(repeat('1234;7' || chr(13) || chr(10), 7) || repeat('y', 69) || ';7' || chr(13) || chr(10) ||
+	'77;8' || chr(13) || chr(10) || repeat('1234;7' || chr(13) || chr(10), 40)))
+	TO '{TEST_DIR}/row_covers_range.csv' (FORMAT BLOB)
+
+foreach options ignore_errors=true store_rejects=true ignore_errors=true,parallel=false
+
+query II
+SELECT count(*), count(*) FILTER (a = '77') FROM read_csv('{TEST_DIR}/row_covers_range.csv', auto_detect=false,
+	delim=';', new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, max_line_size=64,
+	buffer_size=256, {options})
+----
+48	1
+
+endloop
+
+# the row covers two ranges, the first of them does not end at a carriage return
+statement ok
+COPY (SELECT encode(repeat('1234;7' || chr(13) || chr(10), 7) || repeat('y', 133) || ';7' || chr(13) || chr(10) ||
+	'77;8' || chr(13) || chr(10) || repeat('1234;7' || chr(13) || chr(10), 40)))
+	TO '{TEST_DIR}/row_covers_two_ranges.csv' (FORMAT BLOB)
+
+foreach options ignore_errors=true ignore_errors=true,parallel=false
+
+query II
+SELECT count(*), count(*) FILTER (a = '77') FROM read_csv('{TEST_DIR}/row_covers_two_ranges.csv', auto_detect=false,
+	delim=';', new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, max_line_size=64,
+	buffer_size=256, {options})
+----
+48	1
+
+endloop
+
+# these readers start the next scanner behind the line feed
+foreach options new_line=['\n','\r\n'] new_line='\r\n',unterminated_quote='null_at_line_end'
+
+query II
+SELECT count(*), count(*) FILTER (a = '77') FROM read_csv('{TEST_DIR}/row_covers_range.csv', auto_detect=false,
+	delim=';', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, max_line_size=64, buffer_size=256,
+	ignore_errors=true, {options})
+----
+48	1
+
+endloop
+
+# the next row fills a range, in the second file it is one byte over the line size
+foreach filler 59 60
+
+statement ok
+COPY (SELECT encode(repeat('1234;7' || chr(13) || chr(10), 7) || repeat('y', 69) || ';7' || chr(13) || chr(10) ||
+	'77;' || repeat('z', {filler}) || chr(13) || chr(10) || '88;9' || chr(13) || chr(10) ||
+	repeat('1234;7' || chr(13) || chr(10), 40))) TO '{TEST_DIR}/row_behind_{filler}.csv' (FORMAT BLOB)
+
+endloop
+
+foreach options ignore_errors=true ignore_errors=true,parallel=false
+
+query III
+SELECT count(*), count(*) FILTER (a = '77'), count(*) FILTER (a = '88') FROM read_csv(
+	'{TEST_DIR}/row_behind_59.csv', auto_detect=false, delim=';', new_line='\r\n', header=false,
+	columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, max_line_size=64, buffer_size=256, {options})
+----
+49	1	1
+
+query III
+SELECT count(*), count(*) FILTER (a = '77'), count(*) FILTER (a = '88') FROM read_csv(
+	'{TEST_DIR}/row_behind_60.csv', auto_detect=false, delim=';', new_line='\r\n', header=false,
+	columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, max_line_size=64, buffer_size=256, {options})
+----
+48	0	1
+
+endloop
+
+# every row is valid, one fills the first range of the second buffer
+statement ok
+COPY (SELECT encode(repeat('1234;7' || chr(13) || chr(10), 31) || '12345;7' || chr(13) || chr(10) || '77;' ||
+	repeat('z', 59) || chr(13) || chr(10) || '88;9' || chr(13) || chr(10) ||
+	repeat('1234;7' || chr(13) || chr(10), 20))) TO '{TEST_DIR}/valid_row_covers_range.csv' (FORMAT BLOB)
+
+foreach options parallel=true ignore_errors=true parallel=false
+
+query III
+SELECT count(*), count(*) FILTER (a = '77'), count(*) FILTER (a = '88') FROM read_csv(
+	'{TEST_DIR}/valid_row_covers_range.csv', auto_detect=false, delim=';', new_line='\r\n', header=false,
+	columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, max_line_size=64, buffer_size=256, {options})
+----
+54	1	1
+
+endloop
+
+# a carriage return alone at the end of the covered range is an invalid state for every scanner
+statement ok
+COPY (SELECT encode(repeat('1234;7' || chr(13) || chr(10), 7) || repeat('y', 69) || ';7' || chr(13) || 'x77;8' ||
+	chr(13) || chr(10) || repeat('1234;7' || chr(13) || chr(10), 40)))
+	TO '{TEST_DIR}/row_covers_range_lone_cr.csv' (FORMAT BLOB)
+
+foreach options ignore_errors=true ignore_errors=true,parallel=false
+
+statement error
+SELECT count(*) FROM read_csv('{TEST_DIR}/row_covers_range_lone_cr.csv', auto_detect=false, delim=';',
+	new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, max_line_size=64, buffer_size=256,
+	{options})
+----
+The CSV Parser state machine reached an invalid state
+
+endloop
+
+# a reader that ends rows at a carriage return alone reads the row once
+foreach options ignore_errors=true ignore_errors=true,parallel=false
+
+query II
+SELECT count(*), count(*) FILTER (a = 'x77') FROM read_csv('{TEST_DIR}/row_covers_range_lone_cr.csv',
+	auto_detect=false, delim=';', new_line=['\r','\r\n'], header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'},
+	max_line_size=64, buffer_size=256, {options})
+----
+48	1
+
+endloop
+
+# ranges of 8192 bytes, the row that fills the second one completes a chunk
+statement ok
+COPY (SELECT encode(repeat('12' || chr(13) || chr(10), 2046) || '1234567' || chr(13) || chr(10) ||
+	repeat('z', 8190) || chr(13) || chr(10) || '77' || chr(13) || chr(10) ||
+	repeat('12' || chr(13) || chr(10), 3000))) TO '{TEST_DIR}/row_covers_range_full_chunk.csv' (FORMAT BLOB)
+
+foreach options ignore_errors=true ignore_errors=true,parallel=false
+
+query III
+SELECT count(*), count(*) FILTER (a = '77'), count(*) FILTER (length(a) = 8190) FROM read_csv(
+	'{TEST_DIR}/row_covers_range_full_chunk.csv', auto_detect=false, new_line='\r\n', header=false,
+	columns={'a': 'VARCHAR'}, max_line_size=8192, buffer_size=32768, {options})
+----
+5049	1	1
+
+endloop
+
+# the same chunk in front of a buffer end
+statement ok
+COPY (SELECT encode(repeat('12' || chr(13) || chr(10), 8187) || repeat('1' || chr(13) || chr(10), 4) || '1234567' ||
+	chr(13) || chr(10) || repeat('z', 8190) || chr(13) || chr(10) || '77' || chr(13) || chr(10) ||
+	repeat('12' || chr(13) || chr(10), 3000))) TO '{TEST_DIR}/row_covers_range_full_chunk_moved.csv' (FORMAT BLOB)
+
+foreach options ignore_errors=true ignore_errors=true,parallel=false
+
+query III
+SELECT count(*), count(*) FILTER (a = '77'), count(*) FILTER (length(a) = 8190) FROM read_csv(
+	'{TEST_DIR}/row_covers_range_full_chunk_moved.csv', auto_detect=false, new_line='\r\n', header=false,
+	columns={'a': 'VARCHAR'}, max_line_size=8192, buffer_size=32768, {options})
+----
+11194	1	1
+
+endloop
+
+# one column, the buffer move reads the whole row
+statement ok
+COPY (SELECT encode(repeat('123456' || chr(13) || chr(10), 23) || repeat('y', 71) || chr(13) || chr(10) ||
+	repeat('z', 62) || chr(13) || chr(10) || '77' || chr(13) || chr(10) ||
+	repeat('123456' || chr(13) || chr(10), 40))) TO '{TEST_DIR}/row_covers_range_one_column.csv' (FORMAT BLOB)
+
+foreach threads 1 2 4 8
+
+statement ok
+SET threads={threads}
+
+foreach options ignore_errors=true ignore_errors=true,parallel=false
+
+query III
+SELECT count(*), count(*) FILTER (a = '77'), count(*) FILTER (length(a) = 62) FROM read_csv(
+	'{TEST_DIR}/row_covers_range_one_column.csv', auto_detect=false, new_line='\r\n', header=false,
+	columns={'a': 'VARCHAR'}, max_line_size=64, buffer_size=256, {options})
+----
+65	1	1
+
+endloop
+
+endloop
+
+# every row of the full chunk fails its cast
+statement ok
+COPY (SELECT encode(repeat('ab' || chr(13) || chr(10), 2046) || 'abcdefg' || chr(13) || chr(10) ||
+	repeat('z', 8190) || chr(13) || chr(10) || '00000000-0000-0000-0000-000000000077' || chr(13) || chr(10) ||
+	repeat('00000000-0000-0000-0000-000000000012' || chr(13) || chr(10), 3000)))
+	TO '{TEST_DIR}/row_covers_range_rejected_chunk.csv' (FORMAT BLOB)
+
+foreach options ignore_errors=true ignore_errors=true,parallel=false
+
+query II
+SELECT count(*), count(*) FILTER (a = '00000000-0000-0000-0000-000000000077') FROM read_csv(
+	'{TEST_DIR}/row_covers_range_rejected_chunk.csv', auto_detect=false, new_line='\r\n', header=false,
+	columns={'a': 'UUID'}, max_line_size=8192, buffer_size=32768, {options})
+----
+3001	1
+
+endloop
