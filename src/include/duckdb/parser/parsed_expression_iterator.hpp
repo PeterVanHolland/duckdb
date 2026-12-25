@@ -47,6 +47,12 @@ public:
 	                              const std::function<void(unique_ptr<ParsedExpression> &child)> &expr_callback,
 	                              const std::function<void(TableRef &ref)> &ref_callback,
 	                              const std::function<void(QueryNode &node)> &node_callback);
+	//! The same for one query node, the query nodes in it are reported without descending into them
+	static void
+	EnumerateDirectQueryNodeChildren(QueryNode &node,
+	                                 const std::function<void(unique_ptr<ParsedExpression> &child)> &expr_callback,
+	                                 const std::function<void(TableRef &ref)> &ref_callback,
+	                                 const std::function<void(QueryNode &child)> &node_callback);
 
 	//! Visit a query node and every query node nested in it: the children of set operations, CTEs, table
 	//! references and subquery expressions
