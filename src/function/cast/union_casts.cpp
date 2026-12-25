@@ -306,30 +306,6 @@ static bool UnionMemberToMemberCast(Vector &source, Vector &result, idx_t count,
 	return all_converted;
 }
 
-//--------------------------------------------------------------------------------------------------
-// Impossible casts: raise the bind error when executed, TRY_CAST turns it into NULL
-//--------------------------------------------------------------------------------------------------
-struct UnionImpossibleCastData : public BoundCastData {
-	explicit UnionImpossibleCastData(string message_p) : message(std::move(message_p)) {
-	}
-
-	string message;
-
-	unique_ptr<BoundCastData> Copy() const override {
-		return make_uniq<UnionImpossibleCastData>(message);
-	}
-};
-
-static bool UnionImpossibleCast(Vector &source, Vector &result, idx_t count, CastParameters &parameters) {
-	bool success = true;
-	if (VectorOperations::HasNotNull(source)) {
-		HandleCastError::AssignError(parameters.cast_data->Cast<UnionImpossibleCastData>().message, parameters);
-		success = false;
-	}
-	ConstantVector::SetNull(result, count_t(count));
-	return success;
-}
-
 static bool ToUnionCast(Vector &source, Vector &result, idx_t count, CastParameters &parameters) {
 	D_ASSERT(result.GetType().id() == LogicalTypeId::UNION);
 	auto &cast_data = parameters.cast_data->Cast<UnionMemberBoundCastData>();
@@ -349,7 +325,7 @@ BoundCastInfo DefaultCasts::ImplicitToUnionCast(BindCastInput &input, const Logi
 	try {
 		return BindToUnionMemberCast(input, source, target, ToUnionCast);
 	} catch (ConversionException &ex) {
-		return BoundCastInfo(UnionImpossibleCast, make_uniq<UnionImpossibleCastData>(ErrorData(ex).RawMessage()));
+		return ImpossibleCast(ErrorData(ex).RawMessage());
 	}
 }
 
@@ -409,7 +385,7 @@ BoundCastInfo DefaultCasts::UnionCastSwitch(BindCastInput &input, const LogicalT
 		try {
 			return BindUnionToUnionCast(input, source, target, ToUnionCast);
 		} catch (ConversionException &ex) {
-			return BoundCastInfo(UnionImpossibleCast, make_uniq<UnionImpossibleCastData>(ErrorData(ex).RawMessage()));
+			return ImpossibleCast(ErrorData(ex).RawMessage());
 		}
 	default:
 		return TryVectorNullCast;

@@ -288,6 +288,8 @@ struct DefaultCasts {
 
 	DUCKDB_API static bool NopCast(Vector &source, Vector &result, idx_t count, CastParameters &parameters);
 	DUCKDB_API static bool TryVectorNullCast(Vector &source, Vector &result, idx_t count, CastParameters &parameters);
+	//! A cast that raises the message for values other than NULL
+	DUCKDB_API static BoundCastInfo ImpossibleCast(string message);
 	DUCKDB_API static bool ReinterpretCast(Vector &source, Vector &result, idx_t count, CastParameters &parameters);
 
 private:

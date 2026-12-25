@@ -343,8 +343,9 @@ bool BoundCastExpression::CastIsInvertibleForEquality(const CastFunctionSet &cas
 
 bool BoundCastExpression::CastIsInvertibleForEquality(const LogicalType &source_type, const LogicalType &target_type) {
 	if (target_type.id() == LogicalTypeId::VARCHAR) {
-		// a collation can make distinct strings equal
-		return HasCanonicalVarcharRepresentation(source_type) && StringType::GetCollation(target_type).empty();
+		// a collation can make distinct strings equal, and the cast to JSON is not the cast to VARCHAR
+		return HasCanonicalVarcharRepresentation(source_type) && StringType::GetCollation(target_type).empty() &&
+		       !target_type.IsJSONType();
 	}
 	if (CastIsOrderPreserving(source_type, target_type)) {
 		return true;
