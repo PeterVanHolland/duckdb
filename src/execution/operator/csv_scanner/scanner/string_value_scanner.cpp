@@ -30,6 +30,12 @@ static bool LoneCarriageReturn(const char *buffer, const idx_t buffer_size, cons
 	return buffer_pos + 1 < buffer_size && buffer[buffer_pos] == '\r' && buffer[buffer_pos + 1] != '\n';
 }
 
+//! Whether a carriage return without a line feed ends a row for the state machine
+static bool CarriageReturnEndsRow(const CSVStateMachine &state_machine) {
+	const auto carriage_return = static_cast<uint8_t>(CSVState::CARRIAGE_RETURN);
+	return state_machine.transition_array[static_cast<uint8_t>('\r')][carriage_return] == CSVState::CARRIAGE_RETURN;
+}
+
 //! The size of the record terminator that ends a value, zero for a line break that is escaped or ends no record
 static idx_t FinalTerminatorSize(const char *value_ptr, const idx_t size, const CSVStateMachine &state_machine) {
 	const auto &options = state_machine.state_machine_options;
@@ -1436,21 +1442,9 @@ void StringValueScanner::Flush(DataChunk &insert_chunk) {
 			result.borked_rows.clear();
 		}
 		insert_chunk.SetChildCardinality(insert_chunk.size());
-		if (insert_chunk.size() == 0 && cur_buffer_handle) {
-			idx_t to_pos;
-			if (iterator.IsBoundarySet()) {
-				to_pos = iterator.GetEndPos();
-				if (to_pos > cur_buffer_handle->actual_size) {
-					to_pos = cur_buffer_handle->actual_size;
-				}
-			} else {
-				to_pos = cur_buffer_handle->actual_size;
-			}
-			if (iterator.pos.buffer_pos < to_pos) {
-				// If a chunk is complete with errors, we might get to this situation where we must proceed with the
-				// scanning
-				continue_processing = true;
-			}
+		if (insert_chunk.size() == 0 && !iterator.done) {
+			// A chunk whose rows all had errors is followed by the next one
+			continue_processing = true;
 		}
 	} while (continue_processing);
 }
@@ -1483,6 +1477,28 @@ void StringValueScanner::Initialize() {
 	result.current_line_position.end = result.current_line_position.begin;
 }
 
+bool StringValueScanner::NextScannerReadsRowBehindPair() const {
+	// a line feed of its own ends a row, and under line records the next scanner starts on the pair
+	return state_machine->transition_array[static_cast<uint8_t>('\n')][static_cast<uint8_t>(CSVState::STANDARD)] ==
+	           CSVState::RECORD_SEPARATOR ||
+	       result.line_record_rows;
+}
+
+bool StringValueScanner::RowBehindCoveredRangeIsLeft() const {
+	if (!states.IsCarriageReturn() || NextScannerReadsRowBehindPair()) {
+		return false;
+	}
+	if (CarriageReturnEndsRow(*state_machine)) {
+		// behind a carriage return that ends a row alone the scanner of the covered range reads on
+		return false;
+	}
+	// the scanner that starts on the line feed skips the row behind it
+	if (iterator.pos.buffer_pos >= cur_buffer_handle->actual_size) {
+		return !cur_buffer_handle->is_last_buffer;
+	}
+	return iterator.pos.buffer_pos % CSVIterator::BytesPerThread(state_machine->options) == 0;
+}
+
 void StringValueScanner::ProcessExtraRow() {
 	result.NullPaddingQuotedNewlineCheck();
 	idx_t to_pos = cur_buffer_handle->actual_size;
@@ -1511,11 +1527,7 @@ void StringValueScanner::ProcessExtraRow() {
 			}
 			// the line feed closes the pair of the carriage return that ended the row
 			iterator.pos.buffer_pos++;
-			if (state_machine->transition_array[static_cast<uint8_t>('\n')][static_cast<uint8_t>(CSVState::STANDARD)] ==
-			        CSVState::RECORD_SEPARATOR ||
-			    result.line_record_rows) {
-				// the row behind it is the next scanner's when a line feed of its own ends a row, and under line
-				// records the next scanner starts on this pair
+			if (NextScannerReadsRowBehindPair()) {
 				return;
 			}
 			break;
@@ -1807,9 +1819,6 @@ void StringValueScanner::ProcessOverBufferValue() {
 			}
 		} else {
 			const auto &transitions = state_machine->transition_array;
-			const bool line_feed_ends_row =
-			    transitions[static_cast<uint8_t>('\n')][static_cast<uint8_t>(CSVState::STANDARD)] ==
-			    CSVState::RECORD_SEPARATOR;
 			const bool carriage_return_ends_row =
 			    transitions[static_cast<uint8_t>('\r')][static_cast<uint8_t>(CSVState::CARRIAGE_RETURN)] ==
 			    CSVState::CARRIAGE_RETURN;
@@ -1818,7 +1827,7 @@ void StringValueScanner::ProcessOverBufferValue() {
 				const CSVStates before_line_feed = states;
 				state_machine->Transition(states, buffer_handle_ptr[iterator.pos.buffer_pos++]);
 				const bool at_end = iterator.pos.buffer_pos >= cur_buffer_handle->actual_size;
-				if (line_feed_ends_row || at_end || result.line_record_rows) {
+				if (at_end || NextScannerReadsRowBehindPair()) {
 					// the rows behind it are the next scanner's, which under line records starts on this pair
 					result.last_position = {iterator.pos.buffer_idx, iterator.pos.buffer_pos, result.buffer_size};
 					return;
@@ -2288,10 +2297,7 @@ bool StringValueScanner::SkipUntilState(CSVState initial_state, CSVState until_s
 	bool first_column = true;
 	// a carriage return before the start is not a row end of this search
 	bool first_byte = true;
-	const auto carriage_return = static_cast<uint8_t>(CSVState::CARRIAGE_RETURN);
-	const bool lone_carriage_returns =
-	    state_machine_strict->transition_array[static_cast<uint8_t>('\r')][carriage_return] ==
-	    CSVState::CARRIAGE_RETURN;
+	const bool lone_carriage_returns = CarriageReturnEndsRow(*state_machine_strict);
 	const idx_t to_pos = current_iterator.GetEndPos();
 	skipper.SetBuffer(*cur_buffer_handle);
 	while (current_iterator.pos.buffer_pos < to_pos) {
@@ -2639,7 +2645,31 @@ void StringValueScanner::FinishBoundaryScan(const bool moved) {
 		} else if (!moved) {
 			ProcessExtraRow();
 		}
-		if (cur_buffer_handle->is_last_buffer && iterator.pos.buffer_pos >= cur_buffer_handle->actual_size) {
+		while (RowBehindCoveredRangeIsLeft()) {
+			if (static_cast<idx_t>(result.number_of_rows) >= result.result_size) {
+				// Resume the pending row in the next chunk
+				iterator.SetEnd(iterator.pos.buffer_pos);
+				iterator.done = false;
+				return;
+			}
+			if (iterator.pos.buffer_pos < cur_buffer_handle->actual_size) {
+				ProcessExtraRow();
+				continue;
+			}
+			const auto move_result = TryMoveToNextBuffer();
+			if (move_result == MoveBufferResult::NOT_IN_MEMORY) {
+				suspended = true;
+				return;
+			}
+			if (move_result != MoveBufferResult::MOVED) {
+				break;
+			}
+			if (result.cur_col_id > 0) {
+				ProcessExtraRow();
+			}
+		}
+		if (cur_buffer_handle && cur_buffer_handle->is_last_buffer &&
+		    iterator.pos.buffer_pos >= cur_buffer_handle->actual_size) {
 			// the last buffer has no next buffer to wait for
 			TryMoveToNextBuffer();
 		}
