@@ -377,9 +377,9 @@ public:
 	                                       const QualifiedName &bound_name);
 	//! The remote catalog a table reference resolves to using the binder's own name resolution, or nullptr
 	optional_ptr<Catalog> ResolveRemoteTable(BaseTableRef &ref);
-	//! Calls back for the tables of other catalogs that the query of a new view or type names
-	void EnumerateForeignTables(const CreateInfo &info,
-	                            const std::function<void(const TableRef &ref, CatalogEntry &table)> &callback);
+	//! Calls back for the tables and functions of other catalogs that the query of a new view or type names
+	void EnumerateForeignEntries(const CreateInfo &info,
+	                             const std::function<void(QueryErrorContext, CatalogEntry &)> &callback);
 	//! Whether a remote resolves an unqualified name in this schema: its top-level default schema
 	static bool IsRemoteDefaultSchema(SchemaCatalogEntry &schema);
 

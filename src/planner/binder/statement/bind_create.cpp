@@ -1011,12 +1011,14 @@ BoundStatement Binder::Bind(CreateStatement &stmt) {
 		}
 		auto &catalog = schema.ParentCatalog();
 		if (catalog.Supports(RemoteCapability::IS_REMOTE) && !view_exists) {
-			EnumerateForeignTables(base, [&](const TableRef &ref, CatalogEntry &table) {
-				throw BinderException(ref,
-				                      "View %s in remote database %s cannot read %s of database %s - qualify the name "
-				                      "with %s to read a table of the remote database",
-				                      base.GetViewName(), catalog.GetName(), table.name,
-				                      table.ParentCatalog().GetName(), catalog.GetName());
+			EnumerateForeignEntries(base, [&](QueryErrorContext error_context, CatalogEntry &entry) {
+				auto is_table = entry.type == CatalogType::TABLE_ENTRY || entry.type == CatalogType::VIEW_ENTRY;
+				throw BinderException(error_context,
+				                      "View %s in remote database %s cannot %s %s of database %s - qualify the name "
+				                      "with %s to %s of the remote database",
+				                      base.GetViewName(), catalog.GetName(), is_table ? "read" : "call", entry.name,
+				                      entry.ParentCatalog().GetName(), catalog.GetName(),
+				                      is_table ? "read a table" : "call a function");
 			});
 		}
 		if (base.query && !base.temporary) {

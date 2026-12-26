@@ -728,14 +728,15 @@ CatalogPushdownResult RemoteBindAnalyzer::VerifyStatementSupport(const SQLStatem
 CatalogPushdownResult RemoteBindAnalyzer::RewriteCreateInfo(CreateInfo &info, const CatalogPushdownResult &target) {
 	if ((info.type == CatalogType::VIEW_ENTRY || info.type == CatalogType::TYPE_ENTRY) &&
 	    target.reference_type == CatalogReferenceType::SINGLE_REMOTE_CATALOG) {
-		bool names_foreign_table = false;
+		bool names_foreign_entry = false;
 		try {
-			binder.EnumerateForeignTables(info, [&](const TableRef &, CatalogEntry &) { names_foreign_table = true; });
+			binder.EnumerateForeignEntries(info,
+			                               [&](QueryErrorContext, CatalogEntry &) { names_foreign_entry = true; });
 		} catch (std::exception &) {
 			// let the real bind report the error
 			return CatalogPushdownResult::Unknown();
 		}
-		return names_foreign_table ? CatalogPushdownResult::Unknown() : CatalogPushdownResult::NoCatalogReference();
+		return names_foreign_entry ? CatalogPushdownResult::Unknown() : CatalogPushdownResult::NoCatalogReference();
 	}
 	if (info.type != CatalogType::TABLE_ENTRY) {
 		return CatalogPushdownResult::NoCatalogReference();
