@@ -372,8 +372,14 @@ public:
 	//! Remote binding: a statement that refers to a remote catalog is
 	//! pushed down into it. Called by the planner for the statement the binder is about to bind
 	void EnableRemoteBinding(const SQLStatement &statement);
+	//! The table that a reference with this bound name reads, or nullptr
+	optional_ptr<CatalogEntry> LookupTable(CatalogEntryRetriever &retriever, const BaseTableRef &ref,
+	                                       const QualifiedName &bound_name);
 	//! The remote catalog a table reference resolves to using the binder's own name resolution, or nullptr
 	optional_ptr<Catalog> ResolveRemoteTable(BaseTableRef &ref);
+	//! Calls back for the tables of other catalogs that the query of a new view or type names
+	void EnumerateForeignTables(const CreateInfo &info,
+	                            const std::function<void(const TableRef &ref, CatalogEntry &table)> &callback);
 	//! Whether a remote resolves an unqualified name in this schema: its top-level default schema
 	static bool IsRemoteDefaultSchema(SchemaCatalogEntry &schema);
 

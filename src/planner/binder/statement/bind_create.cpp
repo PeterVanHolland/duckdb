@@ -999,13 +999,25 @@ BoundStatement Binder::Bind(CreateStatement &stmt) {
 		}
 		// a deferred view is not bound, so its literal extract keys are checked
 		const auto deferred = base.binding_mode == CreateViewBindingMode::SKIP_BINDING;
+		bool view_exists = false;
 		if (stmt.info->on_conflict == OnCreateConflict::IGNORE_ON_CONFLICT) {
 			CatalogTransaction transaction(schema.ParentCatalog(), context);
 			auto existing_entry = schema.GetEntry(transaction, CatalogType::VIEW_ENTRY, base.GetViewName());
 			if (existing_entry && existing_entry->type == CatalogType::VIEW_ENTRY) {
 				// IF EXISTS and the view already exists - avoid binding
+				view_exists = true;
 				base.binding_mode = CreateViewBindingMode::SKIP_BINDING;
 			}
+		}
+		auto &catalog = schema.ParentCatalog();
+		if (catalog.Supports(RemoteCapability::IS_REMOTE) && !view_exists) {
+			EnumerateForeignTables(base, [&](const TableRef &ref, CatalogEntry &table) {
+				throw BinderException(ref,
+				                      "View %s in remote database %s cannot read %s of database %s - qualify the name "
+				                      "with %s to read a table of the remote database",
+				                      base.GetViewName(), catalog.GetName(), table.name,
+				                      table.ParentCatalog().GetName(), catalog.GetName());
+			});
 		}
 		if (base.query && !base.temporary) {
 			// the query of the view is stored, so a cast in it may not target a decimal wider than the database stores
