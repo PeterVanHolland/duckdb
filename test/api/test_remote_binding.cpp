@@ -40,6 +40,10 @@ public:
 		return !StringUtil::Contains(StringUtil::Lower(expression.ToString()), "map");
 	}
 
+	bool SupportsPushdown(const SQLStatement &statement) override {
+		return !StringUtil::Contains(statement.ToString(), "not_pushed");
+	}
+
 	optional_ptr<SchemaCatalogEntry> LookupSchema(CatalogTransaction transaction, const EntryLookupInfo &schema_lookup,
 	                                              OnEntryNotFound if_not_found) override {
 		binding_schema_lookups++;
@@ -888,6 +892,150 @@ TEST_CASE("A stored query of a remote catalog only calls functions of that catal
 	REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers = 'remote_pushdown'"));
 	auto result = con.Query("SELECT enum_first(NULL::s.local_labels)");
 	REQUIRE(CHECK_COLUMN(result, 0, {"local"}));
+}
+
+TEST_CASE("A definition of a remote catalog only calls functions of that catalog", "[api]") {
+	DBConfig config;
+	StorageExtension::Register(config, "test_binding", make_shared_ptr<BindingTestStorageExtension>());
+	DuckDB db(nullptr, &config);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("ATTACH 'test' AS s (TYPE test_binding)"));
+	REQUIRE_NO_FAIL(con.Query("ATTACH ':memory:' AS other"));
+	REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers = 'remote_pushdown'"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE s.tbl (k VARCHAR, r STRUCT(a VARCHAR), n STRUCT(a VARCHAR)[])"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE s.indexed (k VARCHAR)"));
+	REQUIRE_NO_FAIL(con.Query("CREATE INDEX existing ON s.indexed (k)"));
+	REQUIRE_NO_FAIL(con.Query("CREATE VIEW s.tbl_view AS SELECT k FROM s.tbl"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE local_tbl (k VARCHAR)"));
+	for (auto &macro : {"TEMP MACRO own(x) AS concat('local ', x)", "MACRO other.far(x) AS concat('other ', x)",
+	                    "MACRO s.own(x) AS concat('remote ', x)", "MACRO memory.shared(x) AS concat('local ', x)",
+	                    "MACRO s.shared(x) AS concat('remote ', x)", "MACRO other.upper(x) AS 'other'",
+	                    "TEMP MACRO user() AS 'local'"}) {
+		REQUIRE_NO_FAIL(con.Query("CREATE " + string(macro)));
+	}
+
+	const vector<string> refused = {
+	    "CREATE TABLE s.t (k VARCHAR DEFAULT own('a'))",
+	    "CREATE TABLE IF NOT EXISTS s.t (k VARCHAR DEFAULT own('a'))",
+	    "CREATE OR REPLACE TABLE s.tbl (k VARCHAR DEFAULT own('a'))",
+	    "CREATE TABLE s.t (k VARCHAR DEFAULT shared('a'))",
+	    "CREATE TABLE s.t (k VARCHAR DEFAULT other.far('a'))",
+	    "CREATE TABLE s.t (k VARCHAR, CHECK (own(k) <> 'a'))",
+	    "CREATE TABLE s.t (k VARCHAR, l VARCHAR AS (own(k)))",
+	    "CREATE TABLE s.t (k VARCHAR, l VARCHAR AS (k.own()))",
+	    "CREATE TABLE s.t (s VARCHAR, k VARCHAR AS (s.own()))",
+	    "CREATE TABLE s.t (k VARCHAR[] DEFAULT list_transform(['a'], lambda s: s.own()))",
+	    "ALTER TABLE s.tbl ALTER COLUMN k SET DEFAULT own('a')",
+	    "ALTER TABLE s.tbl ALTER COLUMN k TYPE VARCHAR USING own(k)",
+	    "ALTER TABLE s.tbl ALTER COLUMN k TYPE VARCHAR USING s.own(k)",
+	    "ALTER TABLE s.tbl ADD COLUMN IF NOT EXISTS l VARCHAR DEFAULT own('a')",
+	    "ALTER TABLE s.tbl_view ADD COLUMN IF NOT EXISTS k VARCHAR DEFAULT own('a')",
+	    "ALTER TABLE s.tbl ADD COLUMN r.b VARCHAR DEFAULT own('a')",
+	    "ALTER TABLE s.tbl ADD COLUMN IF NOT EXISTS k.a VARCHAR DEFAULT own('a')",
+	    "ALTER TABLE s.tbl ADD CHECK (own(k) <> 'a')",
+	    "CREATE INDEX idx ON s.tbl (own(k))",
+	    "CREATE MACRO s.m(x) AS own(x)",
+	    "CREATE MACRO s.m(x) AS x, (x, y) AS (WITH MACRO h(z) AS own(z) SELECT h(y))",
+	    "CREATE MACRO s.m(x := own('a')) AS x",
+	    "CREATE MACRO s.m() AS TABLE SELECT own(k) AS k FROM s.tbl",
+	    "CREATE MACRO s.m() AS TABLE (SELECT 1), (x) AS TABLE WITH MACRO h() AS own(x) SELECT h()",
+	    "CREATE MACRO s.m(x) AS own(x) -> 'a'",
+	    "CREATE MACRO s.m(x) AS list_transform(x, lambda s: s.own())",
+	    "CREATE MACRO s.m(x) AS list_transform(x, lambda user: alias.user)",
+	    "CREATE MACRO s.m(x) AS list_transform(x, lambda other: other.far('a'))",
+	    "CREATE VIEW s.v AS SELECT list_transform(['a'], lambda s: s.own()) AS k",
+	};
+	// with the expressions that the remote receives
+	const vector<pair<string, string>> accepted = {
+	    {"CREATE TABLE s.t (k VARCHAR DEFAULT upper('a'), CHECK (lower(k) <> 'a'))",
+	     "DEFAULT(upper('a')), CHECK((lower(k) != 'a'))"},
+	    {"CREATE TABLE s.t (k VARCHAR DEFAULT s.own('a'), l VARCHAR AS (s.main.own(k)), CHECK (s.own(k) <> 'a'))",
+	     "DEFAULT(own('a')), l VARCHAR GENERATED ALWAYS AS(main.own(k)), CHECK((own(k) != 'a'))"},
+	    {"CREATE TABLE IF NOT EXISTS s.tbl (k VARCHAR DEFAULT own('a'))", "DEFAULT(own('a'))"},
+	    {"ALTER TABLE s.tbl ALTER COLUMN k SET DEFAULT s.own('a')", "SET DEFAULT own('a')"},
+	    {"ALTER TABLE s.tbl ALTER COLUMN k TYPE VARCHAR USING upper(k)", "USING upper(k)"},
+	    {"ALTER TABLE s.tbl ADD COLUMN IF NOT EXISTS k VARCHAR DEFAULT own('a')", "DEFAULT own('a')"},
+	    {"ALTER TABLE s.tbl ADD COLUMN IF NOT EXISTS r.a VARCHAR DEFAULT own('a')", "DEFAULT(own('a'))"},
+	    {"ALTER TABLE s.tbl ADD COLUMN IF NOT EXISTS n.list.a VARCHAR DEFAULT own('a')", "DEFAULT(own('a'))"},
+	    {"ALTER TABLE s.tbl ADD COLUMN IF NOT EXISTS n.element.a VARCHAR DEFAULT own('a')", "DEFAULT(own('a'))"},
+	    {"ALTER TABLE s.tbl ADD COLUMN r.b VARCHAR DEFAULT s.own('a')", "DEFAULT(own('a'))"},
+	    {"CREATE INDEX idx ON s.tbl (s.own(k))", "(own(k))"},
+	    {"CREATE INDEX IF NOT EXISTS existing ON s.indexed (own(k))", "(own(k))"},
+	    {"CREATE MACRO s.m(x) AS s.own(x)", "AS (own(x))"},
+	    {"CREATE MACRO IF NOT EXISTS s.shared(x) AS own(x)", "AS (own(x))"},
+	    {"CREATE MACRO s.m(x) AS [s.own(x), list_transform([x], lambda s, main: s.main.own(s))[1]]", "main.own(s)"},
+	    {"CREATE MACRO s.m(x) AS list_transform(x, lambda other: other.upper())", "other.upper()"},
+	    {"CREATE MACRO s.m(x) AS list_transform(x, lambda user: upper(user))", "upper("},
+	    {"CREATE MACRO s.m() AS (WITH MACRO far(x) AS x SELECT list_transform(['a'], lambda other: other.far()))",
+	     "other.far()"},
+	    {"CREATE MACRO s.m(x) AS (WITH MACRO h() AS (WITH MACRO far(x) AS x "
+	     "SELECT list_transform(x, lambda other: other.far())) SELECT h())",
+	     "other.far()"},
+	    {"CREATE MACRO s.m() AS (WITH MACRO h() AS 1 SELECT h()), "
+	     "(x) AS (WITH local_tbl AS (SELECT x AS k), MACRO h() AS (SELECT k FROM local_tbl) SELECT h())",
+	     "FROM local_tbl"},
+	    {"CREATE MACRO s.m(s) AS s -> s.own('a')", "(s -> own('a'))"},
+	};
+	const string foreign_function = "in remote database \"s\" cannot call";
+	auto check_hint = [&](const string &sql, bool can_qualify) {
+		CheckStatement(con, sql, 0,
+		               can_qualify ? "qualify the name with \"s\" to call a function of the remote database"
+		                           : "use the expression of the macro instead");
+	};
+	auto check_definitions = [&](bool pushdown) {
+		for (auto &sql : refused) {
+			CheckStatement(con, sql, 0, foreign_function);
+		}
+		for (auto &entry : accepted) {
+			CheckStatement(con, entry.first, pushdown ? 1 : 0, "");
+			if (pushdown) {
+				REQUIRE_THAT(binding_pushed_nodes[0], Catch::Contains(entry.second));
+			}
+		}
+		CheckStatement(
+		    con, "CREATE MACRO s.m() AS TABLE FROM local_tbl", 0,
+		    "in remote database \"s\" cannot read \"local_tbl\" of database \"memory\" - qualify the name with "
+		    "\"s\" to read a table of the remote database");
+		CheckStatement(con, "CREATE TABLE memory.t (k VARCHAR DEFAULT own('a'))", 0, "");
+		CheckStatement(con, "ALTER TABLE IF EXISTS s.missing ALTER COLUMN k SET DEFAULT own('a')", 0, "");
+
+		check_hint("CREATE TABLE s.t (k VARCHAR DEFAULT own('a'))", pushdown);
+		check_hint("ALTER TABLE s.tbl ALTER COLUMN k SET DEFAULT own('a')", pushdown);
+		check_hint("ALTER TABLE s.tbl ALTER COLUMN k TYPE VARCHAR USING own(k)", false);
+		check_hint("CREATE TABLE s.t (s VARCHAR DEFAULT own('a'))", false);
+		check_hint("CREATE TABLE s.not_pushed (k VARCHAR DEFAULT own('a'))", false);
+		check_hint("CREATE VIEW s.not_pushed AS SELECT own('a') AS k", true);
+	};
+	check_definitions(false);
+	REQUIRE_NO_FAIL(con.Query("RESET disabled_optimizers"));
+	check_definitions(true);
+
+	// a call on a column or on a parameter keeps its name
+	const vector<string> kept = {
+	    "CREATE TABLE s.t (s VARCHAR, k VARCHAR AS (s.upper()))",
+	    "CREATE TABLE s.t (k VARCHAR[] DEFAULT list_transform(['a'], lambda s: s.upper()))",
+	    "ALTER TABLE s.tbl ALTER COLUMN k TYPE VARCHAR USING s.upper()",
+	    "ALTER TABLE s.tbl ADD CHECK (s.upper() <> 'a')",
+	};
+	for (auto &sql : kept) {
+		CheckStatement(con, sql, 1, "");
+		REQUIRE_THAT(binding_pushed_nodes[0], Catch::Contains("s.upper()"));
+	}
+
+	// the table is looked up in the database that it is created in
+	REQUIRE_NO_FAIL(con.Query("CREATE TEMP TABLE t (k VARCHAR)"));
+	REQUIRE_NO_FAIL(con.Query("USE s"));
+	CheckStatement(con, "CREATE TABLE IF NOT EXISTS t (k VARCHAR DEFAULT own('a'))", 0, foreign_function);
+
+	// a definition that is not stored can hold a name that the session cannot resolve
+	REQUIRE_NO_FAIL(con.Query("CREATE SCHEMA memory.other"));
+	CheckStatement(con, "ALTER TABLE s.tbl ADD COLUMN IF NOT EXISTS k VARCHAR DEFAULT other.far('a')", 1, "");
+
+	// an index is checked against the database of its table
+	REQUIRE_NO_FAIL(con.Query("CREATE INDEX idx ON memory.local_tbl (k)"));
+	REQUIRE_NO_FAIL(con.Query("SET search_path = 'memory.main,s.main'"));
+	CheckStatement(con, "CREATE INDEX idx ON tbl (own(k))", 0, foreign_function);
+	CheckStatement(con, "CREATE INDEX IF NOT EXISTS idx ON tbl (own(k))", 0, foreign_function);
 }
 
 TEST_CASE("Time travel scans cannot prove that a column has the current table's complete key domain",

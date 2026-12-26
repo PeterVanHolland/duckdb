@@ -26,6 +26,8 @@ public:
 	static void Strip(TableRef &ref, const Identifier &catalog_name);
 	static void Strip(CreateInfo &info, const Identifier &catalog_name);
 	static void Strip(AlterInfo &info, const Identifier &catalog_name);
+	//! Whether the expressions of a table keep the catalog name, as a column or lambda parameter can share it
+	static bool KeepsCatalogName(SQLStatement &statement, const Identifier &catalog_name);
 	//! Strip the catalog prefix from the column references, functions, types and subqueries in an expression tree
 	static void Strip(ParsedExpression &expr, const Identifier &catalog_name);
 	//! Strip the catalog from a single (table) name

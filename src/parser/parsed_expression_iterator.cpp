@@ -1,6 +1,16 @@
 #include "duckdb/parser/parsed_expression_iterator.hpp"
 
+#include "duckdb/function/scalar_macro_function.hpp"
+#include "duckdb/function/table_macro_function.hpp"
+#include "duckdb/parser/constraints/check_constraint.hpp"
 #include "duckdb/parser/expression/list.hpp"
+#include "duckdb/parser/parsed_data/alter_table_info.hpp"
+#include "duckdb/parser/parsed_data/create_index_info.hpp"
+#include "duckdb/parser/parsed_data/create_macro_info.hpp"
+#include "duckdb/parser/parsed_data/create_table_info.hpp"
+#include "duckdb/parser/parsed_data/create_trigger_info.hpp"
+#include "duckdb/parser/parsed_data/create_type_info.hpp"
+#include "duckdb/parser/parsed_data/create_view_info.hpp"
 #include "duckdb/parser/query_node.hpp"
 #include "duckdb/parser/query_node/recursive_cte_node.hpp"
 #include "duckdb/parser/query_node/select_node.hpp"
@@ -13,6 +23,7 @@
 #include "duckdb/parser/query_node/copy_query_node.hpp"
 #include "duckdb/parser/parsed_data/copy_info.hpp"
 #include "duckdb/parser/statement/merge_into_statement.hpp"
+#include "duckdb/parser/statement/select_statement.hpp"
 #include "duckdb/parser/tableref/list.hpp"
 #include "duckdb/parser/tableref/match_recognize_ref.hpp"
 
@@ -449,6 +460,116 @@ void ParsedExpressionIterator::EnumerateQueryNodes(const ParsedExpression &expre
 			EnumerateQueryNodes(*expr.Cast<SubqueryExpression>().Subquery()->node, callback);
 		}
 		EnumerateChildren(expr, [&](const ParsedExpression &child) { work.emplace_back(child); });
+	}
+}
+
+static void EnumerateColumnExpression(ColumnDefinition &column,
+                                      const std::function<void(ParsedExpression &child)> &callback) {
+	if (column.HasDefaultValue()) {
+		callback(column.DefaultValueMutable());
+	} else if (column.Generated() && column.HasGeneratedExpression()) {
+		callback(column.GeneratedExpressionMutable());
+	}
+}
+
+static void EnumerateConstraintExpression(Constraint &constraint,
+                                          const std::function<void(ParsedExpression &child)> &callback) {
+	if (constraint.type == ConstraintType::CHECK) {
+		callback(*constraint.Cast<CheckConstraint>().expression);
+	}
+}
+
+void ParsedExpressionIterator::EnumerateDefinitionChildren(
+    CreateInfo &info, const std::function<void(ParsedExpression &child)> &expr_callback,
+    const std::function<void(QueryNode &node)> &node_callback) {
+	switch (info.type) {
+	case CatalogType::TABLE_ENTRY: {
+		auto &table = info.Cast<CreateTableInfo>();
+		for (auto &column : table.columns.Logical()) {
+			EnumerateColumnExpression(table.columns.GetColumnMutable(column.Logical()), expr_callback);
+		}
+		for (auto &constraint : table.constraints) {
+			EnumerateConstraintExpression(*constraint, expr_callback);
+		}
+		break;
+	}
+	case CatalogType::VIEW_ENTRY: {
+		auto &view = info.Cast<CreateViewInfo>();
+		if (view.query) {
+			node_callback(*view.query->node);
+		}
+		break;
+	}
+	case CatalogType::TYPE_ENTRY: {
+		auto &type = info.Cast<CreateTypeInfo>();
+		if (type.query && type.query->type == StatementType::SELECT_STATEMENT) {
+			node_callback(*type.query->Cast<SelectStatement>().node);
+		}
+		break;
+	}
+	case CatalogType::INDEX_ENTRY: {
+		auto &index = info.Cast<CreateIndexInfo>();
+		for (auto &expr : index.expressions) {
+			expr_callback(*expr);
+		}
+		for (auto &expr : index.parsed_expressions) {
+			expr_callback(*expr);
+		}
+		break;
+	}
+	case CatalogType::MACRO_ENTRY:
+	case CatalogType::TABLE_MACRO_ENTRY:
+		for (auto &macro : info.Cast<CreateMacroInfo>().macros) {
+			for (auto &parameter : macro->default_parameters) {
+				expr_callback(*parameter.second);
+			}
+			if (macro->type == MacroType::SCALAR_MACRO) {
+				expr_callback(*macro->Cast<ScalarMacroFunction>().expression);
+			} else {
+				node_callback(*macro->Cast<TableMacroFunction>().query_node);
+			}
+		}
+		break;
+	case CatalogType::TRIGGER_ENTRY:
+		node_callback(*info.Cast<CreateTriggerInfo>().trigger_action);
+		break;
+	default:
+		break;
+	}
+}
+
+void ParsedExpressionIterator::EnumerateDefinitionChildren(
+    AlterInfo &info, const std::function<void(ParsedExpression &child)> &expr_callback) {
+	if (info.type != AlterType::ALTER_TABLE) {
+		return;
+	}
+	auto &table_info = info.Cast<AlterTableInfo>();
+	switch (table_info.alter_table_type) {
+	case AlterTableType::ADD_COLUMN:
+		EnumerateColumnExpression(table_info.Cast<AddColumnInfo>().new_column, expr_callback);
+		break;
+	case AlterTableType::ADD_FIELD:
+		EnumerateColumnExpression(table_info.Cast<AddFieldInfo>().new_field, expr_callback);
+		break;
+	case AlterTableType::ADD_CONSTRAINT:
+		EnumerateConstraintExpression(*table_info.Cast<AddConstraintInfo>().constraint, expr_callback);
+		break;
+	case AlterTableType::SET_DEFAULT: {
+		auto &set_default = table_info.Cast<SetDefaultInfo>();
+		if (set_default.expression) {
+			expr_callback(*set_default.expression);
+		}
+		break;
+	}
+	case AlterTableType::ALTER_COLUMN_TYPE: {
+		auto &change_type = table_info.Cast<ChangeColumnTypeInfo>();
+		if (change_type.expression) {
+			expr_callback(*change_type.expression);
+		}
+		break;
+	}
+	default:
+		break;
 	}
 }
 

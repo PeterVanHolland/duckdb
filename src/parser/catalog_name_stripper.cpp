@@ -8,7 +8,7 @@
 #include "duckdb/parser/expression/subquery_expression.hpp"
 #include "duckdb/parser/expression/type_expression.hpp"
 #include "duckdb/parser/expression/window_expression.hpp"
-#include "duckdb/parser/parsed_data/alter_info.hpp"
+#include "duckdb/parser/parsed_data/alter_table_info.hpp"
 #include "duckdb/parser/parsed_data/create_index_info.hpp"
 #include "duckdb/parser/parsed_data/create_info.hpp"
 #include "duckdb/parser/parsed_data/create_macro_info.hpp"
@@ -126,6 +126,40 @@ void CatalogNameStripper::Strip(ParsedExpression &expr, const Identifier &catalo
 	ParsedExpressionIterator::EnumerateChildren(expr, [&](ParsedExpression &child) { Strip(child, catalog_name); });
 }
 
+static bool HasLambda(const ParsedExpression &expr) {
+	bool has_lambda = false;
+	ParsedExpressionIterator::VisitExpressionClass(expr, ExpressionClass::LAMBDA,
+	                                               [&](const ParsedExpression &) { has_lambda = true; });
+	return has_lambda;
+}
+
+static bool KeepsExpressions(CreateInfo &info, const Identifier &catalog_name) {
+	if (info.type != CatalogType::TABLE_ENTRY) {
+		return false;
+	}
+	// "x.f()" calls f(x) for a column or a lambda parameter x
+	bool keeps = info.Cast<CreateTableInfo>().columns.ColumnExists(catalog_name);
+	ParsedExpressionIterator::EnumerateDefinitionChildren(
+	    info, [&](ParsedExpression &expr) { keeps = keeps || HasLambda(expr); });
+	return keeps;
+}
+
+static bool KeepsExpressions(AlterInfo &info) {
+	// only a default value cannot read the columns of the table
+	bool keeps = info.type == AlterType::ALTER_TABLE &&
+	             (info.Cast<AlterTableInfo>().alter_table_type == AlterTableType::ALTER_COLUMN_TYPE ||
+	              info.Cast<AlterTableInfo>().alter_table_type == AlterTableType::ADD_CONSTRAINT);
+	ParsedExpressionIterator::EnumerateDefinitionChildren(
+	    info, [&](ParsedExpression &expr) { keeps = keeps || HasLambda(expr); });
+	return keeps;
+}
+
+bool CatalogNameStripper::KeepsCatalogName(SQLStatement &statement, const Identifier &catalog_name) {
+	return statement.type == StatementType::ALTER_STATEMENT
+	           ? KeepsExpressions(*statement.Cast<AlterStatement>().info)
+	           : KeepsExpressions(*statement.Cast<CreateStatement>().info, catalog_name);
+}
+
 void CatalogNameStripper::Strip(TableRef &ref, const Identifier &catalog_name) {
 	ParsedExpressionIterator::EnumerateTableRefChildren(
 	    ref, [&](unique_ptr<ParsedExpression> &expr) { Strip(*expr, catalog_name); },
@@ -184,6 +218,10 @@ void CatalogNameStripper::Strip(CreateInfo &info, const Identifier &catalog_name
 		if (table_info.query) {
 			Strip(*table_info.query->node, catalog_name);
 		}
+		if (!KeepsExpressions(info, catalog_name)) {
+			ParsedExpressionIterator::EnumerateDefinitionChildren(
+			    info, [&](ParsedExpression &expr) { Strip(expr, catalog_name); });
+		}
 		break;
 	}
 	case CatalogType::VIEW_ENTRY: {
@@ -227,6 +265,10 @@ void CatalogNameStripper::Strip(AlterInfo &info, const Identifier &catalog_name)
 	auto name = info.GetQualifiedName();
 	StripCatalogFromName(name, catalog_name);
 	info.SetQualifiedName(std::move(name));
+	if (!KeepsExpressions(info)) {
+		ParsedExpressionIterator::EnumerateDefinitionChildren(
+		    info, [&](ParsedExpression &expr) { Strip(expr, catalog_name); });
+	}
 }
 
 void CatalogNameStripper::Strip(SQLStatement &statement, const Identifier &catalog_name) {

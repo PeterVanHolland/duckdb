@@ -1,20 +1,27 @@
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/catalog/catalog_entry.hpp"
+#include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
+#include "duckdb/common/optional.hpp"
 #include "duckdb/common/reference_map.hpp"
 #include "duckdb/function/scalar_macro_function.hpp"
 #include "duckdb/function/table_macro_function.hpp"
 #include "duckdb/main/database_manager.hpp"
 #include "duckdb/optimizer/optimizer.hpp"
+#include "duckdb/parser/catalog_name_stripper.hpp"
 #include "duckdb/parser/common_table_expression_info.hpp"
 #include "duckdb/parser/expression/columnref_expression.hpp"
 #include "duckdb/parser/expression/function_expression.hpp"
+#include "duckdb/parser/expression/lambda_expression.hpp"
 #include "duckdb/parser/expression/subquery_expression.hpp"
 #include "duckdb/parser/expression/window_expression.hpp"
-#include "duckdb/parser/parsed_data/create_type_info.hpp"
-#include "duckdb/parser/parsed_data/create_view_info.hpp"
+#include "duckdb/parser/parsed_data/alter_table_info.hpp"
+#include "duckdb/parser/parsed_data/create_index_info.hpp"
+#include "duckdb/parser/parsed_data/create_table_info.hpp"
 #include "duckdb/parser/parsed_expression_iterator.hpp"
 #include "duckdb/parser/query_node/recursive_cte_node.hpp"
 #include "duckdb/planner/remote_bind_analyzer.hpp"
+#include "duckdb/parser/statement/alter_statement.hpp"
+#include "duckdb/parser/statement/create_statement.hpp"
 #include "duckdb/parser/statement/explain_statement.hpp"
 #include "duckdb/parser/statement/select_statement.hpp"
 #include "duckdb/parser/tableref/basetableref.hpp"
@@ -125,6 +132,8 @@ struct StoredQueryCall {
 	CatalogType type;
 	//! The name of a window call is looked up as written
 	bool is_window;
+	//! "x.f()" calls f(x) for a lambda parameter x, also when a database has the same name
+	bool on_parameter;
 };
 
 //! The CTEs and the macros of WITH clauses that a node of a stored query sees
@@ -154,6 +163,7 @@ public:
 private:
 	std::function<void(BaseTableRef &ref)> table_callback;
 	std::function<void(const StoredQueryCall &call, StoredQueryScope &scope)> call_callback;
+	vector<identifier_set_t> lambda_parameters;
 };
 
 //! The macros in the WITH clauses of a stored query
@@ -168,6 +178,7 @@ public:
 
 public:
 	explicit StoredQueryMacros(QueryNode &query);
+	explicit StoredQueryMacros(const ParsedExpression &expression);
 
 	//! Visits the bodies that a call can run, also through other macros
 	void EnumerateBodies(const Identifier &function,
@@ -271,8 +282,9 @@ void StoredQueryVisitor::Visit(ParsedExpression &root, StoredQueryScope &scope, 
 			// a name such as current_date is a call without parentheses
 			auto &column = expr.Cast<ColumnRefExpression>();
 			auto function = ColumnQualifier::SQLValueFunctionName(column.GetColumnName());
-			if (!function.empty() && ExpressionBinder::IsPotentialAlias(column)) {
-				call_callback({expr, function, CatalogType::MACRO_ENTRY, false}, scope);
+			if (!function.empty() && ExpressionBinder::IsPotentialAlias(column) &&
+			    !LambdaExpression::IsLambdaParameter(lambda_parameters, column.ColumnNames()[0])) {
+				call_callback({expr, function, CatalogType::MACRO_ENTRY, false, false}, scope);
 			}
 			break;
 		}
@@ -282,13 +294,31 @@ void StoredQueryVisitor::Visit(ParsedExpression &root, StoredQueryScope &scope, 
 			// UNNEST in an expression is not a function of the catalog
 			if (type == CatalogType::TABLE_MACRO_ENTRY ||
 			    !ExpressionBinder::IsUnnestFunction(function.FunctionName())) {
-				call_callback({expr, function.GetQualifiedName(), type, false}, scope);
+				auto &name = function.GetQualifiedName();
+				auto on_parameter =
+				    name.Catalog().empty() && LambdaExpression::IsLambdaParameter(lambda_parameters, name.Schema());
+				call_callback({expr, name, type, false, on_parameter}, scope);
 			}
 			break;
 		}
+		case ExpressionClass::LAMBDA: {
+			auto &lambda = expr.Cast<LambdaExpression>();
+			if (lambda.GetLambdaSyntaxType() != LambdaSyntaxType::LAMBDA_KEYWORD) {
+				// an arrow can be the JSON operator
+				break;
+			}
+			string error_message;
+			lambda_parameters.emplace_back();
+			for (auto &parameter : lambda.ExtractColumnRefExpressions(error_message)) {
+				lambda_parameters.back().insert(parameter.get().GetName());
+			}
+			Visit(*lambda.RightMutable(), scope);
+			lambda_parameters.pop_back();
+			continue;
+		}
 		case ExpressionClass::WINDOW:
-			call_callback({expr, expr.Cast<WindowExpression>().GetQualifiedName(), CatalogType::MACRO_ENTRY, true},
-			              scope);
+			call_callback(
+			    {expr, expr.Cast<WindowExpression>().GetQualifiedName(), CatalogType::MACRO_ENTRY, true, false}, scope);
 			break;
 		default:
 			break;
@@ -301,13 +331,18 @@ StoredQueryMacros::StoredQueryMacros(QueryNode &query) {
 	ParsedExpressionIterator::EnumerateQueryNodes(query, [&](QueryNode &node) { AddMacros(node); });
 }
 
+StoredQueryMacros::StoredQueryMacros(const ParsedExpression &expression) {
+	ParsedExpressionIterator::EnumerateQueryNodes(expression, [&](QueryNode &node) { AddMacros(node); });
+}
+
 void StoredQueryMacros::AddMacros(QueryNode &node) {
 	for (auto &macro : node.cte_map.macros) {
 		auto &bodies = macros[macro.name];
 		StoredQueryVisitor visitor([&](BaseTableRef &ref) { bodies.tables.emplace_back(ref); },
 		                           [&](const StoredQueryCall &call, StoredQueryScope &scope) {
 			                           bodies.functions.insert(call.name.Name());
-			                           if (call.name.Path().size() > 1 || !scope.IsMacro(call)) {
+			                           auto is_qualified = call.name.Path().size() > 1 && !call.on_parameter;
+			                           if (is_qualified || !scope.IsMacro(call)) {
 				                           bodies.calls.push_back(call);
 			                           }
 		                           });
@@ -347,25 +382,113 @@ void StoredQueryMacros::EnumerateBodies(const Identifier &function,
 
 } // namespace
 
-void Binder::EnumerateForeignEntries(const CreateInfo &info,
-                                     const std::function<void(QueryErrorContext, CatalogEntry &)> &callback) {
-	auto copy = info.Copy();
-	SearchSchema(*copy);
-	auto &entry_name = copy->GetQualifiedName();
-	auto &catalog = Catalog::GetCatalog(context, entry_name.Catalog());
+static bool FieldExists(const LogicalType &type, const vector<Identifier> &path, idx_t depth) {
+	if (depth == path.size()) {
+		return true;
+	}
+	if (type.id() != LogicalTypeId::STRUCT && type.id() != LogicalTypeId::LIST && type.id() != LogicalTypeId::MAP) {
+		return false;
+	}
+	for (auto &child : LogicalType::GetNamedChildTypes(type)) {
+		// the elements of a list are "element" or "list"
+		if (type.id() == LogicalTypeId::LIST || child.first == path[depth]) {
+			return FieldExists(child.second, path, depth + 1);
+		}
+	}
+	return false;
+}
+
+bool Binder::FindsExistingEntry(SQLStatement &statement) {
+	auto find_entry = [&](CatalogType type, const QualifiedName &name) {
+		return entry_retriever.GetEntry(EntryLookupInfo(type, name), OnEntryNotFound::RETURN_NULL);
+	};
+	if (statement.type == StatementType::CREATE_STATEMENT) {
+		auto &info = *statement.Cast<CreateStatement>().info;
+		// an existing view is neither bound nor pushed
+		if (info.type == CatalogType::VIEW_ENTRY || info.on_conflict != OnCreateConflict::IGNORE_ON_CONFLICT) {
+			return false;
+		}
+		auto &name = info.GetQualifiedName();
+		if (info.type == CatalogType::INDEX_ENTRY) {
+			// an index is created in the schema of its table
+			auto table_name = BindTableName(name.WithName(info.Cast<CreateIndexInfo>().table));
+			auto table = find_entry(CatalogType::TABLE_ENTRY, table_name);
+			return table && find_entry(info.type, table->ParentSchema().GetQualifiedName(name.Name()));
+		}
+		SearchSchema(info);
+		return find_entry(info.type, info.GetQualifiedName());
+	}
+	auto &info = *statement.Cast<AlterStatement>().info;
+	if (info.type != AlterType::ALTER_TABLE) {
+		return false;
+	}
+	vector<Identifier> path;
+	switch (info.Cast<AlterTableInfo>().alter_table_type) {
+	case AlterTableType::ADD_COLUMN:
+		path.push_back(info.Cast<AddColumnInfo>().new_column.Name());
+		break;
+	case AlterTableType::ADD_FIELD:
+		path = info.Cast<AddFieldInfo>().column_path;
+		path.push_back(info.Cast<AddFieldInfo>().new_field.Name());
+		break;
+	default:
+		return false;
+	}
+	auto entry = find_entry(CatalogType::TABLE_ENTRY, BindTableName(info.GetQualifiedName()));
+	if (!entry || entry->type != CatalogType::TABLE_ENTRY) {
+		return false;
+	}
+	auto &table = entry->Cast<TableCatalogEntry>();
+	return table.ColumnExists(path[0]) && FieldExists(table.GetColumn(path[0]).Type(), path, 1);
+}
+
+static bool HasDefinition(const SQLStatement &statement) {
+	switch (statement.type) {
+	case StatementType::CREATE_STATEMENT: {
+		auto &info = *statement.Cast<CreateStatement>().info;
+		// the query of a CREATE TABLE AS is read once and not stored
+		return info.type != CatalogType::TABLE_ENTRY || !info.Cast<CreateTableInfo>().query;
+	}
+	case StatementType::ALTER_STATEMENT:
+		return true;
+	default:
+		return false;
+	}
+}
+
+//! Whether the remote resolves a name in the definition that is qualified with the catalog
+static bool CanNameRemoteEntries(ClientContext &context, Catalog &catalog, SQLStatement &statement) {
+	if (statement.type == StatementType::CREATE_STATEMENT &&
+	    statement.Cast<CreateStatement>().info->type == CatalogType::VIEW_ENTRY) {
+		// the query of a view is sent as written, also when the statement is not
+		return true;
+	}
+	return !Optimizer::OptimizerDisabled(context, OptimizerType::REMOTE_PUSHDOWN) &&
+	       catalog.SupportsPushdown(statement) && !CatalogNameStripper::KeepsCatalogName(statement, catalog.GetName());
+}
+
+void Binder::CheckForeignEntries(Catalog &catalog, SQLStatement &statement) {
 	CatalogEntryRetriever retriever(context);
-	optional_ptr<SQLStatement> query;
-	if (copy->type == CatalogType::VIEW_ENTRY) {
-		query = copy->Cast<CreateViewInfo>().query.get();
-		retriever.SetSearchPath(GetSearchPath(catalog, entry_name.SchemaPath(), true));
-	} else if (copy->type == CatalogType::TYPE_ENTRY) {
-		query = copy->Cast<CreateTypeInfo>().query;
-	}
-	if (!query) {
-		return;
-	}
 	auto is_foreign = [&](optional_ptr<CatalogEntry> entry) {
 		return entry && !entry->ParentCatalog().IsSystemCatalog() && &entry->ParentCatalog() != &catalog;
+	};
+	auto check_entry = [&](QueryErrorContext error_context, optional_ptr<CatalogEntry> entry) {
+		if (!is_foreign(entry)) {
+			return;
+		}
+		auto is_table = entry->type == CatalogType::TABLE_ENTRY || entry->type == CatalogType::VIEW_ENTRY;
+		string hint = "use the expression of the macro instead";
+		if (is_table || CanNameRemoteEntries(context, catalog, statement)) {
+			hint = StringUtil::Format("qualify the name with %s to %s of the remote database", catalog.GetName(),
+			                          is_table ? "read a table" : "call a function");
+		}
+		auto is_create = statement.type == StatementType::CREATE_STATEMENT;
+		auto type = is_create ? statement.Cast<CreateStatement>().info->type : CatalogType::TABLE_ENTRY;
+		auto &name = is_create ? statement.Cast<CreateStatement>().info->GetQualifiedName()
+		                       : statement.Cast<AlterStatement>().info->GetQualifiedName();
+		throw BinderException(error_context, "%s %s in remote database %s cannot %s %s of database %s - %s",
+		                      CatalogTypeToString(type), name.Name(), catalog.GetName(), is_table ? "read" : "call",
+		                      entry->name, entry->ParentCatalog().GetName(), hint);
 	};
 	auto check_table = [&](BaseTableRef &ref) {
 		auto name = BindTableName(retriever, ref.GetQualifiedName());
@@ -373,16 +496,21 @@ void Binder::EnumerateForeignEntries(const CreateInfo &info,
 			// the lookup can be skipped, it may send a request to the remote
 			return;
 		}
-		auto table = LookupTable(retriever, ref, name);
-		if (is_foreign(table)) {
-			callback(QueryErrorContext(ref.query_location), *table);
-		}
+		check_entry(QueryErrorContext(ref.query_location), LookupTable(retriever, ref, name));
+	};
+	auto names_remote = [&](const StoredQueryCall &call) {
+		return call.name.Path().size() > 1 && call.name.Path().front() == catalog.GetName();
 	};
 	auto find_function = [&](CatalogEntryRetriever &function_retriever, const StoredQueryCall &call,
 	                         const StoredQueryScope &scope) -> optional_ptr<CatalogEntry> {
-		if (call.name.Path().size() > 1) {
+		auto find_entry = [&](const QualifiedName &name) {
+			return function_retriever.GetEntry(EntryLookupInfo(call.type, name), OnEntryNotFound::RETURN_NULL);
+		};
+		QualifiedName plain_name(call.name.Name());
+		auto is_qualified = call.name.Path().size() > 1 && !names_remote(call);
+		if (is_qualified && !(call.on_parameter && (scope.IsMacro(call) || find_entry(plain_name)))) {
 			auto name = call.is_window ? call.name : BindTableName(function_retriever, call.name);
-			auto function = function_retriever.GetEntry(EntryLookupInfo(call.type, name), OnEntryNotFound::RETURN_NULL);
+			auto function = find_entry(name);
 			// "x.f()" is "f(x)" when x is not a database and has no function f
 			if (function || name.Schema().empty() || call.is_window || call.type == CatalogType::TABLE_MACRO_ENTRY) {
 				return function;
@@ -391,30 +519,24 @@ void Binder::EnumerateForeignEntries(const CreateInfo &info,
 		if (scope.IsMacro(call)) {
 			return nullptr;
 		}
-		return function_retriever.GetEntry(EntryLookupInfo(call.type, QualifiedName(call.name.Name())),
-		                                   OnEntryNotFound::RETURN_NULL);
+		return find_entry(plain_name);
 	};
+	auto keeps_catalog = CatalogNameStripper::KeepsCatalogName(statement, catalog.GetName());
 	CatalogEntryRetriever session_retriever(context);
 	auto check_call = [&](const StoredQueryCall &call, const StoredQueryScope &scope) {
-		auto &path = call.name.Path();
-		if (path.size() > 1 && path.front() == catalog.GetName()) {
+		if (names_remote(call) && !keeps_catalog && !call.on_parameter) {
 			// a function of the remote, also when the session has one of the same name
 			return;
 		}
 		// the session first, a lookup in the remote may send a request
-		if (!is_foreign(find_function(session_retriever, call, scope))) {
-			return;
-		}
-		auto function = find_function(retriever, call, scope);
-		if (is_foreign(function)) {
-			callback(call.error_context, *function);
+		if (is_foreign(find_function(session_retriever, call, scope))) {
+			check_entry(call.error_context, find_function(retriever, call, scope));
 		}
 	};
-	auto &node = *query->Cast<SelectStatement>().node;
-	StoredQueryMacros macros(node);
+	optional<StoredQueryMacros> macros;
 	StoredQueryVisitor visitor(check_table, [&](const StoredQueryCall &call, StoredQueryScope &scope) {
 		check_call(call, scope);
-		macros.EnumerateBodies(call.name.Name(), [&](const StoredQueryMacros::MacroBodies &bodies) {
+		macros->EnumerateBodies(call.name.Name(), [&](const StoredQueryMacros::MacroBodies &bodies) {
 			// the names in a macro are looked up where it is called
 			for (auto &ref : bodies.tables) {
 				if (!scope.IsCTE(ref.get().GetQualifiedName())) {
@@ -426,7 +548,48 @@ void Binder::EnumerateForeignEntries(const CreateInfo &info,
 			}
 		});
 	});
-	visitor.Visit(node);
+	auto check_expression = [&](ParsedExpression &expression) {
+		macros.emplace(expression);
+		StoredQueryScope scope;
+		visitor.Visit(expression, scope);
+	};
+	if (statement.type == StatementType::ALTER_STATEMENT) {
+		ParsedExpressionIterator::EnumerateDefinitionChildren(*statement.Cast<AlterStatement>().info, check_expression);
+		return;
+	}
+	auto &info = *statement.Cast<CreateStatement>().info;
+	if (info.type == CatalogType::VIEW_ENTRY) {
+		// a view looks a name up in its own database before the search path of the session
+		SearchSchema(info);
+		retriever.SetSearchPath(GetSearchPath(catalog, info.GetQualifiedName().SchemaPath(), true));
+	}
+	ParsedExpressionIterator::EnumerateDefinitionChildren(info, check_expression, [&](QueryNode &query) {
+		macros.emplace(query);
+		visitor.Visit(query);
+	});
+}
+
+void Binder::CheckRemoteDefinition(CreateStatement &stmt) {
+	SearchSchema(*stmt.info);
+	auto catalog = Catalog::GetCatalogEntry(context, stmt.info->GetQualifiedName().Catalog());
+	if (catalog) {
+		CheckRemoteDefinition(*catalog, stmt);
+	}
+}
+
+void Binder::CheckRemoteDefinition(Catalog &catalog, const SQLStatement &statement) {
+	if (!catalog.Supports(RemoteCapability::IS_REMOTE) || !HasDefinition(statement)) {
+		return;
+	}
+	auto copy = statement.Copy();
+	try {
+		CheckForeignEntries(catalog, *copy);
+	} catch (std::exception &) {
+		// nothing is stored when the entry or the column exists
+		if (!FindsExistingEntry(*copy)) {
+			throw;
+		}
+	}
 }
 
 //===--------------------------------------------------------------------===//
