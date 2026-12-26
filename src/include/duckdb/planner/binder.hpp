@@ -377,9 +377,9 @@ public:
 	                                       const QualifiedName &bound_name);
 	//! The remote catalog a table reference resolves to using the binder's own name resolution, or nullptr
 	optional_ptr<Catalog> ResolveRemoteTable(BaseTableRef &ref);
-	//! Calls back for the tables and functions of other catalogs that the query of a new view or type names
-	void EnumerateForeignEntries(const CreateInfo &info,
-	                             const std::function<void(QueryErrorContext, CatalogEntry &)> &callback);
+	//! Throws if a statement stores a definition in a remote catalog that names an entry of another catalog
+	void CheckRemoteDefinition(CreateStatement &stmt);
+	void CheckRemoteDefinition(Catalog &catalog, const SQLStatement &statement);
 	//! Whether a remote resolves an unqualified name in this schema: its top-level default schema
 	static bool IsRemoteDefaultSchema(SchemaCatalogEntry &schema);
 
@@ -599,6 +599,10 @@ private:
 	//! The statement that executes a fully remote statement remotely, or nullptr if the statement is bound as is.
 	//! Statements that are only partially remote are rewritten in place
 	unique_ptr<SQLStatement> TryRemoteStatement(SQLStatement &statement);
+	//! Throws if a definition of the catalog names a table or function of another catalog
+	void CheckForeignEntries(Catalog &catalog, SQLStatement &statement);
+	//! Whether the entry of a CREATE with IF NOT EXISTS or the column or field of an ADD COLUMN exists already
+	bool FindsExistingEntry(SQLStatement &statement);
 	BoundStatement Bind(InsertStatement &stmt);
 	BoundStatement Bind(CopyStatement &stmt, CopyToType copy_to_type);
 	BoundStatement Bind(DeleteStatement &stmt);

@@ -722,22 +722,16 @@ CatalogPushdownResult RemoteBindAnalyzer::VerifyStatementSupport(const SQLStatem
 		// be pushed on its own, so this is resolved before the statement's contents are analyzed
 		return CatalogPushdownResult::Unknown();
 	}
+	try {
+		binder.CheckRemoteDefinition(*target.catalog, statement);
+	} catch (std::exception &) {
+		// let the real bind report the error
+		return CatalogPushdownResult::Unknown();
+	}
 	return target;
 }
 
 CatalogPushdownResult RemoteBindAnalyzer::RewriteCreateInfo(CreateInfo &info, const CatalogPushdownResult &target) {
-	if ((info.type == CatalogType::VIEW_ENTRY || info.type == CatalogType::TYPE_ENTRY) &&
-	    target.reference_type == CatalogReferenceType::SINGLE_REMOTE_CATALOG) {
-		bool names_foreign_entry = false;
-		try {
-			binder.EnumerateForeignEntries(info,
-			                               [&](QueryErrorContext, CatalogEntry &) { names_foreign_entry = true; });
-		} catch (std::exception &) {
-			// let the real bind report the error
-			return CatalogPushdownResult::Unknown();
-		}
-		return names_foreign_entry ? CatalogPushdownResult::Unknown() : CatalogPushdownResult::NoCatalogReference();
-	}
 	if (info.type != CatalogType::TABLE_ENTRY) {
 		return CatalogPushdownResult::NoCatalogReference();
 	}
@@ -746,8 +740,8 @@ CatalogPushdownResult RemoteBindAnalyzer::RewriteCreateInfo(CreateInfo &info, co
 		return CatalogPushdownResult::NoCatalogReference();
 	}
 	// CREATE TABLE AS - the query is evaluated once, so it is analyzed like any other query. Everything
-	// else a CREATE carries (column types and defaults, constraints, macro bodies, ...) is shipped
-	// verbatim: whether the statement can be pushed is decided by the target catalog alone
+	// else a CREATE carries (column types and defaults, constraints, view / macro bodies, ...) is shipped
+	// verbatim, VerifyStatementSupport decides whether the statement can be pushed
 	RemoteBindAnalyzer child_analyzer(this);
 	auto result = child_analyzer.Rewrite(*table_info.query->node);
 	if (result.reference_type == CatalogReferenceType::SINGLE_REMOTE_CATALOG &&

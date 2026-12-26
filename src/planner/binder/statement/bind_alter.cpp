@@ -186,6 +186,7 @@ BoundStatement Binder::Bind(AlterStatement &stmt) {
 
 	D_ASSERT(!entry->deleted);
 	auto &catalog = entry->ParentCatalog();
+	CheckRemoteDefinition(catalog, stmt);
 
 	// Bind types in the same catalog as the entry
 	auto type_binder = Binder::CreateBinder(context, *this);

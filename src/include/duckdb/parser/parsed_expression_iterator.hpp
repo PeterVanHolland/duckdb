@@ -14,6 +14,8 @@
 #include <functional>
 
 namespace duckdb {
+struct AlterInfo;
+struct CreateInfo;
 
 class ParsedExpressionIterator {
 public:
@@ -60,6 +62,13 @@ public:
 	//! Visit every query node of the subqueries of an expression
 	static void EnumerateQueryNodes(const ParsedExpression &expression,
 	                                const std::function<void(QueryNode &node)> &callback);
+
+	//! Visit the expressions and queries of a definition, except the query of a CREATE TABLE AS
+	static void
+	EnumerateDefinitionChildren(CreateInfo &info, const std::function<void(ParsedExpression &child)> &expr_callback,
+	                            const std::function<void(QueryNode &node)> &node_callback = DefaultNodeCallback);
+	static void EnumerateDefinitionChildren(AlterInfo &info,
+	                                        const std::function<void(ParsedExpression &child)> &expr_callback);
 
 	static void
 	EnumerateQueryNodeModifiers(QueryNode &node,

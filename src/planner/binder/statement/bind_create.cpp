@@ -1009,17 +1009,8 @@ BoundStatement Binder::Bind(CreateStatement &stmt) {
 				base.binding_mode = CreateViewBindingMode::SKIP_BINDING;
 			}
 		}
-		auto &catalog = schema.ParentCatalog();
-		if (catalog.Supports(RemoteCapability::IS_REMOTE) && !view_exists) {
-			EnumerateForeignEntries(base, [&](QueryErrorContext error_context, CatalogEntry &entry) {
-				auto is_table = entry.type == CatalogType::TABLE_ENTRY || entry.type == CatalogType::VIEW_ENTRY;
-				throw BinderException(error_context,
-				                      "View %s in remote database %s cannot %s %s of database %s - qualify the name "
-				                      "with %s to %s of the remote database",
-				                      base.GetViewName(), catalog.GetName(), is_table ? "read" : "call", entry.name,
-				                      entry.ParentCatalog().GetName(), catalog.GetName(),
-				                      is_table ? "read a table" : "call a function");
-			});
+		if (!view_exists) {
+			CheckRemoteDefinition(schema.ParentCatalog(), stmt);
 		}
 		if (base.query && !base.temporary) {
 			// the query of the view is stored, so a cast in it may not target a decimal wider than the database stores
@@ -1041,17 +1032,12 @@ BoundStatement Binder::Bind(CreateStatement &stmt) {
 		    make_uniq<LogicalCreate>(LogicalOperatorType::LOGICAL_CREATE_SEQUENCE, std::move(stmt.info), &schema);
 		break;
 	}
+	case CatalogType::MACRO_ENTRY:
 	case CatalogType::TABLE_MACRO_ENTRY: {
+		CheckRemoteDefinition(stmt);
 		auto &schema = BindCreateFunctionInfo(*stmt.info);
 		result.plan =
 		    make_uniq<LogicalCreate>(LogicalOperatorType::LOGICAL_CREATE_MACRO, std::move(stmt.info), &schema);
-		break;
-	}
-	case CatalogType::MACRO_ENTRY: {
-		auto &schema = BindCreateFunctionInfo(*stmt.info);
-		auto logical_create =
-		    make_uniq<LogicalCreate>(LogicalOperatorType::LOGICAL_CREATE_MACRO, std::move(stmt.info), &schema);
-		result.plan = std::move(logical_create);
 		break;
 	}
 	case CatalogType::INDEX_ENTRY: {
@@ -1080,6 +1066,7 @@ BoundStatement Binder::Bind(CreateStatement &stmt) {
 			stmt.info->temporary = true;
 		}
 		properties.RegisterDBModify(table.catalog, context, DatabaseModificationType::CREATE_INDEX);
+		CheckRemoteDefinition(table.catalog, stmt);
 		LegacyCase::Normalize(table.catalog, create_index_info);
 		result.plan = table.catalog.BindCreateIndex(*this, stmt, table, std::move(plan));
 		break;
@@ -1100,6 +1087,7 @@ BoundStatement Binder::Bind(CreateStatement &stmt) {
 			}
 			break;
 		}
+		CheckRemoteDefinition(stmt);
 		auto bound_info = BindCreateTableInfo(std::move(stmt.info));
 		auto root = std::move(bound_info->query);
 
