@@ -1,0 +1,143 @@
+# name: test/sql/catalog/view/view_catalog_alias_macro_cte.test
+# description: Test that a view reads a table of its own catalog that a CTE in the body of a macro is named after
+# group: [view]
+
+statement ok
+ATTACH '{TEST_DIR}/view_catalog_alias_macro_cte.db' AS db1 (STORAGE_VERSION 'v2.1.0');
+
+statement ok
+CREATE SCHEMA db1.s1;
+
+statement ok
+CREATE TABLE db1.t(i INTEGER);
+
+statement ok
+INSERT INTO db1.t VALUES (1);
+
+statement ok
+CREATE TABLE db1.s1.t(i INTEGER);
+
+statement ok
+INSERT INTO db1.s1.t VALUES (84);
+
+statement ok
+CREATE MACRO db1.m(x) AS (WITH t AS (SELECT 42 AS i) SELECT x);
+
+statement ok
+CREATE MACRO db1.tm(x) AS TABLE (WITH t AS (SELECT 42 AS i) SELECT x AS i);
+
+statement ok
+CREATE MACRO db1.wm(x) AS sum((WITH t AS (SELECT 42 AS i) SELECT x));
+
+statement ok
+CREATE MACRO db1.late(x) AS x;
+
+# the table in the argument of a macro of the catalog
+statement ok
+CREATE VIEW db1.v AS SELECT db1.m((SELECT i FROM db1.t)) AS i;
+
+statement ok
+CREATE VIEW db1.v_tm AS SELECT i FROM db1.tm((SELECT i FROM db1.t));
+
+# the subquery inside another expression of the argument
+statement ok
+CREATE VIEW db1.v_cast AS SELECT db1.m((SELECT i FROM db1.t)::BIGINT) AS i;
+
+# a view of another schema reads the table of its schema
+statement ok
+CREATE VIEW db1.s1.v AS SELECT db1.main.m((SELECT i FROM db1.t)) AS i;
+
+# the macro gets its CTE after the view is created
+statement ok
+CREATE VIEW db1.v_late AS SELECT db1.late((SELECT i FROM db1.t)) AS i;
+
+statement ok
+CREATE OR REPLACE MACRO db1.late(x) AS (WITH t AS (SELECT 42 AS i) SELECT x);
+
+# the argument of a macro in a window call
+statement ok
+CREATE VIEW db1.v_window AS SELECT db1.wm((SELECT i FROM db1.t)) OVER () AS i;
+
+# the call in the body of a macro of the WITH clause
+statement ok
+CREATE VIEW db1.v_scoped AS WITH MACRO outer_q() AS db1.m((SELECT i FROM db1.t)) SELECT outer_q() AS i;
+
+# the table in the body of a macro of the WITH clause that an argument calls
+statement ok
+CREATE VIEW db1.v_inner AS WITH MACRO inner_q() AS (SELECT i FROM db1.t) SELECT db1.m(inner_q()) AS i;
+
+statement ok
+CREATE VIEW db1.v_in_tm AS WITH MACRO tq() AS TABLE (SELECT i FROM db1.t) SELECT db1.m((SELECT i FROM tq())) AS i;
+
+# a table that does not exist yet keeps the name alone, in an argument as well
+statement ok
+CREATE VIEW db1.v_missing WITH (DEFER_BINDING) AS SELECT i FROM db1.missing;
+
+statement ok
+CREATE VIEW db1.v_arg_missing WITH (DEFER_BINDING) AS SELECT abs((SELECT i FROM db1.missing)) AS i;
+
+# a name without a qualifier is read by the CTE, as in a query
+statement ok
+CREATE VIEW db1.v_bare AS SELECT db1.m((SELECT i FROM t)) AS i;
+
+query IIIIII
+SELECT (FROM db1.v), (FROM db1.v_tm), (FROM db1.s1.v), (FROM db1.v_late), (FROM db1.v_bare), (FROM db1.v_cast);
+----
+1	1	84	1	42	1
+
+query IIII
+SELECT (FROM db1.v_window), (FROM db1.v_scoped), (FROM db1.v_inner), (FROM db1.v_in_tm);
+----
+1	1	1	1
+
+statement ok
+CREATE TABLE db1.x AS SELECT range::INTEGER AS i FROM range(1, 100);
+
+statement ok
+DELETE FROM db1.x WHERE i IN (SELECT i FROM db1.v);
+
+query III
+SELECT count(*), min(i), max(i) FROM db1.x;
+----
+98	2	99
+
+query II
+SELECT view_name, trim(sql, chr(10)) FROM duckdb_views() WHERE database_name='db1' ORDER BY ALL;
+----
+v	CREATE VIEW s1.v AS SELECT main.m((SELECT i FROM s1.t)) AS i;
+v	CREATE VIEW v AS SELECT m((SELECT i FROM main.t)) AS i;
+v_arg_missing	CREATE VIEW v_arg_missing AS SELECT abs((SELECT i FROM missing)) AS i;
+v_bare	CREATE VIEW v_bare AS SELECT m((SELECT i FROM t)) AS i;
+v_cast	CREATE VIEW v_cast AS SELECT m(CAST((SELECT i FROM main.t) AS BIGINT)) AS i;
+v_in_tm	CREATE VIEW v_in_tm AS WITH MACRO tq() AS TABLE (SELECT i FROM main.t) SELECT m((SELECT i FROM tq())) AS i;
+v_inner	CREATE VIEW v_inner AS WITH MACRO inner_q() AS ((SELECT i FROM main.t)) SELECT m(inner_q()) AS i;
+v_late	CREATE VIEW v_late AS SELECT late((SELECT i FROM main.t)) AS i;
+v_missing	CREATE VIEW v_missing AS SELECT i FROM missing;
+v_scoped	CREATE VIEW v_scoped AS WITH MACRO outer_q() AS (m((SELECT i FROM main.t))) SELECT outer_q() AS i;
+v_tm	CREATE VIEW v_tm AS SELECT i FROM tm((SELECT i FROM main.t));
+v_window	CREATE VIEW v_window AS SELECT wm((SELECT i FROM main.t)) OVER () AS i;
+
+# the views read the same tables under another name of the database
+statement ok
+DETACH db1;
+
+statement ok
+ATTACH '{TEST_DIR}/view_catalog_alias_macro_cte.db' AS db2;
+
+query IIIIII
+SELECT (FROM db2.v), (FROM db2.v_tm), (FROM db2.s1.v), (FROM db2.v_late), (FROM db2.v_bare), (FROM db2.v_cast);
+----
+1	1	84	1	42	1
+
+query IIII
+SELECT (FROM db2.v_window), (FROM db2.v_scoped), (FROM db2.v_inner), (FROM db2.v_in_tm);
+----
+1	1	1	1
+
+statement ok
+CREATE TABLE db2.missing AS SELECT 5 AS i;
+
+query II
+SELECT (FROM db2.v_missing), (FROM db2.v_arg_missing);
+----
+5	5

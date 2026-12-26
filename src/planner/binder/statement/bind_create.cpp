@@ -379,28 +379,72 @@ void Binder::BindView(ClientContext &context, const SelectStatement &stmt, const
 	result_names = query_node.names;
 }
 
+//! Calls back for the default values and the body of every macro in the WITH clause of a query node
+static void EnumerateScopedMacros(QueryNode &node, const std::function<void(ParsedExpression &)> &expr_callback,
+                                  const std::function<void(QueryNode &)> &node_callback) {
+	for (auto &macro : node.cte_map.macros) {
+		for (auto &function : macro.functions) {
+			for (auto &parameter : function->default_parameters) {
+				expr_callback(*parameter.second);
+			}
+			if (function->type == MacroType::SCALAR_MACRO) {
+				expr_callback(*function->Cast<ScalarMacroFunction>().expression);
+			} else if (function->type == MacroType::TABLE_MACRO) {
+				node_callback(*function->Cast<TableMacroFunction>().query_node);
+			}
+		}
+	}
+}
+
 //! Collects the names of the CTEs of a query, of its subqueries and of the macros of its WITH clauses
 static void CollectCTENames(QueryNode &query, identifier_set_t &cte_names) {
 	std::function<void(QueryNode &)> collect = [&](QueryNode &node) {
 		for (auto &cte : node.cte_map.map) {
 			cte_names.insert(cte.first);
 		}
-		for (auto &macro : node.cte_map.macros) {
-			for (auto &function : macro.functions) {
-				for (auto &parameter : function->default_parameters) {
-					ParsedExpressionIterator::EnumerateQueryNodes(*parameter.second, collect);
-				}
-				if (function->type == MacroType::SCALAR_MACRO) {
-					auto &expression = *function->Cast<ScalarMacroFunction>().expression;
-					ParsedExpressionIterator::EnumerateQueryNodes(expression, collect);
-				} else if (function->type == MacroType::TABLE_MACRO) {
-					auto &query_node = *function->Cast<TableMacroFunction>().query_node;
-					ParsedExpressionIterator::EnumerateQueryNodes(query_node, collect);
-				}
-			}
-		}
+		EnumerateScopedMacros(
+		    node, [&](ParsedExpression &expr) { ParsedExpressionIterator::EnumerateQueryNodes(expr, collect); },
+		    [&](QueryNode &macro_query) { ParsedExpressionIterator::EnumerateQueryNodes(macro_query, collect); });
 	};
 	ParsedExpressionIterator::EnumerateQueryNodes(query, collect);
+}
+
+static void CollectArgumentTableNames(QueryNode &query, identifier_set_t &table_names, bool in_argument);
+
+static void CollectArgumentTableNames(ParsedExpression &expression, identifier_set_t &table_names, bool in_argument) {
+	// a work list instead of recursion, the expression tree is user data
+	vector<pair<reference<ParsedExpression>, bool>> work;
+	work.emplace_back(expression, in_argument);
+	while (!work.empty()) {
+		auto &expr = work.back().first.get();
+		const bool in_call = work.back().second;
+		work.pop_back();
+		const auto expression_class = expr.GetExpressionClass();
+		if (expression_class == ExpressionClass::SUBQUERY) {
+			CollectArgumentTableNames(*expr.Cast<SubqueryExpression>().SubqueryMutable()->node, table_names, in_call);
+		}
+		const bool is_call =
+		    expression_class == ExpressionClass::FUNCTION || expression_class == ExpressionClass::WINDOW;
+		ParsedExpressionIterator::EnumerateChildren(
+		    expr, [&](ParsedExpression &child) { work.emplace_back(child, in_call || is_call); });
+	}
+}
+
+//! Collects the names of the tables that the body of a macro can read, those in the arguments of a function
+static void CollectArgumentTableNames(QueryNode &query, identifier_set_t &table_names, bool in_argument) {
+	ParsedExpressionIterator::EnumerateAllQueryNodeChildren(
+	    query, [&](unique_ptr<ParsedExpression> &expr) { CollectArgumentTableNames(*expr, table_names, in_argument); },
+	    [&](TableRef &ref) {
+		    if (in_argument && ref.type == TableReferenceType::BASE_TABLE) {
+			    table_names.insert(ref.Cast<BaseTableRef>().Table());
+		    }
+	    },
+	    [&](QueryNode &node) {
+		    // a macro of a WITH clause can be called in an argument
+		    EnumerateScopedMacros(
+		        node, [&](ParsedExpression &expr) { CollectArgumentTableNames(expr, table_names, true); },
+		        [&](QueryNode &macro_query) { CollectArgumentTableNames(macro_query, table_names, true); });
+	    });
 }
 
 void Binder::BindCreateViewInfo(Catalog &catalog, CreateViewInfo &base) {
@@ -411,29 +455,35 @@ void Binder::BindCreateViewInfo(Catalog &catalog, CreateViewInfo &base) {
 	if (base.query && !view_catalog.empty()) {
 		identifier_set_t cte_names;
 		CollectCTENames(*base.query->node, cte_names);
+		// a CTE in the body of a macro reads the name alone of a table in its arguments
+		identifier_set_t argument_tables;
+		CollectArgumentTableNames(*base.query->node, argument_tables, false);
 		CatalogEntryRetriever retriever(context);
 		retriever.SetSearchPath(GetSearchPath(catalog, base.GetQualifiedName().SchemaPath(), true));
 		// the name alone could refer to a CTE of that name, the schema stands in for the catalog where it can
 		CatalogNameStripper::unqualified_table_t table_name = [&](const BaseTableRef &ref) {
 			auto &name = ref.GetQualifiedName();
-			if (cte_names.count(name.Name()) == 0) {
+			const bool cte_name = cte_names.count(name.Name()) > 0;
+			if (!cte_name && argument_tables.count(name.Name()) == 0) {
 				return QualifiedName(name.Name());
 			}
+			// a table named like a CTE keeps its catalog where no schema can be written
+			auto without_schema = cte_name ? name : QualifiedName(name.Name());
 			if (ref.at_clause) {
 				// the lookup finds the table as it is now
-				return name;
+				return without_schema;
 			}
 			EntryLookupInfo lookup(CatalogType::TABLE_ENTRY, QualifiedName(view_catalog, Identifier(), name.Name()));
 			auto entry = retriever.GetEntry(lookup, OnEntryNotFound::RETURN_NULL);
 			if (!entry) {
-				return name;
+				return without_schema;
 			}
 			auto schema_name = entry->ParentSchema().GetQualifiedName(name.Name());
 			schema_name.StripCatalog();
 			auto &schema = schema_name.Path().front();
 			if (schema_name.Schema() == "recurring" || Catalog::GetCatalogEntry(retriever, schema)) {
 				// read as the recurring table of a CTE or as a table of that database
-				return name;
+				return without_schema;
 			}
 			return schema_name;
 		};
