@@ -123,7 +123,7 @@ private:
 	CatalogPushdownResult RewriteStatement(AlterStatement &statement);
 	//! Analyze the CTAS query of a CREATE statement. "target" is where the table itself is created - when
 	//! the query is fully remote but the table is not, the query alone is pushed down. Nothing else a
-	//! CREATE carries is analyzed, apart from the tables that the query of a view or type names
+	//! CREATE carries is analyzed, apart from the tables and functions that the query of a view or type names
 	CatalogPushdownResult RewriteCreateInfo(CreateInfo &info, const CatalogPushdownResult &target);
 	//! Resolve the catalog that the target of a DDL statement lives in
 	CatalogPushdownResult ResolveDDLTarget(const QualifiedName &name, DDLTarget target, CatalogType entry_type);

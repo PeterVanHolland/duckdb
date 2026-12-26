@@ -18,6 +18,7 @@ namespace {
 
 //! The query nodes pushed into the remote catalog
 vector<string> binding_pushed_nodes;
+idx_t binding_schema_lookups;
 
 //! A local catalog that accepts query node pushdown, rejects MAP values, and answers every pushed node with
 //! a single "pushed" row
@@ -37,6 +38,12 @@ public:
 
 	bool SupportsPushdown(const ParsedExpression &expression) override {
 		return !StringUtil::Contains(StringUtil::Lower(expression.ToString()), "map");
+	}
+
+	optional_ptr<SchemaCatalogEntry> LookupSchema(CatalogTransaction transaction, const EntryLookupInfo &schema_lookup,
+	                                              OnEntryNotFound if_not_found) override {
+		binding_schema_lookups++;
+		return DuckCatalog::LookupSchema(transaction, schema_lookup, if_not_found);
 	}
 
 	unique_ptr<TableRef> RemoteExecute(ClientContext &context, unique_ptr<SQLStatement> statement) override {
@@ -110,6 +117,17 @@ QueryOutcome RunQuery(Connection &con, const string &sql) {
 	outcome.result = result->HasError() ? "ERROR: " + result->GetError() : result->ToString();
 	outcome.pushed = binding_pushed_nodes;
 	return outcome;
+}
+
+//! Runs a statement in a transaction that is rolled back
+void CheckStatement(Connection &con, const string &sql, idx_t pushed, const string &error) {
+	REQUIRE_NO_FAIL(con.Query("BEGIN TRANSACTION"));
+	auto outcome = RunQuery(con, sql);
+	con.Query("ROLLBACK");
+	INFO(sql << "\n" << outcome.result);
+	REQUIRE(outcome.pushed.size() == pushed);
+	REQUIRE(StringUtil::StartsWith(outcome.result, "ERROR") == !error.empty());
+	REQUIRE(StringUtil::Contains(outcome.result, error));
 }
 
 //! A statement together with the remote queries that are expected to be pushed down for it
@@ -720,13 +738,7 @@ TEST_CASE("A stored query of a remote catalog only names tables of that catalog"
 	    "CREATE VIEW IF NOT EXISTS s.existing WITH (DEFER_BINDING) AS SELECT k FROM tbl",
 	};
 	auto check = [&](const string &sql, idx_t pushed, const string &error) {
-		REQUIRE_NO_FAIL(con.Query("BEGIN TRANSACTION"));
-		auto outcome = RunQuery(con, sql);
-		con.Query("ROLLBACK");
-		INFO(sql << "\n" << outcome.result);
-		REQUIRE(outcome.pushed.size() == pushed);
-		REQUIRE(StringUtil::StartsWith(outcome.result, "ERROR") == !error.empty());
-		REQUIRE(StringUtil::Contains(outcome.result, error));
+		CheckStatement(con, sql, pushed, error);
 	};
 	const string foreign_table = "in remote database \"s\" cannot read";
 	auto check_views = [&](bool pushdown) {
@@ -759,6 +771,120 @@ TEST_CASE("A stored query of a remote catalog only names tables of that catalog"
 	REQUIRE(outcome.pushed.empty());
 	outcome = RunQuery(con, "CREATE TYPE s.remote_labels AS ENUM (SELECT k FROM s.tbl)");
 	REQUIRE(outcome.pushed == vector<string> {"STATEMENT: CREATE TYPE remote_labels AS ENUM (SELECT k FROM tbl);"});
+	REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers = 'remote_pushdown'"));
+	auto result = con.Query("SELECT enum_first(NULL::s.local_labels)");
+	REQUIRE(CHECK_COLUMN(result, 0, {"local"}));
+}
+
+TEST_CASE("A stored query of a remote catalog only calls functions of that catalog", "[api]") {
+	DBConfig config;
+	config.SetOptionByName("autoload_known_extensions", true);
+	config.SetOptionByName("autoinstall_known_extensions", false);
+	config.SetOptionByName("extension_directory", Value(TestCreatePath("remote_binding_extensions")));
+	StorageExtension::Register(config, "test_binding", make_shared_ptr<BindingTestStorageExtension>());
+	DuckDB db(nullptr, &config);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("ATTACH 'test' AS s (TYPE test_binding)"));
+	REQUIRE_NO_FAIL(con.Query("ATTACH ':memory:' AS other"));
+	REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers = 'remote_pushdown'"));
+	REQUIRE_NO_FAIL(con.Query("CREATE SCHEMA s.app"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE s.tbl AS SELECT 'remote' AS k, 'admin' AS \"current_role\""));
+	REQUIRE_NO_FAIL(con.Query("CREATE VIEW s.existing AS SELECT k FROM s.tbl"));
+	for (auto &macro :
+	     {"TEMP MACRO own(x) AS 'local'", "TEMP MACRO own_rows() AS TABLE SELECT 'local' AS k",
+	      "TEMP MACRO \"current_role\"() AS 'local'", "TEMP MACRO \"^@\"(a, b) AS true", "MACRO memory.initcap(x) AS x",
+	      "MACRO memory.s(x) AS x", "MACRO other.far(x) AS x", "MACRO other.far_rows() AS TABLE SELECT 'other' AS k",
+	      "MACRO s.shared(x) AS x", "MACRO memory.shared(x) AS 'local'", "MACRO memory.unnest(x) AS x",
+	      "MACRO memory.unlist(x) AS TABLE SELECT x AS k"}) {
+		REQUIRE_NO_FAIL(con.Query("CREATE " + string(macro)));
+	}
+
+	const vector<string> refused = {
+	    "CREATE VIEW s.v AS SELECT own(k) AS k FROM s.tbl",
+	    "CREATE OR REPLACE VIEW s.existing AS SELECT own(k) AS k FROM s.tbl",
+	    "CREATE VIEW IF NOT EXISTS s.v AS SELECT own(k) AS k FROM s.tbl",
+	    "CREATE VIEW s.v WITH (DEFER_BINDING) AS SELECT own(k) AS k FROM s.tbl",
+	    "CREATE VIEW s.v AS SELECT initcap(k) AS k FROM s.tbl",
+	    "CREATE VIEW s.v AS SELECT s(k) AS k FROM s.tbl",
+	    "CREATE VIEW s.v AS SELECT other.far(k) AS k FROM s.tbl",
+	    "CREATE VIEW s.v AS SELECT other.main.far(k) AS k FROM s.tbl",
+	    "CREATE VIEW s.v AS FROM own_rows()",
+	    "CREATE VIEW s.v AS FROM other.far_rows()",
+	    "CREATE VIEW s.v AS FROM unlist(['a'])",
+	    "CREATE VIEW s.v AS SELECT k FROM unnest([own('a')]) t(k)",
+	    "CREATE VIEW s.v AS SELECT unknown_function(k), own(k) FROM s.tbl",
+	    "CREATE VIEW s.v AS SELECT k FROM s.tbl WHERE k IN (SELECT own(k) FROM s.tbl)",
+	    "CREATE VIEW s.v AS WITH a AS (SELECT own(k) AS k FROM s.tbl) SELECT k FROM a",
+	    "CREATE VIEW s.v AS SELECT own(max(k)) OVER () AS k FROM s.tbl",
+	    "CREATE VIEW s.v AS SELECT other.main.far(max(k)) OVER () AS k FROM s.tbl",
+	    "CREATE VIEW s.v AS SELECT k.own() AS k FROM s.tbl",
+	    "CREATE VIEW s.v AS SELECT t.k.own() AS k FROM s.tbl t",
+	    "CREATE VIEW s.v AS SELECT app.own() AS k FROM (SELECT k AS app FROM s.tbl)",
+	    "CREATE VIEW s.v AS SELECT app.k.own() AS k FROM s.tbl app",
+	    "CREATE VIEW s.v AS SELECT list_transform([k], lambda x: x.own()) AS k FROM s.tbl",
+	    "CREATE VIEW s.v AS SELECT k ^@ 'r' AS k FROM s.tbl",
+	    "CREATE VIEW s.v AS SELECT current_role AS k",
+	    "CREATE VIEW s.v AS WITH MACRO m(x) AS own(x) SELECT m(k) AS k FROM s.tbl",
+	    "CREATE VIEW s.v AS WITH MACRO m(x) AS h(x), MACRO h(x) AS own(x) SELECT m(k) AS k FROM s.tbl",
+	    "CREATE VIEW s.v AS WITH MACRO m(x, y := own('a')) AS y SELECT m(k) AS k FROM s.tbl",
+	    "CREATE VIEW s.v AS WITH MACRO own(x := own('a')) AS x SELECT own() AS k",
+	    "CREATE VIEW s.v AS WITH MACRO m(x) AS (WITH MACRO far(y) AS y SELECT other.far(x)) SELECT m('a') AS k",
+	    "CREATE VIEW s.v AS WITH MACRO own_rows(x) AS x SELECT own_rows(k) AS k FROM own_rows()",
+	    "CREATE VIEW s.v AS SELECT own(k) AS k, (WITH MACRO own(x) AS x SELECT own('a')) AS l FROM s.tbl",
+	};
+	const vector<string> accepted = {
+	    "CREATE VIEW s.v AS SELECT upper(k) AS k, date_add(DATE '2026-01-01', INTERVAL 1 DAY) AS d FROM s.tbl",
+	    "CREATE VIEW s.v AS SELECT shared(k) AS k FROM s.tbl",
+	    "CREATE VIEW s.v AS SELECT s.own(k) AS k FROM s.tbl",
+	    "CREATE VIEW s.v AS FROM s.own_rows()",
+	    "CREATE VIEW s.v AS SELECT t.current_role AS k FROM s.tbl t",
+	    "CREATE VIEW s.v AS SELECT unnest([k]) AS k FROM s.tbl",
+	    "CREATE VIEW s.v AS WITH MACRO own(x) AS x SELECT own(k) AS k, k.own() AS l, (SELECT own('a')) AS m FROM s.tbl",
+	    "CREATE VIEW s.v AS WITH MACRO m(x) AS own(x), MACRO own(x) AS x, MACRO d(x := own('a')) AS x SELECT m(k), d() "
+	    "FROM s.tbl",
+	    "CREATE VIEW s.v AS WITH MACRO m(x) AS (WITH MACRO own(y) AS y SELECT own(x)) SELECT m(k) AS k FROM s.tbl",
+	    "CREATE VIEW s.v AS WITH MACRO own_rows() AS TABLE (SELECT 1 AS k) FROM own_rows()",
+	    "CREATE VIEW s.v AS WITH MACRO unused(x) AS own(x) SELECT k FROM s.tbl",
+	};
+	// only the remote knows these functions, "host" is also one of an extension that cannot be loaded
+	const vector<string> remote_only = {
+	    "CREATE VIEW s.v AS SELECT unknown_function(k) AS k FROM s.tbl",
+	    "CREATE VIEW s.v AS SELECT host(k) AS k FROM s.tbl",
+	    "CREATE VIEW s.v AS SELECT s.app.own(k) AS k FROM s.tbl",
+	    "CREATE VIEW s.v AS SELECT other.own(k) AS k FROM s.tbl",
+	    "CREATE VIEW s.v AS SELECT app.own(max(k)) OVER () AS k, other.far(max(k)) OVER () AS l FROM s.tbl",
+	    "CREATE VIEW s.v AS FROM app.own_rows()",
+	};
+	auto check_views = [&](bool pushdown) {
+		for (auto &sql : refused) {
+			CheckStatement(con, sql, 0, "in remote database \"s\" cannot call");
+		}
+		for (auto &sql : accepted) {
+			CheckStatement(con, sql, pushdown ? 1 : 0, "");
+		}
+		for (auto &sql : remote_only) {
+			CheckStatement(con, sql, pushdown ? 1 : 0, pushdown ? "" : "Error: ");
+		}
+		CheckStatement(con, "CREATE VIEW IF NOT EXISTS s.existing AS SELECT own(k) AS k FROM s.tbl", 0, "");
+		CheckStatement(con, "CREATE VIEW memory.v AS SELECT own('a') AS k", 0, "");
+	};
+	check_views(false);
+	REQUIRE_NO_FAIL(con.Query("RESET disabled_optimizers"));
+	check_views(true);
+
+	// the remote is not asked for a function that the session does not have
+	auto count_lookups = [&](const string &sql) {
+		binding_schema_lookups = 0;
+		CheckStatement(con, sql, 1, "");
+		return binding_schema_lookups;
+	};
+	REQUIRE(count_lookups("CREATE VIEW s.v AS SELECT upper(k) AS k, k.lower() AS l FROM s.tbl") ==
+	        count_lookups("CREATE VIEW s.v AS SELECT k FROM s.tbl"));
+
+	// the labels of an enum are read once, so the query does not have to run on the remote
+	auto outcome = RunQuery(con, "CREATE TYPE s.local_labels AS ENUM (SELECT own(k) FROM s.tbl)");
+	INFO(outcome.result);
+	REQUIRE(outcome.pushed.empty());
 	REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers = 'remote_pushdown'"));
 	auto result = con.Query("SELECT enum_first(NULL::s.local_labels)");
 	REQUIRE(CHECK_COLUMN(result, 0, {"local"}));

@@ -18,6 +18,7 @@
 #include "duckdb/parser/statement/explain_statement.hpp"
 #include "duckdb/parser/statement/select_statement.hpp"
 #include "duckdb/parser/tableref/basetableref.hpp"
+#include "duckdb/parser/tableref/table_function_ref.hpp"
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/planner/column_qualifier.hpp"
 #include "duckdb/planner/tableref/bound_at_clause.hpp"
@@ -117,48 +118,65 @@ bool Binder::IsRemoteDefaultSchema(SchemaCatalogEntry &schema) {
 
 namespace {
 
-//! The CTEs that a node of a stored query sees
+struct StoredQueryCall {
+	QueryErrorContext error_context;
+	QualifiedName name;
+	//! MACRO_ENTRY or TABLE_MACRO_ENTRY, a lookup of these does not load an extension
+	CatalogType type;
+	//! The name of a window call is looked up as written
+	bool is_window;
+};
+
+//! The CTEs and the macros of WITH clauses that a node of a stored query sees
 struct StoredQueryScope {
 	optional_ptr<StoredQueryScope> parent;
 	identifier_set_t ctes;
 	//! The CTE that the node is the recursive side of
 	Identifier recursive_cte;
+	identifier_set_t scalar_macros;
+	identifier_set_t table_macros;
 
 	bool IsCTE(const QualifiedName &name) const;
+	bool IsMacro(const StoredQueryCall &call) const;
 };
 
 //! Visits the tables and the function calls of a stored query, a name of a CTE is not a table
 class StoredQueryVisitor {
 public:
 	StoredQueryVisitor(std::function<void(BaseTableRef &ref)> table_callback_p,
-	                   std::function<void(const Identifier &name, StoredQueryScope &scope)> function_callback_p)
-	    : table_callback(std::move(table_callback_p)), function_callback(std::move(function_callback_p)) {
+	                   std::function<void(const StoredQueryCall &call, StoredQueryScope &scope)> call_callback_p)
+	    : table_callback(std::move(table_callback_p)), call_callback(std::move(call_callback_p)) {
 	}
 
 	void Visit(QueryNode &node, optional_ptr<StoredQueryScope> parent = nullptr);
-	void Visit(ParsedExpression &root, StoredQueryScope &scope);
+	void Visit(ParsedExpression &root, StoredQueryScope &scope, CatalogType root_type = CatalogType::MACRO_ENTRY);
 
 private:
 	std::function<void(BaseTableRef &ref)> table_callback;
-	std::function<void(const Identifier &name, StoredQueryScope &scope)> function_callback;
+	std::function<void(const StoredQueryCall &call, StoredQueryScope &scope)> call_callback;
 };
 
 //! The macros in the WITH clauses of a stored query
 class StoredQueryMacros {
 public:
+	struct MacroBodies {
+		vector<reference<BaseTableRef>> tables;
+		//! The calls that no macro in the body itself answers
+		vector<StoredQueryCall> calls;
+		identifier_set_t functions;
+	};
+
+public:
 	explicit StoredQueryMacros(QueryNode &query);
 
-	//! Visits the tables that a call can read, also through other macros
-	void EnumerateTables(const Identifier &function, const std::function<void(BaseTableRef &ref)> &callback) const;
+	//! Visits the bodies that a call can run, also through other macros
+	void EnumerateBodies(const Identifier &function,
+	                     const std::function<void(const MacroBodies &bodies)> &callback) const;
 
 private:
 	void AddMacros(QueryNode &node);
 
 private:
-	struct MacroBodies {
-		vector<reference<BaseTableRef>> tables;
-		identifier_set_t functions;
-	};
 	//! Only by name, since arguments and nested macros make a call see the macros of other scopes
 	identifier_map_t<MacroBodies> macros;
 };
@@ -176,9 +194,37 @@ bool StoredQueryScope::IsCTE(const QualifiedName &name) const {
 	return false;
 }
 
+bool StoredQueryScope::IsMacro(const StoredQueryCall &call) const {
+	for (optional_ptr<const StoredQueryScope> scope = this; scope; scope = scope->parent.get()) {
+		auto &macros = call.type == CatalogType::TABLE_MACRO_ENTRY ? scope->table_macros : scope->scalar_macros;
+		if (macros.count(call.name.Name()) > 0) {
+			return true;
+		}
+	}
+	return false;
+}
+
 void StoredQueryVisitor::Visit(QueryNode &node, optional_ptr<StoredQueryScope> parent) {
 	StoredQueryScope scope;
 	scope.parent = parent;
+	for (auto &macro : node.cte_map.macros) {
+		// the default values are bound before the macro is visible
+		for (auto &function : macro.functions) {
+			for (auto &parameter : function->default_parameters) {
+				Visit(*parameter.second, scope);
+			}
+		}
+		(macro.IsTableMacro() ? scope.table_macros : scope.scalar_macros).insert(macro.name);
+	}
+	reference_set_t<ParsedExpression> table_functions;
+	ParsedExpressionIterator::EnumerateDirectQueryNodeChildren(
+	    node, [](unique_ptr<ParsedExpression> &) {},
+	    [&](TableRef &ref) {
+		    if (ref.type == TableReferenceType::TABLE_FUNCTION) {
+			    table_functions.insert(*ref.Cast<TableFunctionRef>().function);
+		    }
+	    },
+	    [](QueryNode &) {});
 	reference_set_t<QueryNode> cte_nodes;
 	for (auto &cte : node.cte_map.map) {
 		// a CTE only sees those in front of it
@@ -187,7 +233,11 @@ void StoredQueryVisitor::Visit(QueryNode &node, optional_ptr<StoredQueryScope> p
 		cte_nodes.insert(*cte.second->query_node);
 	}
 	ParsedExpressionIterator::EnumerateDirectQueryNodeChildren(
-	    node, [&](unique_ptr<ParsedExpression> &expr) { Visit(*expr, scope); },
+	    node,
+	    [&](unique_ptr<ParsedExpression> &expr) {
+		    Visit(*expr, scope,
+		          table_functions.count(*expr) > 0 ? CatalogType::TABLE_MACRO_ENTRY : CatalogType::MACRO_ENTRY);
+	    },
 	    [&](TableRef &ref) {
 		    if (ref.type == TableReferenceType::BASE_TABLE &&
 		        !scope.IsCTE(ref.Cast<BaseTableRef>().GetQualifiedName())) {
@@ -206,7 +256,7 @@ void StoredQueryVisitor::Visit(QueryNode &node, optional_ptr<StoredQueryScope> p
 	    });
 }
 
-void StoredQueryVisitor::Visit(ParsedExpression &root, StoredQueryScope &scope) {
+void StoredQueryVisitor::Visit(ParsedExpression &root, StoredQueryScope &scope, CatalogType root_type) {
 	// a work list instead of recursion, the expression tree is user data
 	vector<reference<ParsedExpression>> work;
 	work.emplace_back(root);
@@ -217,16 +267,28 @@ void StoredQueryVisitor::Visit(ParsedExpression &root, StoredQueryScope &scope) 
 		case ExpressionClass::SUBQUERY:
 			Visit(*expr.Cast<SubqueryExpression>().SubqueryMutable()->node, scope);
 			break;
-		case ExpressionClass::COLUMN_REF:
+		case ExpressionClass::COLUMN_REF: {
 			// a name such as current_date is a call without parentheses
-			function_callback(ColumnQualifier::SQLValueFunctionName(expr.Cast<ColumnRefExpression>().GetColumnName()),
-			                  scope);
+			auto &column = expr.Cast<ColumnRefExpression>();
+			auto function = ColumnQualifier::SQLValueFunctionName(column.GetColumnName());
+			if (!function.empty() && ExpressionBinder::IsPotentialAlias(column)) {
+				call_callback({expr, function, CatalogType::MACRO_ENTRY, false}, scope);
+			}
 			break;
-		case ExpressionClass::FUNCTION:
-			function_callback(expr.Cast<FunctionExpression>().FunctionName(), scope);
+		}
+		case ExpressionClass::FUNCTION: {
+			auto &function = expr.Cast<FunctionExpression>();
+			auto type = RefersToSameObject(expr, root) ? root_type : CatalogType::MACRO_ENTRY;
+			// UNNEST in an expression is not a function of the catalog
+			if (type == CatalogType::TABLE_MACRO_ENTRY ||
+			    !ExpressionBinder::IsUnnestFunction(function.FunctionName())) {
+				call_callback({expr, function.GetQualifiedName(), type, false}, scope);
+			}
 			break;
+		}
 		case ExpressionClass::WINDOW:
-			function_callback(expr.Cast<WindowExpression>().FunctionName(), scope);
+			call_callback({expr, expr.Cast<WindowExpression>().GetQualifiedName(), CatalogType::MACRO_ENTRY, true},
+			              scope);
 			break;
 		default:
 			break;
@@ -242,9 +304,13 @@ StoredQueryMacros::StoredQueryMacros(QueryNode &query) {
 void StoredQueryMacros::AddMacros(QueryNode &node) {
 	for (auto &macro : node.cte_map.macros) {
 		auto &bodies = macros[macro.name];
-		StoredQueryVisitor visitor(
-		    [&](BaseTableRef &ref) { bodies.tables.emplace_back(ref); },
-		    [&](const Identifier &function, StoredQueryScope &) { bodies.functions.insert(function); });
+		StoredQueryVisitor visitor([&](BaseTableRef &ref) { bodies.tables.emplace_back(ref); },
+		                           [&](const StoredQueryCall &call, StoredQueryScope &scope) {
+			                           bodies.functions.insert(call.name.Name());
+			                           if (call.name.Path().size() > 1 || !scope.IsMacro(call)) {
+				                           bodies.calls.push_back(call);
+			                           }
+		                           });
 		auto add_nested = [&](QueryNode &child) {
 			AddMacros(child);
 		};
@@ -263,8 +329,8 @@ void StoredQueryMacros::AddMacros(QueryNode &node) {
 	}
 }
 
-void StoredQueryMacros::EnumerateTables(const Identifier &function,
-                                        const std::function<void(BaseTableRef &ref)> &callback) const {
+void StoredQueryMacros::EnumerateBodies(const Identifier &function,
+                                        const std::function<void(const MacroBodies &bodies)> &callback) const {
 	identifier_set_t visited;
 	vector<Identifier> work {function};
 	while (!work.empty()) {
@@ -274,17 +340,15 @@ void StoredQueryMacros::EnumerateTables(const Identifier &function,
 		if (entry == macros.end() || !visited.insert(name).second) {
 			continue;
 		}
-		for (auto &ref : entry->second.tables) {
-			callback(ref);
-		}
+		callback(entry->second);
 		work.insert(work.end(), entry->second.functions.begin(), entry->second.functions.end());
 	}
 }
 
 } // namespace
 
-void Binder::EnumerateForeignTables(const CreateInfo &info,
-                                    const std::function<void(const TableRef &ref, CatalogEntry &table)> &callback) {
+void Binder::EnumerateForeignEntries(const CreateInfo &info,
+                                     const std::function<void(QueryErrorContext, CatalogEntry &)> &callback) {
 	auto copy = info.Copy();
 	SearchSchema(*copy);
 	auto &entry_name = copy->GetQualifiedName();
@@ -300,6 +364,9 @@ void Binder::EnumerateForeignTables(const CreateInfo &info,
 	if (!query) {
 		return;
 	}
+	auto is_foreign = [&](optional_ptr<CatalogEntry> entry) {
+		return entry && !entry->ParentCatalog().IsSystemCatalog() && &entry->ParentCatalog() != &catalog;
+	};
 	auto check_table = [&](BaseTableRef &ref) {
 		auto name = BindTableName(retriever, ref.GetQualifiedName());
 		if (name.Catalog() == catalog.GetName()) {
@@ -307,17 +374,55 @@ void Binder::EnumerateForeignTables(const CreateInfo &info,
 			return;
 		}
 		auto table = LookupTable(retriever, ref, name);
-		if (table && !table->ParentCatalog().IsSystemCatalog() && &table->ParentCatalog() != &catalog) {
-			callback(ref, *table);
+		if (is_foreign(table)) {
+			callback(QueryErrorContext(ref.query_location), *table);
+		}
+	};
+	auto find_function = [&](CatalogEntryRetriever &function_retriever, const StoredQueryCall &call,
+	                         const StoredQueryScope &scope) -> optional_ptr<CatalogEntry> {
+		if (call.name.Path().size() > 1) {
+			auto name = call.is_window ? call.name : BindTableName(function_retriever, call.name);
+			auto function = function_retriever.GetEntry(EntryLookupInfo(call.type, name), OnEntryNotFound::RETURN_NULL);
+			// "x.f()" is "f(x)" when x is not a database and has no function f
+			if (function || name.Schema().empty() || call.is_window || call.type == CatalogType::TABLE_MACRO_ENTRY) {
+				return function;
+			}
+		}
+		if (scope.IsMacro(call)) {
+			return nullptr;
+		}
+		return function_retriever.GetEntry(EntryLookupInfo(call.type, QualifiedName(call.name.Name())),
+		                                   OnEntryNotFound::RETURN_NULL);
+	};
+	CatalogEntryRetriever session_retriever(context);
+	auto check_call = [&](const StoredQueryCall &call, const StoredQueryScope &scope) {
+		auto &path = call.name.Path();
+		if (path.size() > 1 && path.front() == catalog.GetName()) {
+			// a function of the remote, also when the session has one of the same name
+			return;
+		}
+		// the session first, a lookup in the remote may send a request
+		if (!is_foreign(find_function(session_retriever, call, scope))) {
+			return;
+		}
+		auto function = find_function(retriever, call, scope);
+		if (is_foreign(function)) {
+			callback(call.error_context, *function);
 		}
 	};
 	auto &node = *query->Cast<SelectStatement>().node;
 	StoredQueryMacros macros(node);
-	StoredQueryVisitor visitor(check_table, [&](const Identifier &function, StoredQueryScope &scope) {
-		macros.EnumerateTables(function, [&](BaseTableRef &ref) {
+	StoredQueryVisitor visitor(check_table, [&](const StoredQueryCall &call, StoredQueryScope &scope) {
+		check_call(call, scope);
+		macros.EnumerateBodies(call.name.Name(), [&](const StoredQueryMacros::MacroBodies &bodies) {
 			// the names in a macro are looked up where it is called
-			if (!scope.IsCTE(ref.GetQualifiedName())) {
-				check_table(ref);
+			for (auto &ref : bodies.tables) {
+				if (!scope.IsCTE(ref.get().GetQualifiedName())) {
+					check_table(ref);
+				}
+			}
+			for (auto &body_call : bodies.calls) {
+				check_call(body_call, scope);
 			}
 		});
 	});
