@@ -1,3 +1,4 @@
+#include "duckdb/function/table_function_input.hpp"
 #include "duckdb/function/table_function.hpp"
 #include "duckdb/function/partition_stats.hpp"
 #include "duckdb/common/string_util.hpp"
@@ -24,11 +25,11 @@ BaseTableFunction::BaseTableFunction(table_function_t function_, table_function_
       function(function_), in_out_function(nullptr), in_out_function_final(nullptr), statistics(nullptr),
       statistics_extended(nullptr), dependency(nullptr), cardinality(nullptr), get_metrics(nullptr),
       pushdown_complex_filter(nullptr), pushdown_expression(nullptr), to_string(nullptr), table_scan_progress(nullptr),
-      get_partition_data(nullptr), get_bind_info(nullptr), get_table_entry(nullptr),
+      table_in_out_progress(nullptr), get_partition_data(nullptr), get_bind_info(nullptr), get_table_entry(nullptr),
       projection_expression_pushdown(nullptr), get_multi_file_reader(nullptr), supports_pushdown_type(nullptr),
-      supports_pushdown_extract(nullptr), is_repeatable(nullptr), get_partition_info(nullptr),
-      get_partition_stats(nullptr), get_virtual_columns(nullptr), get_row_id_columns(nullptr), set_scan_order(nullptr),
-      serialize(nullptr), deserialize(nullptr), projection_pushdown(false), filter_pushdown(false), filter_prune(false),
+      supports_pushdown_extract(nullptr), get_partition_info(nullptr), get_partition_stats(nullptr),
+      get_virtual_columns(nullptr), get_row_id_columns(nullptr), set_scan_order(nullptr), serialize(nullptr),
+      deserialize(nullptr), projection_pushdown(false), filter_pushdown(false), filter_prune(false),
       sampling_pushdown(false), late_materialization(false),
       return_type(TableFunctionReturnType::TABLE_RETURNING_FUNCTION) {
 }
@@ -91,6 +92,7 @@ BoundTableFunction::BoundTableFunction(shared_ptr<const TableFunction> function_
 	statistics = function.statistics;
 	statistics_extended = function.statistics_extended;
 	dependency = function.dependency;
+	unique_column = function.unique_column;
 	cardinality = function.cardinality;
 	get_metrics = function.get_metrics;
 	pushdown_complex_filter = function.pushdown_complex_filter;
@@ -98,6 +100,7 @@ BoundTableFunction::BoundTableFunction(shared_ptr<const TableFunction> function_
 	to_string = function.to_string;
 	to_sql = function.to_sql;
 	table_scan_progress = function.table_scan_progress;
+	table_in_out_progress = function.table_in_out_progress;
 	get_partition_data = function.get_partition_data;
 	get_bind_info = function.get_bind_info;
 	get_table_entry = function.get_table_entry;
@@ -105,13 +108,14 @@ BoundTableFunction::BoundTableFunction(shared_ptr<const TableFunction> function_
 	get_multi_file_reader = function.get_multi_file_reader;
 	supports_pushdown_type = function.supports_pushdown_type;
 	supports_pushdown_extract = function.supports_pushdown_extract;
-	is_repeatable = function.is_repeatable;
+	stability = function.stability;
 	get_partition_info = function.get_partition_info;
 	get_partition_stats = function.get_partition_stats;
 	get_virtual_columns = function.get_virtual_columns;
 	get_row_id_columns = function.get_row_id_columns;
 	set_scan_order = function.set_scan_order;
 	set_partitions_to_scan = function.set_partitions_to_scan;
+	copy_pushdown = function.copy_pushdown;
 	serialize = function.serialize;
 	deserialize = function.deserialize;
 	verify_serialization = function.verify_serialization;
@@ -171,18 +175,18 @@ bool BaseTableFunction::operator==(const BaseTableFunction &rhs) const {
 	       statistics == rhs.statistics && dependency == rhs.dependency && cardinality == rhs.cardinality &&
 	       pushdown_complex_filter == rhs.pushdown_complex_filter && pushdown_expression == rhs.pushdown_expression &&
 	       to_string == rhs.to_string && to_sql == rhs.to_sql && table_scan_progress == rhs.table_scan_progress &&
-	       get_partition_data == rhs.get_partition_data && get_bind_info == rhs.get_bind_info &&
-	       get_table_entry == rhs.get_table_entry &&
+	       table_in_out_progress == rhs.table_in_out_progress && get_partition_data == rhs.get_partition_data &&
+	       get_bind_info == rhs.get_bind_info && get_table_entry == rhs.get_table_entry &&
 	       projection_expression_pushdown == rhs.projection_expression_pushdown &&
 	       get_multi_file_reader == rhs.get_multi_file_reader && supports_pushdown_type == rhs.supports_pushdown_type &&
-	       is_repeatable == rhs.is_repeatable && get_partition_info == rhs.get_partition_info &&
+	       stability == rhs.stability && get_partition_info == rhs.get_partition_info &&
 	       get_partition_stats == rhs.get_partition_stats && get_virtual_columns == rhs.get_virtual_columns &&
 	       get_row_id_columns == rhs.get_row_id_columns && serialize == rhs.serialize &&
 	       deserialize == rhs.deserialize && verify_serialization == rhs.verify_serialization &&
 	       projection_pushdown == rhs.projection_pushdown && filter_pushdown == rhs.filter_pushdown &&
 	       filter_prune == rhs.filter_prune && sampling_pushdown == rhs.sampling_pushdown &&
 	       late_materialization == rhs.late_materialization && return_type == rhs.return_type &&
-	       global_initialization == rhs.global_initialization;
+	       global_initialization == rhs.global_initialization && unique_column == rhs.unique_column;
 }
 
 bool TableFunction::operator==(const TableFunction &rhs) const {
@@ -202,6 +206,24 @@ bool TableFunctionInput::HandleBlocked(AsyncResult &blocked_result) {
 	case AsyncResultsExecutionMode::SYNCHRONOUS:
 		// run the I/O synchronously, then loop again to resume
 		blocked_result.ExecuteTasksSynchronously();
+		if (blocked_result.GetResultType() != AsyncResultType::HAVE_MORE_OUTPUT) {
+			throw InternalException("Unexpected behaviour from ExecuteTasksSynchronously");
+		}
+		return false;
+	default:
+		throw InternalException("Unexpected AsyncResultsExecutionMode in HandleBlocked");
+	}
+}
+
+bool TableFunctionInput::HandleBlocked(ClientContext &context, AsyncResult &blocked_result) {
+	D_ASSERT(blocked_result.GetResultType() == AsyncResultType::BLOCKED);
+	switch (results_execution_mode) {
+	case AsyncResultsExecutionMode::TASK_EXECUTOR:
+		async_result = std::move(blocked_result);
+		return true;
+	case AsyncResultsExecutionMode::SYNCHRONOUS:
+		// run the I/O here, side by side, then loop again to resume
+		blocked_result.ExecuteTasksSynchronously(context);
 		if (blocked_result.GetResultType() != AsyncResultType::HAVE_MORE_OUTPUT) {
 			throw InternalException("Unexpected behaviour from ExecuteTasksSynchronously");
 		}

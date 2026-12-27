@@ -1,4 +1,11 @@
+#include "duckdb/storage/statistics/base_statistics.hpp"
+#include "duckdb/storage/statistics/numeric_stats.hpp"
+#include "duckdb/common/exception/binder_exception.hpp"
+#include "duckdb/common/vector/flat_vector.hpp"
+#include "duckdb/function/scalar_function_input.hpp"
+#include "duckdb/execution/expression_executor_state.hpp"
 #include "duckdb/common/vector/array_vector.hpp"
+#include "duckdb/common/types/decimal.hpp"
 #include "core_functions/scalar/array_functions.hpp"
 #include "core_functions/array_kernels.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
@@ -41,7 +48,8 @@ static void ArrayGenericBinaryResolveTypes(ResolveScalarFunctionTypesInput &inpu
 
 	// Resolve common type
 	LogicalType common_type;
-	if (!LogicalType::TryGetMaxLogicalType(context, lhs_element_type, rhs_element_type, common_type)) {
+	if (!LogicalType::TryGetMaxLogicalType(context, lhs_element_type, rhs_element_type, common_type,
+	                                       input.GetDecimalWidthLimit())) {
 		throw BinderException("%s: Cannot infer common element type (left = '%s', right = '%s')",
 		                      SQLIdentifier(bound_function.GetName()), lhs_element_type.ToString(),
 		                      rhs_element_type.ToString());

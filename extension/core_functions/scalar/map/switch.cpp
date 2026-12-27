@@ -1,3 +1,5 @@
+#include "duckdb/common/exception/binder_exception.hpp"
+#include "duckdb/function/scalar_function_input.hpp"
 #include "core_functions/scalar/map_functions.hpp"
 #include "duckdb/planner/expression/bound_case_expression.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
@@ -122,6 +124,8 @@ ScalarFunctionSet SwitchFun::GetFunctions() {
 			switch_expression.GetSignature().AddParameter(param.first, param.second);
 		}
 		switch_expression.SetBindExpressionCallback(SwitchBindExpression);
+		// switch is rewritten into a CASE expression, so NULL arguments do not make the result NULL
+		switch_expression.SetNullHandling(FunctionNullHandling::SPECIAL_HANDLING);
 		func_set.AddFunction(std::move(switch_expression));
 	}
 

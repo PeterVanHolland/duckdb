@@ -1,4 +1,5 @@
 #include "duckdb/function/function_set.hpp"
+#include "duckdb/common/exception/binder_exception.hpp"
 #include "duckdb/function/function_binder.hpp"
 
 namespace duckdb {
@@ -15,14 +16,12 @@ ScalarFunctionSet::ScalarFunctionSet(ScalarFunction fun) : FunctionSet(fun.name)
 
 shared_ptr<const ScalarFunction> ScalarFunctionSet::GetFunctionByArguments(ClientContext &context,
                                                                            const vector<LogicalType> &arguments) {
-	ErrorData error;
-	FunctionBinder binder(context);
-	auto index = binder.BindFunction(name, *this, arguments, error);
-	if (!index.IsValid()) {
+	auto index = FunctionBinder::SelectFunction(context, *this, arguments);
+	if (!index.IsSuccess()) {
 		throw BinderException("Failed to find function %s(%s)\n%s", name, StringUtil::ToString(arguments, ","),
-		                      error.RawMessage());
+		                      index.GetError().RawMessage());
 	}
-	return GetFunctionByOffset(index.GetIndex());
+	return index.GetBinding().GetFunction<ScalarFunction>();
 }
 
 AggregateFunctionSet::AggregateFunctionSet() : FunctionSet("") {
@@ -37,14 +36,12 @@ AggregateFunctionSet::AggregateFunctionSet(AggregateFunction fun) : FunctionSet(
 
 shared_ptr<const AggregateFunction> AggregateFunctionSet::GetFunctionByArguments(ClientContext &context,
                                                                                  const vector<LogicalType> &arguments) {
-	ErrorData error;
-	FunctionBinder binder(context);
-	auto index = binder.BindFunction(name, *this, arguments, error);
-	if (!index.IsValid()) {
+	auto index = FunctionBinder::SelectFunction(context, *this, arguments);
+	if (!index.IsSuccess()) {
 		throw BinderException("Failed to find function %s(%s)\n%s", name, StringUtil::ToString(arguments, ","),
-		                      error.RawMessage());
+		                      index.GetError().RawMessage());
 	}
-	return GetFunctionByOffset(index.GetIndex());
+	return index.GetBinding().GetFunction<AggregateFunction>();
 }
 
 WindowFunctionSet::WindowFunctionSet() : FunctionSet("") {
@@ -59,14 +56,12 @@ WindowFunctionSet::WindowFunctionSet(WindowFunction fun) : FunctionSet(fun.name)
 
 shared_ptr<const WindowFunction> WindowFunctionSet::GetFunctionByArguments(ClientContext &context,
                                                                            const vector<LogicalType> &arguments) {
-	ErrorData error;
-	FunctionBinder binder(context);
-	auto index = binder.BindFunction(name, *this, arguments, error);
-	if (!index.IsValid()) {
+	auto index = FunctionBinder::SelectFunction(context, *this, arguments);
+	if (!index.IsSuccess()) {
 		throw BinderException("Failed to find function %s(%s)\n%s", name, StringUtil::ToString(arguments, ","),
-		                      error.RawMessage());
+		                      index.GetError().RawMessage());
 	}
-	return GetFunctionByOffset(index.GetIndex());
+	return index.GetBinding().GetFunction<WindowFunction>();
 }
 
 TableFunctionSet::TableFunctionSet(Identifier name) : FunctionSet(std::move(name)) {
@@ -78,14 +73,12 @@ TableFunctionSet::TableFunctionSet(TableFunction fun) : FunctionSet(fun.name) {
 
 shared_ptr<const TableFunction> TableFunctionSet::GetFunctionByArguments(ClientContext &context,
                                                                          const vector<LogicalType> &arguments) {
-	ErrorData error;
-	FunctionBinder binder(context);
-	auto index = binder.BindFunction(name, *this, arguments, error);
-	if (!index.IsValid()) {
+	auto index = FunctionBinder::SelectFunction(context, *this, arguments);
+	if (!index.IsSuccess()) {
 		throw BinderException("Failed to find function %s(%s)\n%s", name, StringUtil::ToString(arguments, ","),
-		                      error.RawMessage());
+		                      index.GetError().RawMessage());
 	}
-	return GetFunctionByOffset(index.GetIndex());
+	return index.GetBinding().GetFunction<TableFunction>();
 }
 
 PragmaFunctionSet::PragmaFunctionSet(Identifier name) : FunctionSet(std::move(name)) {

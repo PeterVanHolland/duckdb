@@ -1,6 +1,8 @@
+#include "duckdb/function/table_function_input.hpp"
 #include "duckdb/function/table/system_functions.hpp"
 #include "duckdb/common/atomic.hpp"
 #include "duckdb/storage/external_file_cache/external_file_cache.hpp"
+#include "duckdb/function/table_function_input.hpp"
 
 namespace duckdb {
 
@@ -89,6 +91,8 @@ void DuckDBExternalFileCacheFun::RegisterFunction(BuiltinFunctions &set) {
 	TableFunction function("duckdb_external_file_cache", {}, DuckDBExternalFileCacheFunction,
 	                       DuckDBExternalFileCacheBind, DuckDBExternalFileCacheInit);
 	function.table_scan_progress = DuckDBExternalFileCacheProgress;
+	// reads the live cache contents
+	function.stability = FunctionStability::VOLATILE;
 	set.AddFunction(function);
 }
 

@@ -1,3 +1,5 @@
+#include "duckdb/common/exception/binder_exception.hpp"
+#include "duckdb/function/scalar_function_input.hpp"
 #include "duckdb/common/vector/union_vector.hpp"
 #include "core_functions/scalar/union_functions.hpp"
 #include "duckdb/common/string_util.hpp"
@@ -41,7 +43,7 @@ unique_ptr<FunctionData> UnionValueBind(BindScalarFunctionInput &input) {
 		throw BinderException("union_value takes exactly one argument");
 	}
 	child_list_t<LogicalType> union_members;
-	union_members.emplace_back(make_pair(input.GetArgumentNames()->at(0), arguments[0]->GetReturnType()));
+	union_members.emplace_back(make_pair(input.GetArgumentName(0), arguments[0]->GetReturnType()));
 
 	bound_function.SetReturnType(LogicalType::UNION(std::move(union_members)));
 	return make_uniq<VariableReturnBindData>(bound_function.GetReturnType());

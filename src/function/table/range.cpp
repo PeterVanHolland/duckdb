@@ -1,10 +1,13 @@
 #include "duckdb/function/table/range.hpp"
+#include "duckdb/common/exception/binder_exception.hpp"
+#include "duckdb/function/table_function_input.hpp"
 #include "duckdb/function/table/summary.hpp"
 #include "duckdb/function/table_function.hpp"
 #include "duckdb/function/function_set.hpp"
 #include "duckdb/common/operator/add.hpp"
 #include "duckdb/common/operator/subtract.hpp"
 #include "duckdb/common/atomic.hpp"
+#include "duckdb/function/table_function_input.hpp"
 
 namespace duckdb {
 
@@ -75,6 +78,11 @@ struct RangeFunctionGlobalState : public GlobalTableFunctionState {
 	//! The number of values of the input rows, and the number of values that were generated
 	atomic<idx_t> total_values {0};
 	atomic<idx_t> generated_values {0};
+
+	//! Input rows are independent, so an in-out call can use all threads
+	idx_t MaxThreads() const override {
+		return GlobalTableFunctionState::MAX_THREADS;
+	}
 };
 
 static unique_ptr<GlobalTableFunctionState> RangeFunctionGlobalInit(ClientContext &context,
@@ -121,22 +129,22 @@ static unique_ptr<LocalTableFunctionState> RangeFunctionLocalInit(ExecutionConte
 
 template <bool GENERATE_SERIES>
 static void GenerateRangeParameters(DataChunk &input, idx_t row_id, RangeFunctionLocalState &result) {
-	input.Flatten();
-	for (idx_t c = 0; c < input.ColumnCount(); c++) {
-		if (FlatVector::IsNull(input.data[c], row_id)) {
-			result.start = GENERATE_SERIES ? 1 : 0;
-			result.end = 0;
-			result.increment = 1;
-			result.row_count = 0;
-			return;
-		}
-	}
 	int64_t values[3];
 	for (idx_t c = 0; c < input.ColumnCount(); c++) {
 		if (c >= 3) {
 			throw InternalException("Unsupported parameter count for range function");
 		}
-		values[c] = FlatVector::GetValue<int64_t>(input.data[c], row_id);
+		auto column_values = input.data[c].Values<int64_t>();
+		auto entry = column_values[row_id];
+		if (!entry.IsValid()) {
+			result.start = GENERATE_SERIES ? 1 : 0;
+			result.end = 0;
+			result.increment = 1;
+			result.row_count = 0;
+			result.empty_range = true;
+			return;
+		}
+		values[c] = entry.GetValue();
 	}
 	GetParameters(values, input.ColumnCount(), result.start, result.end, result.increment);
 	if (result.increment == 0) {
@@ -262,7 +270,8 @@ struct RangeDateTimeBindData : public TableFunctionData {
 			return;
 		}
 
-		cardinality = idx_t(delta / increment);
+		// a step pointing away from the end produces an empty range
+		cardinality = delta / increment < 0 ? 0 : idx_t(delta / increment);
 	}
 
 	idx_t cardinality;
@@ -288,7 +297,7 @@ unique_ptr<NodeStatistics> RangeDateTimeCardinality(ClientContext &context, cons
 		return nullptr;
 	}
 	auto &bind_data = bind_data_p->Cast<RangeDateTimeBindData>();
-	return make_uniq<NodeStatistics>(bind_data.cardinality, bind_data.cardinality);
+	return make_uniq<NodeStatistics>(bind_data.cardinality);
 }
 
 //! Progress of a timestamp range used as a source (i.e. with a single input row)
@@ -302,6 +311,11 @@ struct RangeDateTimeGlobalState : public GlobalTableFunctionState {
 		start.store(start_p.value, std::memory_order_relaxed);
 		end.store(end_p.value, std::memory_order_relaxed);
 		current.store(start_p.value, std::memory_order_relaxed);
+	}
+
+	//! Input rows are independent, so an in-out call can use all threads
+	idx_t MaxThreads() const override {
+		return GlobalTableFunctionState::MAX_THREADS;
 	}
 };
 
@@ -340,6 +354,9 @@ struct RangeDateTimeLocalState : public LocalTableFunctionState {
 	bool greater_than_check;
 
 	bool empty_range = false;
+	//! Whether the next step went past the timestamp range, which ends the series also when the end lies below
+	//! -infinity, as INT64_MIN does
+	bool past_range = false;
 
 	bool Finished(timestamp_t current_value) const {
 		if (greater_than_check) {
@@ -433,6 +450,7 @@ static OperatorResultType RangeDateTimeFunction(ExecutionContext &context, Table
 			GenerateRangeDateTimeParameters<GENERATE_SERIES>(input, state.current_input_row, state);
 			state.initialized_row = true;
 			state.current_state = state.start;
+			state.past_range = false;
 			if (state.global_state) {
 				state.global_state->Initialize(state.start, state.end);
 			}
@@ -446,7 +464,7 @@ static OperatorResultType RangeDateTimeFunction(ExecutionContext &context, Table
 		idx_t size = 0;
 		auto result_data = FlatVector::ScatterWriter<timestamp_t>(output.data[0]);
 		while (true) {
-			if (state.Finished(state.current_state)) {
+			if (state.past_range || state.Finished(state.current_state)) {
 				break;
 			}
 			if (size >= STANDARD_VECTOR_SIZE) {
@@ -454,8 +472,12 @@ static OperatorResultType RangeDateTimeFunction(ExecutionContext &context, Table
 			}
 			result_data[size] = state.current_state;
 			size++;
-			state.current_state =
-			    AddOperator::Operation<timestamp_t, interval_t, timestamp_t>(state.current_state, state.increment);
+			if (!TryAddOperator::Operation<timestamp_t, interval_t, timestamp_t>(state.current_state, state.increment,
+			                                                                     state.current_state)) {
+				// the next value is outside of the timestamp range: the series ends here
+				state.current_state = state.greater_than_check ? timestamp_t::infinity() : timestamp_t::ninfinity();
+				state.past_range = true;
+			}
 		}
 		if (size == 0) {
 			// move to next row
@@ -469,10 +491,6 @@ static OperatorResultType RangeDateTimeFunction(ExecutionContext &context, Table
 		}
 		return OperatorResultType::HAVE_MORE_OUTPUT;
 	}
-}
-
-static bool RangeIsRepeatable(optional_ptr<const FunctionData>) {
-	return true;
 }
 
 void RangeTableFunction::RegisterFunction(BuiltinFunctions &set) {
@@ -494,7 +512,7 @@ void RangeTableFunction::RegisterFunction(BuiltinFunctions &set) {
 	range_function.table_scan_progress = RangeFunctionProgress;
 	range_function.in_out_function = RangeFunction<false>;
 	range_function.cardinality = RangeCardinality;
-	range_function.is_repeatable = RangeIsRepeatable;
+	range_function.unique_column = 0;
 	range_function.parallelism = TableFunctionParallelism::FORCE_SINGLE_THREADED;
 	range_function.return_type = TableFunctionReturnType::SET_RETURNING_FUNCTION;
 
@@ -511,7 +529,6 @@ void RangeTableFunction::RegisterFunction(BuiltinFunctions &set) {
 	range_in_out.table_scan_progress = RangeDateTimeProgress;
 	range_in_out.in_out_function = RangeDateTimeFunction<false>;
 	range_in_out.cardinality = RangeDateTimeCardinality;
-	range_in_out.is_repeatable = RangeIsRepeatable;
 	range_in_out.parallelism = TableFunctionParallelism::FORCE_SINGLE_THREADED;
 	range_in_out.return_type = TableFunctionReturnType::SET_RETURNING_FUNCTION;
 	range.AddFunction(range_in_out);
@@ -531,7 +548,6 @@ void RangeTableFunction::RegisterFunction(BuiltinFunctions &set) {
 	                                     RangeDateTimeLocalInit);
 	generate_series_in_out.table_scan_progress = RangeDateTimeProgress;
 	generate_series_in_out.in_out_function = RangeDateTimeFunction<true>;
-	generate_series_in_out.is_repeatable = RangeIsRepeatable;
 	generate_series_in_out.parallelism = TableFunctionParallelism::FORCE_SINGLE_THREADED;
 	generate_series_in_out.return_type = TableFunctionReturnType::SET_RETURNING_FUNCTION;
 	generate_series.AddFunction(generate_series_in_out);

@@ -1,3 +1,5 @@
+#include "duckdb/common/exception/binder_exception.hpp"
+#include "duckdb/function/scalar_function_input.hpp"
 #include "duckdb/common/vector/map_vector.hpp"
 #include "duckdb/common/vector/struct_vector.hpp"
 #include "duckdb/function/scalar/system_functions.hpp"
@@ -79,7 +81,7 @@ void ParseLogMessageFunction(DataChunk &args, ExpressionState &state, Vector &re
 
 	if (info.log_type.is_structured) {
 		// TODO: allow more complex parsing operations than DefaultCast
-		VectorOperations::DefaultCast(args.data[1], result, args.size(), true);
+		VectorOperations::Cast(state.GetContext(), args.data[1], result, args.size(), true);
 	} else {
 		auto &struct_entries = StructVector::GetEntries(result);
 		struct_entries[0].Reference(args.data[1]);
