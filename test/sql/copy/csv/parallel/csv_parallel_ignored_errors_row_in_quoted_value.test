@@ -1,0 +1,81 @@
+# name: test/sql/copy/csv/parallel/csv_parallel_ignored_errors_row_in_quoted_value.test
+# description: A parallel CSV scan that ignores errors reads a quoted value that holds complete rows as one value
+# group: [parallel]
+
+statement ok
+SET threads=4
+
+statement ok
+SET VARIABLE crlf = chr(13) || chr(10)
+
+# 4095 bytes of rows, the byte behind them is the last byte of the first range of 4096 bytes
+statement ok
+SET VARIABLE first_range = repeat('1234;7' || getvariable('crlf'), 511) || '123;7' || getvariable('crlf')
+
+# the opening quote of a value ends the first range, the value holds the row 1;2
+statement ok
+COPY (SELECT encode(getvariable('first_range') || '"' || getvariable('crlf') || '1;2' || getvariable('crlf') ||
+    '3.5";def' || getvariable('crlf') || '8;9' || getvariable('crlf')))
+    TO '{TEST_DIR}/row_in_quoted_value.csv' (FORMAT BLOB)
+
+# the row of the value is the last row of the file
+statement ok
+COPY (SELECT encode(getvariable('first_range') || '"' || getvariable('crlf') || '1;2' || getvariable('crlf') ||
+    '3.5";def' || getvariable('crlf'))) TO '{TEST_DIR}/row_in_last_quoted_value.csv' (FORMAT BLOB)
+
+# the value holds 100 lines that read as rows
+statement ok
+COPY (SELECT encode(getvariable('first_range') || '"' || getvariable('crlf') ||
+    repeat('1;2' || getvariable('crlf'), 100) || '3.5";def' || getvariable('crlf') || '8;9' || getvariable('crlf')))
+    TO '{TEST_DIR}/rows_in_quoted_value.csv' (FORMAT BLOB)
+
+# the default sizes, the opening quote is the last byte of the first range of 8387584 bytes
+statement ok
+COPY (SELECT encode('123;7' || getvariable('crlf') || repeat('1234;7' || getvariable('crlf'), 1048447) || '"' ||
+    getvariable('crlf') || '1;2' || getvariable('crlf') || '3.5";def' || getvariable('crlf') || '8;9' ||
+    getvariable('crlf'))) TO '{TEST_DIR}/row_in_quoted_value_default_sizes.csv' (FORMAT BLOB)
+
+foreach options ignore_errors=true store_rejects=true ignore_errors=true,parallel=false
+
+# the lines of the value are no rows
+query III
+SELECT count(*), count(*) FILTER (a = '1' AND b = '2'), count(*) FILTER (a = '3.5"')
+FROM read_csv('{TEST_DIR}/row_in_quoted_value.csv', auto_detect=false, delim=';', quote='"', escape='"',
+    new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size=4096, {options})
+----
+514	0	0
+
+query T
+SELECT b FROM read_csv('{TEST_DIR}/row_in_quoted_value.csv', auto_detect=false, delim=';', quote='"', escape='"',
+    new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size=4096, {options})
+WHERE a = getvariable('crlf') || '1;2' || getvariable('crlf') || '3.5'
+----
+def
+
+query III
+SELECT count(*), count(*) FILTER (a = '1' AND b = '2'), count(*) FILTER (a = '3.5"')
+FROM read_csv('{TEST_DIR}/row_in_last_quoted_value.csv', auto_detect=false, delim=';', quote='"', escape='"',
+    new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size=4096, {options})
+----
+513	0	0
+
+query III
+SELECT count(*), count(*) FILTER (a = '1' AND b = '2'), count(*) FILTER (a = '3.5"')
+FROM read_csv('{TEST_DIR}/rows_in_quoted_value.csv', auto_detect=false, delim=';', quote='"', escape='"',
+    new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size=4096, {options})
+----
+514	0	0
+
+query III
+SELECT count(*), count(*) FILTER (a = '1' AND b = '2'), count(*) FILTER (a = '3.5"')
+FROM read_csv('{TEST_DIR}/row_in_quoted_value_default_sizes.csv', auto_detect=false, delim=';', quote='"',
+    escape='"', new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, {options})
+----
+1048450	0	0
+
+endloop
+
+query I
+SELECT count(*) FROM reject_errors
+----
+0
