@@ -36,6 +36,7 @@ unique_ptr<Expression> OrderBinder::CreateProjectionReference(const ParsedExpres
 		}
 	}
 	auto result = make_uniq<BoundConstantExpression>(Value::UBIGINT(index), std::move(alias), expr.GetQueryLocation());
+	binders[0].get().RecordBound(expr, *result);
 	return std::move(result);
 }
 

@@ -223,6 +223,7 @@ void ColumnQualifier::QualifyColumnNames(unique_ptr<ParsedExpression> &expr, vec
 
 			// replace the expression with the qualified column reference
 			new_expr->SetQueryLocation(col_ref.GetQueryLocation());
+			binder.RecordQualified(*new_expr);
 			expr = std::move(new_expr);
 		}
 		return;

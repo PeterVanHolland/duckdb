@@ -79,6 +79,9 @@ BindResult ExpressionBinder::BindExpression(const LambdaExpression &expr, idx_t 
 
 	auto result = BindExpression(expr.Right(), depth, false);
 	lambda_bindings->pop_back();
+	if (!result.HasError()) {
+		binder.RecordBound(expr.Right().GetQueryLocation(), *result.expression);
+	}
 
 	// successfully bound a subtree of nested lambdas, set this to nullptr in case other parts of the
 	// query also contain lambdas

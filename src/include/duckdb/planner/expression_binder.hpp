@@ -288,6 +288,8 @@ protected:
 	BindResult BindExpression(const CollateExpression &expr, idx_t depth);
 	BindResult BindExpression(const CastExpression &expr, idx_t depth);
 	BindResult BindExpression(const ColumnRefExpression &expr, idx_t depth, bool root_expression);
+	//! Binds a column reference in this scope or in an enclosing one
+	BindResult BindColumnReference(const ColumnRefExpression &expr, idx_t depth, bool root_expression);
 	BindResult BindExpression(const LambdaRefExpression &expr, idx_t depth);
 	BindResult BindExpression(const ComparisonExpression &expr, idx_t depth);
 	BindResult BindExpression(const ConjunctionExpression &expr, idx_t depth);

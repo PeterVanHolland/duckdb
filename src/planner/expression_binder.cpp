@@ -322,6 +322,7 @@ BindResult ExpressionBinder::Bind(const ParsedExpression &expr, idx_t depth, boo
 	if (result.HasError()) {
 		return result;
 	}
+	binder.RecordBound(query_location, *result.expression);
 	// carry the location and alias of the parsed node over to the bound expression
 	result.expression->SetQueryLocation(query_location);
 	if (alias.IsSet()) {

@@ -805,6 +805,69 @@ void Binder::RecordLeadingCatalog(const ParsedExpression &expr, bool leading_cat
 	candidate.catalog = candidate.catalog && leading_catalog;
 }
 
+void Binder::RecordBound(QueryLocation location, const Expression &expr, bool named) {
+	auto &leading_catalogs = global_binder_state->leading_catalogs;
+	if (!leading_catalogs) {
+		return;
+	}
+	auto found = leading_catalogs->Find(location);
+	if (found.IsValid()) {
+		// an expanded expression or a subquery cannot be copied and is equal to nothing
+		bool copyable = expr.GetExpressionClass() != ExpressionClass::BOUND_EXPANDED && !expr.HasSubquery();
+		auto &resolved = leading_catalogs->candidates[found.GetIndex()].resolved;
+		resolved.push_back(copyable ? expr.Copy() : nullptr);
+		if (copyable && !named) {
+			resolved.back()->ClearAlias();
+		}
+	}
+}
+
+//! Whether an expression holds a reference to a lambda parameter, which cannot be copied
+static bool HasLambdaReference(const ParsedExpression &expr) {
+	bool found = expr.GetExpressionClass() == ExpressionClass::LAMBDA_REF;
+	ParsedExpressionIterator::EnumerateChildren(
+	    expr, [&](const ParsedExpression &child) { found = found || HasLambdaReference(child); });
+	return found;
+}
+
+void Binder::RecordQualified(const ParsedExpression &qualified) {
+	auto &leading_catalogs = global_binder_state->leading_catalogs;
+	if (!leading_catalogs) {
+		return;
+	}
+	auto found = leading_catalogs->Find(qualified.GetQueryLocation());
+	if (found.IsValid()) {
+		auto &records = leading_catalogs->candidates[found.GetIndex()].qualified;
+		records.push_back(HasLambdaReference(qualified) ? nullptr : qualified.Copy());
+	}
+}
+
+void Binder::RecordCopy(ParsedExpression &copy) {
+	auto &leading_catalogs = global_binder_state->leading_catalogs;
+	if (!leading_catalogs) {
+		return;
+	}
+	auto found = leading_catalogs->Find(copy.GetQueryLocation());
+	if (found.IsValid()) {
+		auto &candidates = leading_catalogs->candidates;
+		auto name = candidates[found.GetIndex()].name;
+		copy.SetQueryLocation(LeadingCatalogs::Location(candidates.size()));
+		candidates[found.GetIndex()].originals.push_back(candidates.size());
+		candidates.emplace_back(std::move(name));
+	}
+	ParsedExpressionIterator::EnumerateChildren(copy, [&](unique_ptr<ParsedExpression> &child) { RecordCopy(*child); });
+}
+
+void Binder::RecordBound(const ParsedExpression &expr, const Expression &bound) {
+	if (!global_binder_state->leading_catalogs) {
+		return;
+	}
+	// the name of such a reference is a text of the query
+	RecordBound(expr.GetQueryLocation(), bound, false);
+	ParsedExpressionIterator::EnumerateChildren(expr,
+	                                            [&](const ParsedExpression &child) { RecordBound(child, bound); });
+}
+
 void Binder::RecordDuplicate(QueryLocation duplicate, QueryLocation original) {
 	auto &leading_catalogs = global_binder_state->leading_catalogs;
 	if (!leading_catalogs) {
@@ -813,7 +876,14 @@ void Binder::RecordDuplicate(QueryLocation duplicate, QueryLocation original) {
 	auto found = leading_catalogs->Find(duplicate);
 	auto found_original = leading_catalogs->Find(original);
 	if (found.IsValid() && found_original.IsValid()) {
-		leading_catalogs->candidates[found.GetIndex()].originals.push_back(found_original.GetIndex());
+		if (found.GetIndex() != found_original.GetIndex()) {
+			leading_catalogs->candidates[found.GetIndex()].originals.push_back(found_original.GetIndex());
+		}
+	} else if (found_original.IsValid()) {
+		leading_catalogs->candidates[found_original.GetIndex()].shared++;
+	} else if (found.IsValid()) {
+		// computed with a reference that is as it is written, so this one has to stay as it is written
+		leading_catalogs->candidates[found.GetIndex()].catalog = false;
 	}
 }
 
