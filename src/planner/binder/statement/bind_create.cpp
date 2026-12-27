@@ -349,8 +349,10 @@ void Binder::SetCatalogLookupCallback(catalog_entry_callback_t callback) {
 void Binder::BindView(ClientContext &context, const SelectStatement &stmt, const Identifier &catalog_name,
                       const vector<Identifier> &schema_path, optional_ptr<LogicalDependencyList> dependencies,
                       const vector<Identifier> &aliases, vector<LogicalType> &result_types,
-                      vector<Identifier> &result_names, optional_ptr<const StorageManager> stored_in) {
+                      vector<Identifier> &result_names, optional_ptr<const StorageManager> stored_in,
+                      optional_ptr<LeadingCatalogs> leading_catalogs) {
 	auto view_binder = Binder::CreateBinder(context);
+	view_binder->global_binder_state->leading_catalogs = leading_catalogs;
 	auto &catalog = Catalog::GetCatalog(context, catalog_name);
 
 	if (dependencies) {
@@ -403,6 +405,48 @@ static void CollectCTENames(QueryNode &query, identifier_set_t &cte_names) {
 	ParsedExpressionIterator::EnumerateQueryNodes(query, collect);
 }
 
+//! Binds the query of the view and strips the candidates whose first name the binder took as the catalog
+static void StripBoundLeadingCatalogs(ClientContext &context, CreateViewInfo &base,
+                                      vector<reference<ParsedExpression>> &candidates) {
+	auto &view_name = base.GetQualifiedName();
+	LeadingCatalogs leading_catalogs;
+	vector<QueryLocation> locations;
+	for (auto &candidate : candidates) {
+		auto &expr = candidate.get();
+		locations.push_back(expr.GetQueryLocation());
+		expr.SetQueryLocation(LeadingCatalogs::Location(leading_catalogs.candidates.size()));
+		leading_catalogs.candidates.emplace_back(LeadingCatalogs::Name(expr));
+	}
+	bool bound = true;
+	try {
+		vector<LogicalType> types;
+		vector<Identifier> names;
+		Binder::BindView(context, *base.query, view_name.Catalog(), view_name.SchemaPath(), nullptr, base.aliases,
+		                 types, names, nullptr, leading_catalogs);
+	} catch (std::exception &) {
+		// the bind of the stored query reports the error at the locations of the query
+		bound = false;
+	}
+	for (idx_t i = 0; i < candidates.size(); i++) {
+		auto &expr = candidates[i].get();
+		expr.SetQueryLocation(locations[i]);
+		auto &candidate = leading_catalogs.candidates[i];
+		bool resolved = candidate.bound;
+		bool catalog = candidate.catalog;
+		for (auto &original_idx : candidate.originals) {
+			// the records of an equal reference count for this one as well
+			auto &original = leading_catalogs.candidates[original_idx];
+			resolved = resolved || original.bound;
+			catalog = catalog && original.catalog;
+		}
+		// a column reference needs a record, a function only loses to a record of a call on a column
+		bool column = expr.GetExpressionClass() == ExpressionClass::COLUMN_REF;
+		if (bound && (column ? resolved && catalog : !resolved || catalog)) {
+			CatalogNameStripper::StripLeadingCatalog(expr, view_name.Catalog());
+		}
+	}
+}
+
 void Binder::BindCreateViewInfo(Catalog &catalog, CreateViewInfo &base) {
 	LegacyCase::Normalize(catalog, base);
 	// references to the view's own catalog are resolved through the view's search path anyway - drop the qualifier so
@@ -437,7 +481,16 @@ void Binder::BindCreateViewInfo(Catalog &catalog, CreateViewInfo &base) {
 			}
 			return schema_name;
 		};
-		CatalogNameStripper::Strip(*base.query->node, view_catalog, table_name);
+		// the first name of a column or function stays as written until the binder took it as the catalog
+		vector<reference<ParsedExpression>> candidates;
+		CatalogNameStripper::leading_catalog_t as_written = [&](ParsedExpression &expr) {
+			candidates.push_back(expr);
+			return false;
+		};
+		CatalogNameStripper::Strip(*base.query->node, view_catalog, table_name, as_written);
+		if (base.binding_mode != CreateViewBindingMode::SKIP_BINDING && !candidates.empty()) {
+			StripBoundLeadingCatalogs(context, base, candidates);
+		}
 	}
 	if (base.binding_mode == CreateViewBindingMode::SKIP_BINDING) {
 		return;
