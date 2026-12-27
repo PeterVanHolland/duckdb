@@ -20,21 +20,21 @@ namespace duckdb {
 struct TryCastToDecimal {
 	template <class SRC, class DST>
 	static inline bool Operation(SRC input, DST &result, CastParameters &parameters, uint8_t width, uint8_t scale) {
-		throw NotImplementedException("Unimplemented type for TryCastToDecimal!");
+		NotImplementedException::Throw("Unimplemented type for TryCastToDecimal!");
 	}
 };
 
 struct TryCastToDecimalCommaSeparated {
 	template <class SRC, class DST>
 	static inline bool Operation(SRC input, DST &result, CastParameters &parameters, uint8_t width, uint8_t scale) {
-		throw NotImplementedException("Unimplemented type for TryCastToDecimal!");
+		NotImplementedException::Throw("Unimplemented type for TryCastToDecimal!");
 	}
 };
 
 struct TryCastFromDecimal {
 	template <class SRC, class DST>
 	static inline bool Operation(SRC input, DST &result, CastParameters &parameters, uint8_t width, uint8_t scale) {
-		throw NotImplementedException("Unimplemented type for TryCastFromDecimal!");
+		NotImplementedException::Throw("Unimplemented type for TryCastFromDecimal!");
 	}
 };
 
@@ -446,7 +446,7 @@ DUCKDB_API bool TryCastToDecimalCommaSeparated::Operation(string_t input, hugein
 struct StringCastFromDecimal {
 	template <class SRC>
 	static inline string_t Operation(SRC input, uint8_t width, uint8_t scale, StringHeap &heap) {
-		throw NotImplementedException("Unimplemented type for string cast!");
+		NotImplementedException::Throw("Unimplemented type for string cast!");
 	}
 };
 
@@ -590,12 +590,22 @@ struct DecimalCastOperation {
 			return true;
 		} else {
 			// positive exponent: append 0's
-			for (idx_t i = 0; i < idx_t(exponent); i++) {
-				if (!HandleDigit<T, NEGATIVE>(state, 0)) {
-					return false;
+			if (state.result != 0) {
+				for (idx_t i = 0; i < idx_t(exponent); i++) {
+					if (NEGATIVE) {
+						if (state.result < DecimalCastLimits<typename T::StoreType>::MinimumDiv10) {
+							return false;
+						}
+					} else {
+						if (state.result > DecimalCastLimits<typename T::StoreType>::MaximumDiv10) {
+							return false;
+						}
+					}
+					state.result *= 10;
 				}
 			}
-			return true;
+			// decimals moved before the decimal point by the exponent do not count towards the digit count
+			return WithinLimit<T, NEGATIVE>(state);
 		}
 	}
 
@@ -612,9 +622,15 @@ struct DecimalCastOperation {
 			// we just truncate the decimal
 			return true;
 		}
+		if (state.result == 0 && digit == 0) {
+			// leading zeros after the decimal point still advance decimal_count
+			state.decimal_count++;
+			return true;
+		}
 		//! If we expect an exponent, we need to preserve the decimals
 		//! But we don't want to overflow, so we prevent overflowing the result with this check
-		if (state.digit_count + state.decimal_count >= DecimalWidth<decltype(state.result)>::max) {
+		if (NEGATIVE ? state.result <= DecimalCastLimits<typename T::StoreType>::MinimumDiv10
+		             : state.result >= DecimalCastLimits<typename T::StoreType>::MaximumDiv10) {
 			return true;
 		}
 		state.decimal_count++;
@@ -662,6 +678,11 @@ struct DecimalCastOperation {
 		for (uint8_t i = state.decimal_count; i < state.scale; i++) {
 			state.result *= 10;
 		}
+		return WithinLimit<T, NEGATIVE>(state);
+	}
+
+	template <class T, bool NEGATIVE>
+	static bool WithinLimit(T &state) {
 		if (NEGATIVE) {
 			return state.result > -state.limit;
 		} else {

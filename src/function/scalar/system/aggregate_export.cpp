@@ -411,7 +411,9 @@ unique_ptr<FunctionData> BindAggregateState(BindScalarFunctionInput &input) {
 	    BindAggregateStateInternal(input.GetClientContext(), input.GetBoundFunction(), input.GetArguments());
 
 	// combine - both arguments must be aggregate states of the same function with the same signature
-	if (arguments.size() == 2 && arguments[0]->GetReturnType() != arguments[1]->GetReturnType()) {
+	// the states hold collated values, so states built under different collations cannot be combined
+	if (arguments.size() == 2 &&
+	    !arguments[0]->GetReturnType().EqualsIncludingCollation(arguments[1]->GetReturnType())) {
 		auto &left_type = arguments[0]->GetReturnType();
 		auto &right_type = arguments[1]->GetReturnType();
 		if (left_type.IsAggregateState() && right_type.IsAggregateState()) {
@@ -423,6 +425,11 @@ unique_ptr<FunctionData> BindAggregateState(BindScalarFunctionInput &input) {
 			auto right_name = right_props.find("function_name");
 			if (left_name != left_props.end() && right_name != right_props.end() &&
 			    left_name->second == right_name->second) {
+				if (left_type == right_type) {
+					throw BinderException(
+					    "Cannot COMBINE aggregate states of \"%s\" that were created with different collations",
+					    StringValue::Get(left_name->second));
+				}
 				auto left_params = left_props.find("parameters");
 				auto right_params = right_props.find("parameters");
 				throw BinderException(
@@ -945,13 +952,13 @@ ExportAggregateFunction::Bind(unique_ptr<BoundAggregateExpression> child_aggrega
 		throw BinderException("Cannot use EXPORT_STATE for non-combinable function %s", bound_function.GetName());
 	}
 	if (bound_function.HasExportAggregateStateCallback() != bound_function.HasImportAggregateStateCallback()) {
-		throw InternalException("Aggregate function \"%s\" must define either both or neither of the "
+		throw InternalException("Aggregate function %s must define either both or neither of the "
 		                        "export_aggregate_state/import_aggregate_state callbacks",
 		                        bound_function.GetName());
 	}
 	if (!bound_function.HasGetStateTypeCallback()) {
 		throw NotImplementedException(
-		    "Aggregate function \"%s\" does not have a state type callback defined - cannot export state",
+		    "Aggregate function %s does not have a state type callback defined - cannot export state",
 		    bound_function.GetName());
 	}
 	D_ASSERT(bound_function.HasStateSizeCallback());

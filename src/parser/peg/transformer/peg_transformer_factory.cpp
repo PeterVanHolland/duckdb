@@ -7,6 +7,7 @@
 #include "duckdb/parser/peg/matcher.hpp"
 #include "duckdb/common/to_string.hpp"
 #include "duckdb/parser/sql_statement.hpp"
+#include "duckdb/parser/statement/passthrough_statement.hpp"
 #include "duckdb/parser/token_iterator.hpp"
 #include "duckdb/parser/tableref/showref.hpp"
 #include "duckdb/common/enums/date_part_specifier.hpp"
@@ -38,8 +39,9 @@ static unique_ptr<SQLStatement> ExtractAndTransformStatement(PEGTransformer &tra
 	transformer.Clear();
 
 	// Calculate location and length cleanly
-	if (stmt_pr.offset.IsValid()) {
-		auto start = stmt_pr.offset.GetIndex();
+	auto offset = stmt_pr.GetOffset();
+	if (offset.IsValid()) {
+		auto start = offset.GetIndex();
 		idx_t end_index = terminator_offset.IsValid() ? terminator_offset.GetIndex() : token_iterator.EndOffset();
 		stmt->stmt_location = QueryLocation(start, end_index - start);
 	}
@@ -59,7 +61,7 @@ unique_ptr<SQLStatement> PEGTransformerFactory::TransformTopLevelStatement(Token
 	// the packrat cache outlives the match processes, so they need separate arenas
 	ArenaAllocator process_allocator(Allocator::DefaultAllocator());
 	ArenaAllocator packrat_allocator(Allocator::DefaultAllocator());
-	ParserPackratCache packrat_cache(packrat_allocator);
+	ParserPackratCache packrat_cache(packrat_allocator, token_iterator.Position(), token_iterator.Size());
 	MatchContext match_context(suggestions, parse_result_allocator, process_allocator, max_token_index,
 	                           MatchMode::BUILD_PARSE_RESULT, options.identifier_case_mode, &packrat_cache);
 	MatchState state(token_iterator, match_context);
@@ -103,8 +105,16 @@ unique_ptr<SQLStatement> PEGTransformerFactory::TransformTopLevelStatement(Token
 	if (term_inner.type != ParseResultType::END_OF_INPUT) {
 		auto semi_children = term_inner.Cast<RepeatParseResult>().GetChildren();
 		if (!semi_children.empty()) {
-			terminator_offset = semi_children[0].get().offset;
+			terminator_offset = semi_children[0].get().GetOffset();
 		}
+	}
+
+	if (options.match_only) {
+		auto start = stmt_opt.GetResult().GetOffset().GetIndex();
+		idx_t end_index = terminator_offset.IsValid() ? terminator_offset.GetIndex() : token_iterator.EndOffset();
+		auto statement = make_uniq<PassthroughStatement>();
+		statement->stmt_location = QueryLocation(start, end_index - start);
+		return std::move(statement);
 	}
 
 	ArenaAllocator transformer_allocator(Allocator::DefaultAllocator());
@@ -120,7 +130,6 @@ PEGTransformerFactory::PEGTransformerFactory(ParsedGrammar &grammar_p) : grammar
 	//===--------------------------------------------------------------------===//
 	collapsible_rules.insert("Expression");
 	collapsible_rules.insert("ColumnDefaultExpr");
-	collapsible_rules.insert("LambdaArrowExpression");
 	collapsible_rules.insert("LogicalOrExpression");
 	collapsible_rules.insert("ColDefOrExpr");
 	collapsible_rules.insert("LogicalAndExpression");
@@ -133,6 +142,7 @@ PEGTransformerFactory::PEGTransformerFactory(ParsedGrammar &grammar_p) : grammar
 	collapsible_rules.insert("OtherOperatorExpression");
 	collapsible_rules.insert("InfixOtherOperatorExpression");
 	collapsible_rules.insert("BitwiseExpression");
+	collapsible_rules.insert("TildeExpression");
 	collapsible_rules.insert("AdditiveExpression");
 	collapsible_rules.insert("MultiplicativeExpression");
 	collapsible_rules.insert("ExponentiationExpression");
@@ -163,13 +173,15 @@ PEGTransformerFactory::PEGTransformerFactory(ParsedGrammar &grammar_p) : grammar
 	grammar.SetExpressionDepth("SingleExpression", ExpressionDepthKind::NESTING);
 	grammar.SetExpressionDepth("Type", ExpressionDepthKind::NESTING);
 	grammar.SetExpressionDepth("NestedType", ExpressionDepthKind::NESTING);
-	grammar.SetExpressionDepth("LambdaArrowExpression", ExpressionDepthKind::CHAIN);
+	grammar.SetExpressionDepth("SubqueryReference", ExpressionDepthKind::NESTING);
+	grammar.SetExpressionDepth("CustomPrefixExpression", ExpressionDepthKind::NESTING);
 	grammar.SetExpressionDepth("NotExpression", ExpressionDepthKind::CHAIN);
 	grammar.SetExpressionDepth("IsExpressionContinuation", ExpressionDepthKind::CHAIN);
 	grammar.SetExpressionDepth("IsDistinctFromExpression", ExpressionDepthKind::CHAIN);
 	grammar.SetExpressionDepth("ComparisonExpression", ExpressionDepthKind::CHAIN);
 	grammar.SetExpressionDepth("BetweenInLikeExpression", ExpressionDepthKind::CHAIN);
 	grammar.SetExpressionDepth("InfixOtherOperatorExpression", ExpressionDepthKind::CHAIN);
+	grammar.SetExpressionDepth("ArrowChainBody", ExpressionDepthKind::CHAIN);
 	grammar.SetExpressionDepth("BitwiseExpression", ExpressionDepthKind::CHAIN);
 	grammar.SetExpressionDepth("TildeExpression", ExpressionDepthKind::CHAIN);
 	grammar.SetExpressionDepth("AdditiveExpression", ExpressionDepthKind::CHAIN);
@@ -234,15 +246,14 @@ QualifiedName PEGTransformerFactory::StringToQualifiedName(vector<string> input)
 	if (input.empty()) {
 		throw InternalException("QualifiedName cannot be made with an empty input.");
 	}
-	if (input.size() == 1) {
-		return QualifiedName(Identifier(input[0]));
-	} else if (input.size() == 2) {
-		return QualifiedName({Identifier(input[0])}, Identifier(input[1]));
-	} else if (input.size() == 3) {
-		return QualifiedName(Identifier(input[0]), Identifier(input[1]), Identifier(input[2]));
-	} else {
-		throw ParserException("Too many qualifications found - expected [catalog.schema.name] or [schema.name]");
+	// Store the qualification as the full path - it may be deeper than [catalog, schema, name] for nested
+	// schemas. The leading component is resolved to a catalog at bind time (Binder::BindTableName).
+	vector<Identifier> path;
+	path.reserve(input.size());
+	for (auto &part : input) {
+		path.emplace_back(std::move(part));
 	}
+	return QualifiedName::FromPath(std::move(path));
 }
 
 QualifiedColumnName PEGTransformerFactory::StringToQualifiedColumnName(const vector<string> &input) {

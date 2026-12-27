@@ -1,6 +1,7 @@
 #include "duckdb/common/types/data_chunk.hpp"
 
 #include "duckdb/common/array.hpp"
+#include "duckdb/common/enum_util.hpp"
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/helper.hpp"
 #include "duckdb/common/printer.hpp"
@@ -80,8 +81,8 @@ idx_t DataChunk::DeriveSize() const {
 			return v.size();
 		}
 	}
-	if (data.empty()) {
-		// a column-less chunk has nothing to derive a cardinality from; without an explicit count it is empty
+	if (data.empty() || !vector_caches.empty()) {
+		// a column-less chunk, or an initialized chunk whose columns are all unset, is empty without an explicit count
 		return 0;
 	}
 	throw InternalException(
@@ -336,7 +337,9 @@ void DataChunk::Serialize(Serializer &serializer, bool compressed_serialization)
 		list.WriteObject([&](Serializer &object) {
 			// Reference the vector to avoid potentially mutating it during serialization
 			Vector serialized_vector(data[i].GetType());
-			serialized_vector.Reference(data[i]);
+			if (data[i].GetBufferRef()) {
+				serialized_vector.Reference(data[i]);
+			}
 			serialized_vector.Serialize(object, compressed_serialization);
 		});
 	});
@@ -352,6 +355,14 @@ void DataChunk::Deserialize(Deserializer &deserializer) {
 		auto type = list.ReadElement<LogicalType>();
 		types.push_back(type);
 	});
+
+	for (auto &type : types) {
+		if (!type.HasPhysicalType()) {
+			// the type is named by its id: it can lack the type info that ToString reads
+			throw SerializationException("Failed to deserialize data chunk: a vector cannot hold the type %s",
+			                             EnumUtil::ToString(type.id()));
+		}
+	}
 
 	// initialize the data chunk
 	D_ASSERT(!types.empty());
