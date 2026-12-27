@@ -62,16 +62,16 @@ ATTACH ':memory:' AS s1;
 foreach schema s1 recurring
 
 statement ok
-CREATE SCHEMA db1.${schema};
+CREATE SCHEMA db1.{schema};
 
 statement ok
-CREATE TABLE db1.${schema}.t AS SELECT 7 AS i;
+CREATE TABLE db1.{schema}.t AS SELECT 7 AS i;
 
 statement ok
-CREATE VIEW db1.${schema}.v_${schema} AS WITH t AS (SELECT 42 AS i) SELECT i FROM db1.t;
+CREATE VIEW db1.{schema}.v_{schema} AS WITH t AS (SELECT 42 AS i) SELECT i FROM db1.t;
 
 query I
-SELECT * FROM db1.${schema}.v_${schema};
+SELECT * FROM db1.{schema}.v_{schema};
 ----
 7
 
