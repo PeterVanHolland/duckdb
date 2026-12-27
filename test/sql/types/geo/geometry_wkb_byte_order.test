@@ -1,0 +1,55 @@
+# name: test/sql/types/geo/geometry_wkb_byte_order.test
+# description: Test that WKB with an invalid byte order marker is rejected
+# group: [geo]
+
+# 1 is little endian and 0 is big endian
+query I
+SELECT '\x01\x04\x00\x00\x00\x00\x00\x00\x00'::BLOB::GEOMETRY;
+----
+MULTIPOINT EMPTY
+
+query I
+SELECT '\x00\x00\x00\x00\x04\x00\x00\x00\x00'::BLOB::GEOMETRY;
+----
+MULTIPOINT EMPTY
+
+statement error
+SELECT '\x08\x00\x00\x00\x04\x00\x00\x00\x00'::BLOB::GEOMETRY;
+----
+Unsupported byte order 8 in WKB
+
+statement error
+SELECT '\x02\x00\x00\x00\x04\x00\x00\x00\x00'::BLOB::GEOMETRY;
+----
+Unsupported byte order 2 in WKB
+
+statement error
+SELECT '\xFF\x00\x00\x00\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00'::BLOB::GEOMETRY;
+----
+Unsupported byte order 255 in WKB
+
+statement error
+SELECT ST_GeomFromWKB('\x08\x00\x00\x00\x04\x00\x00\x00\x00'::BLOB);
+----
+Unsupported byte order 8 in WKB
+
+query I
+SELECT TRY_CAST('\x08\x00\x00\x00\x04\x00\x00\x00\x00'::BLOB AS GEOMETRY);
+----
+NULL
+
+statement error
+SELECT '\x08\x00\x00\x00\x04\x00\x00\x00\x00'::BLOB::GEOGRAPHY;
+----
+Unsupported byte order 8 in WKB
+
+# The parts of a collection have their own byte order marker
+query I
+SELECT from_hex('010400000001000000' || '00000000013FF00000000000004000000000000000')::GEOMETRY;
+----
+MULTIPOINT (1 2)
+
+statement error
+SELECT from_hex('010400000001000000' || '08000000013FF00000000000004000000000000000')::GEOMETRY;
+----
+Unsupported byte order 8 in WKB

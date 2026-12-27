@@ -667,6 +667,10 @@ bool FromStringRecursive(TextReader &reader, BlobWriter &writer, uint32_t depth,
 	return true;
 }
 
+[[noreturn]] void ThrowUnsupportedByteOrder(uint8_t byte_order) {
+	throw InvalidInputException("Unsupported byte order %d in WKB", byte_order);
+}
+
 void ToStringRecursive(BlobReader &reader, TextWriter &writer, idx_t depth, bool parent_has_z, bool parent_has_m) {
 	if (depth == Geometry::MAX_RECURSION_DEPTH) {
 		throw InvalidInputException("Geometry exceeds maximum recursion depth of %d", Geometry::MAX_RECURSION_DEPTH);
@@ -675,7 +679,7 @@ void ToStringRecursive(BlobReader &reader, TextWriter &writer, idx_t depth, bool
 	// Read the byte order (should always be 1 for little-endian)
 	auto byte_order = reader.Read<uint8_t>();
 	if (byte_order != 1) {
-		throw InvalidInputException("Unsupported byte order %d in WKB", byte_order);
+		ThrowUnsupportedByteOrder(byte_order);
 	}
 
 	const auto meta = reader.Read<uint32_t>();
@@ -787,7 +791,7 @@ void ToStringRecursive(BlobReader &reader, TextWriter &writer, idx_t depth, bool
 		for (uint32_t part_idx = 0; part_idx < part_count; part_idx++) {
 			const auto part_byte_order = reader.Read<uint8_t>();
 			if (part_byte_order != 1) {
-				throw InvalidInputException("Unsupported byte order %d in WKB", part_byte_order);
+				ThrowUnsupportedByteOrder(part_byte_order);
 			}
 			const auto part_meta = reader.Read<uint32_t>();
 			const auto part_type = static_cast<GeometryType>((part_meta & 0x0000FFFF) % 1000);
@@ -841,7 +845,7 @@ void ToStringRecursive(BlobReader &reader, TextWriter &writer, idx_t depth, bool
 		for (uint32_t part_idx = 0; part_idx < part_count; part_idx++) {
 			const auto part_byte_order = reader.Read<uint8_t>();
 			if (part_byte_order != 1) {
-				throw InvalidInputException("Unsupported byte order %d in WKB", part_byte_order);
+				ThrowUnsupportedByteOrder(part_byte_order);
 			}
 			const auto part_meta = reader.Read<uint32_t>();
 			const auto part_type = static_cast<GeometryType>((part_meta & 0x0000FFFF) % 1000);
@@ -899,7 +903,7 @@ void ToStringRecursive(BlobReader &reader, TextWriter &writer, idx_t depth, bool
 
 			const auto part_byte_order = reader.Read<uint8_t>();
 			if (part_byte_order != 1) {
-				throw InvalidInputException("Unsupported byte order %d in WKB", part_byte_order);
+				ThrowUnsupportedByteOrder(part_byte_order);
 			}
 			const auto part_meta = reader.Read<uint32_t>();
 			const auto part_type = static_cast<GeometryType>((part_meta & 0x0000FFFF) % 1000);
@@ -1013,7 +1017,11 @@ WKBAnalysis AnalyzeWKB(BlobReader &reader) {
 				                            Geometry::MAX_RECURSION_DEPTH);
 			}
 		}
-		const auto le = reader.Read<uint8_t>() == 1;
+		const auto byte_order = reader.Read<uint8_t>();
+		if (byte_order > 1) {
+			ThrowUnsupportedByteOrder(byte_order);
+		}
+		const auto le = byte_order == 1;
 
 		const auto meta = reader.Read<uint32_t>(le);
 		const auto type_id = (meta & 0x0000FFFF) % 1000;
@@ -1313,7 +1321,7 @@ static pair<GeometryType, VertexType> ReadGeometryHeader(BlobReader &reader) {
 	// Read the byte order (should always be 1 for little-endian)
 	const auto byte_order = reader.Read<uint8_t>();
 	if (byte_order != 1) {
-		throw InvalidInputException("Unsupported byte order %d in WKB", byte_order);
+		ThrowUnsupportedByteOrder(byte_order);
 	}
 
 	const auto meta = reader.Read<uint32_t>();
