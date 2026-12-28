@@ -250,14 +250,13 @@ shared_ptr<MultiFileList> MultiFileReader::CreateFileList(ClientContext &context
 
 shared_ptr<MultiFileList> MultiFileReader::CreateFileList(ClientContext &context, vector<OpenFileInfo> files,
                                                           const FileGlobInput &glob_input) {
-	bool has_open_options = false;
+	idx_t files_with_open_options = 0;
 	for (auto &file : files) {
 		if (file.extended_info) {
-			has_open_options = true;
-			break;
+			files_with_open_options++;
 		}
 	}
-	if (!has_open_options) {
+	if (files_with_open_options == 0) {
 		// no per-file open options - dispatch to the path based method so any overrides of it are used
 		vector<string> paths;
 		paths.reserve(files.size());
@@ -265,6 +264,10 @@ shared_ptr<MultiFileList> MultiFileReader::CreateFileList(ClientContext &context
 			paths.push_back(std::move(file.path));
 		}
 		return CreateFileList(context, paths, glob_input);
+	}
+	if (files_with_open_options == files.size()) {
+		// glob would list every one of these files as-is, so they are the list already
+		return make_shared_ptr<SimpleMultiFileList>(std::move(files));
 	}
 	// glob lists the files with open options as-is - a VARIANT lets every file have its own options
 	vector<Value> entries;
