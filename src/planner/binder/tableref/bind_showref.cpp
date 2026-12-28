@@ -229,9 +229,16 @@ BoundStatement Binder::BindDescribeTable(ShowRef &ref) {
 		sql = PragmaShowTables(schemas.empty() ? "false" : StringUtil::Join(schemas, " OR "));
 	} else if (ref.show_type == ShowType::SHOW_FROM) {
 		SetAlwaysRequireRebind();
-		auto schema_path = ref.qualified_name.Parent().Path();
+		auto target = ref.qualified_name.Parent();
+		auto schema_path = target.Path();
 		Identifier catalog_name;
-		if (schema_path.size() == 1) {
+		if (schema_path[0] == ShowRef::DEFAULT_CATALOG) {
+			// the default catalog of this binder, the catalog of the view when a view is bound
+			schema_path[0] = entry_retriever.GetSearchPath().ResolveCatalog(Identifier());
+			target = QualifiedName::FromPath(schema_path);
+			catalog_name = schema_path[0];
+			schema_path.erase(schema_path.begin());
+		} else if (schema_path.size() == 1) {
 			BindSchemaOrCatalog(catalog_name, schema_path[0]);
 			if (schema_path[0].empty()) {
 				schema_path.clear();
@@ -247,7 +254,7 @@ BoundStatement Binder::BindDescribeTable(ShowRef &ref) {
 			}
 			auto schema_entry = Catalog::GetSchema(context, catalog_name, schema_path, OnEntryNotFound::RETURN_NULL);
 			if (!schema_entry) {
-				auto name = ref.qualified_name.Parent();
+				auto name = target;
 				if (name.Path().size() == 1) {
 					name = QualifiedName({catalog_name}, name.Name());
 				}

@@ -31,6 +31,8 @@ enum class ShowType : uint8_t {
 class ShowRef : public TableRef {
 public:
 	static constexpr const TableReferenceType TYPE = TableReferenceType::SHOW_REF;
+	//! The name in the target of "SHOW TABLES FROM" that stands for the default catalog of the binder
+	static constexpr const char *DEFAULT_CATALOG = "__default_catalog";
 
 public:
 	ShowRef();

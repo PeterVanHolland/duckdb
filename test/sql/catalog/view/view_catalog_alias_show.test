@@ -1,0 +1,131 @@
+# name: test/sql/catalog/view/view_catalog_alias_show.test
+# description: Test that a view with SHOW TABLES FROM its own database lists that database under another alias
+# group: [view]
+
+statement ok
+ATTACH '{TEST_DIR}/view_catalog_alias_show.db' AS db1 (STORAGE_VERSION 'v2.1.0');
+
+statement ok
+CREATE SCHEMA db1.db1;
+
+statement ok
+CREATE TABLE db1.t(x INTEGER);
+
+statement ok
+CREATE TABLE db1.db1.u(x INTEGER);
+
+statement ok
+ATTACH ':memory:' AS other;
+
+statement ok
+CREATE TABLE other.elsewhere(x INTEGER);
+
+# the database of the view, alone and in front of a schema that has its name
+statement ok
+CREATE VIEW db1.v_catalog AS SELECT name FROM (SHOW TABLES FROM db1);
+
+statement ok
+CREATE VIEW db1.v_schema AS SELECT name FROM (SHOW TABLES FROM db1.db1);
+
+# in a CTE and in a subquery of an expression
+statement ok
+CREATE VIEW db1.v_nested AS
+WITH s AS (SELECT name FROM (SHOW TABLES FROM db1.db1))
+SELECT (SELECT count(*) FROM (SHOW TABLES FROM db1.db1)) IN (SELECT 1) AS c, name FROM s;
+
+# in the bodies of the macros of the WITH clause
+statement ok
+CREATE VIEW db1.v_macro AS
+WITH MACRO m() AS TABLE (SELECT name FROM (SHOW TABLES FROM db1.db1)) SELECT name FROM m();
+
+statement ok
+CREATE VIEW db1.v_scalar AS
+WITH MACRO c() AS 1 + (SELECT count(*) FROM (SHOW TABLES FROM db1.db1)) SELECT c() AS c;
+
+# another database keeps its name
+statement ok
+CREATE VIEW db1.v_other AS SELECT name FROM (SHOW TABLES FROM other);
+
+# a temporary view is bound with the search path of the session and keeps the name
+statement ok
+CREATE TEMPORARY VIEW v_temp AS SELECT name FROM (SHOW TABLES FROM temp);
+
+query I
+SELECT name FROM v_temp;
+----
+v_temp
+
+# an older storage version keeps the name of the database
+statement ok
+ATTACH '{TEST_DIR}/view_catalog_alias_show_v20.db' AS db20 (STORAGE_VERSION 'v2.0.0');
+
+statement ok
+CREATE VIEW db20.v_catalog AS SELECT name FROM (SHOW TABLES FROM db20);
+
+query III
+SELECT database_name, view_name, regexp_extract_all(sql, 'SHOW TABLES FROM ([^)]*)', 1) FROM duckdb_views()
+WHERE NOT internal ORDER BY ALL;
+----
+db1	v_catalog	[__default_catalog]
+db1	v_macro	[__default_catalog.db1]
+db1	v_nested	[__default_catalog.db1, __default_catalog.db1]
+db1	v_other	[other]
+db1	v_scalar	[__default_catalog.db1]
+db1	v_schema	[__default_catalog.db1]
+db20	v_catalog	[db20]
+temp	v_temp	['"temp"']
+
+# the name is no name for a database or a schema
+statement error
+ATTACH ':memory:' AS __default_catalog;
+----
+reserved name
+
+statement error
+CREATE SCHEMA db1.__default_catalog;
+----
+reserved name
+
+statement ok
+DETACH db1;
+
+statement ok
+ATTACH '{TEST_DIR}/view_catalog_alias_show.db' AS db2;
+
+# another database under the name that the views were created with
+statement ok
+ATTACH ':memory:' AS db1;
+
+statement ok
+CREATE TABLE db1.unrelated(x INTEGER);
+
+query I
+SELECT name FROM db2.v_catalog WHERE name NOT LIKE 'v_%' ORDER BY name;
+----
+t
+u
+
+query IIIIII
+SELECT (SELECT name FROM db2.v_schema), (SELECT name FROM db2.v_other), (SELECT name FROM db2.v_macro),
+       (SELECT c FROM db2.v_scalar), c, name
+FROM db2.v_nested;
+----
+u	elsewhere	u	2	true	u
+
+# a schema that is gone is reported with the database of the view
+statement ok
+DROP SCHEMA db2.db1 CASCADE;
+
+statement error
+SELECT name FROM db2.v_schema;
+----
+No catalog + schema named "db2.db1" found
+
+# outside a view the name stands for the default database
+statement ok
+USE db2;
+
+query I
+SELECT name FROM (SHOW TABLES FROM __default_catalog) WHERE name NOT LIKE 'v_%';
+----
+t

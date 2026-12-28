@@ -30,6 +30,7 @@
 #include "duckdb/parser/statement/select_statement.hpp"
 #include "duckdb/parser/statement/update_statement.hpp"
 #include "duckdb/parser/tableref/basetableref.hpp"
+#include "duckdb/parser/tableref/showref.hpp"
 
 namespace duckdb {
 
@@ -38,6 +39,17 @@ static void StripCatalogFromName(QualifiedName &name, const Identifier &catalog_
 		name.StripCatalog();
 	} else if (name.Catalog().empty() && name.Schema() == catalog_name) {
 		name = QualifiedName(Identifier(), Identifier(), name.Name());
+	}
+}
+
+static void NameDefaultCatalog(ShowRef &show, const Identifier &catalog_name) {
+	if (show.show_type != ShowType::SHOW_FROM) {
+		return;
+	}
+	auto path = show.qualified_name.Path();
+	if (path[0] == catalog_name) {
+		path[0] = ShowRef::DEFAULT_CATALOG;
+		show.qualified_name = QualifiedName::FromPath(std::move(path));
 	}
 }
 
@@ -50,7 +62,8 @@ static void StripUnboundType(LogicalType &type, const Identifier &catalog_name) 
 	type = LogicalType::UNBOUND(std::move(type_expr));
 }
 
-void CatalogNameStripper::StripMacroFunction(MacroFunction &macro, const Identifier &catalog_name) {
+void CatalogNameStripper::StripMacroFunction(MacroFunction &macro, const Identifier &catalog_name,
+                                             bool show_default_catalog) {
 	for (auto &type : macro.types) {
 		StripUnboundType(type, catalog_name);
 	}
@@ -59,9 +72,9 @@ void CatalogNameStripper::StripMacroFunction(MacroFunction &macro, const Identif
 		Strip(*default_param.second, catalog_name);
 	}
 	if (macro.type == MacroType::SCALAR_MACRO) {
-		Strip(*macro.Cast<ScalarMacroFunction>().expression, catalog_name);
+		Strip(*macro.Cast<ScalarMacroFunction>().expression, catalog_name, show_default_catalog);
 	} else if (macro.type == MacroType::TABLE_MACRO) {
-		Strip(*macro.Cast<TableMacroFunction>().query_node, catalog_name);
+		Strip(*macro.Cast<TableMacroFunction>().query_node, catalog_name, show_default_catalog);
 	}
 }
 
@@ -69,7 +82,7 @@ void CatalogNameStripper::Strip(QualifiedName &name, const Identifier &catalog_n
 	StripCatalogFromName(name, catalog_name);
 }
 
-void CatalogNameStripper::Strip(ParsedExpression &expr, const Identifier &catalog_name) {
+void CatalogNameStripper::Strip(ParsedExpression &expr, const Identifier &catalog_name, bool show_default_catalog) {
 	switch (expr.GetExpressionClass()) {
 	case ExpressionClass::COLUMN_REF: {
 		auto &col_ref = expr.Cast<ColumnRefExpression>();
@@ -86,9 +99,9 @@ void CatalogNameStripper::Strip(ParsedExpression &expr, const Identifier &catalo
 	}
 	case ExpressionClass::SUBQUERY: {
 		auto &subquery = expr.Cast<SubqueryExpression>();
-		Strip(*subquery.SubqueryMutable()->node, catalog_name);
+		Strip(*subquery.SubqueryMutable()->node, catalog_name, show_default_catalog);
 		if (subquery.GetChild()) {
-			Strip(*subquery.GetChildMutable(), catalog_name);
+			Strip(*subquery.GetChildMutable(), catalog_name, show_default_catalog);
 		}
 		return;
 	}
@@ -123,7 +136,8 @@ void CatalogNameStripper::Strip(ParsedExpression &expr, const Identifier &catalo
 	default:
 		break;
 	}
-	ParsedExpressionIterator::EnumerateChildren(expr, [&](ParsedExpression &child) { Strip(child, catalog_name); });
+	ParsedExpressionIterator::EnumerateChildren(
+	    expr, [&](ParsedExpression &child) { Strip(child, catalog_name, show_default_catalog); });
 }
 
 void CatalogNameStripper::Strip(TableRef &ref, const Identifier &catalog_name) {
@@ -140,10 +154,13 @@ void CatalogNameStripper::Strip(TableRef &ref, const Identifier &catalog_name) {
 	    });
 }
 
-void CatalogNameStripper::Strip(QueryNode &node, const Identifier &catalog_name) {
+void CatalogNameStripper::Strip(QueryNode &node, const Identifier &catalog_name, bool show_default_catalog) {
 	ParsedExpressionIterator::EnumerateAllQueryNodeChildren(
-	    node, [&](unique_ptr<ParsedExpression> &expr) { Strip(*expr, catalog_name); },
+	    node, [&](unique_ptr<ParsedExpression> &expr) { Strip(*expr, catalog_name, show_default_catalog); },
 	    [&](TableRef &child) {
+		    if (show_default_catalog && child.type == TableReferenceType::SHOW_REF) {
+			    NameDefaultCatalog(child.Cast<ShowRef>(), catalog_name);
+		    }
 		    if (child.type != TableReferenceType::BASE_TABLE) {
 			    return;
 		    }
@@ -159,7 +176,7 @@ void CatalogNameStripper::Strip(QueryNode &node, const Identifier &catalog_name)
 		    }
 		    for (auto &macro : child.cte_map.macros) {
 			    for (auto &function : macro.functions) {
-				    StripMacroFunction(*function, catalog_name);
+				    StripMacroFunction(*function, catalog_name, show_default_catalog);
 			    }
 		    }
 	    });
@@ -229,10 +246,10 @@ void CatalogNameStripper::Strip(AlterInfo &info, const Identifier &catalog_name)
 	info.SetQualifiedName(std::move(name));
 }
 
-void CatalogNameStripper::Strip(SQLStatement &statement, const Identifier &catalog_name) {
+void CatalogNameStripper::Strip(SQLStatement &statement, const Identifier &catalog_name, bool show_default_catalog) {
 	switch (statement.type) {
 	case StatementType::SELECT_STATEMENT:
-		Strip(*statement.Cast<SelectStatement>().node, catalog_name);
+		Strip(*statement.Cast<SelectStatement>().node, catalog_name, show_default_catalog);
 		break;
 	case StatementType::INSERT_STATEMENT:
 		Strip(*statement.Cast<InsertStatement>().node, catalog_name);
