@@ -1,0 +1,121 @@
+# name: test/sql/catalog/view/view_catalog_alias_column.test
+# description: Test that a view keeps a first name that is spelled like its catalog and is no catalog
+# group: [view]
+
+statement ok
+ATTACH '{TEST_DIR}/view_catalog_alias_column.db' AS db1 (STORAGE_VERSION 'v2.1.0');
+
+statement ok
+CREATE TABLE db1.t(i INTEGER, db1 STRUCT(a STRUCT(b INTEGER)), a STRUCT(b INTEGER));
+
+statement ok
+INSERT INTO db1.t VALUES (1, {'a': {'b': 10}}, {'b': -1}), (2, {'a': {'b': 20}}, {'b': -2});
+
+statement ok
+CREATE TABLE db1.l AS SELECT [{'a': {'b': 5}}] AS l, {'b': -5} AS a;
+
+statement ok
+CREATE TABLE db1.n AS SELECT 'X' AS db1;
+
+statement ok
+CREATE TABLE db1.g AS SELECT 1 AS i, {'a': {'b': 30}} AS s;
+
+statement ok
+CREATE MACRO db1.m(x) AS x + 100;
+
+statement ok
+CREATE MACRO db1.tm() AS TABLE SELECT 40 AS i;
+
+# a column, a table alias, a lambda parameter and a macro parameter with the name of the catalog
+statement ok
+CREATE VIEW db1.v_column AS SELECT db1.a.b AS b FROM db1.t WHERE db1.a.b > 10;
+
+statement ok
+CREATE VIEW db1.v_alias AS SELECT db1.a.b AS b FROM db1.t AS db1, db1.t AS o WHERE db1.i = 1 AND o.i = 2;
+
+statement ok
+CREATE VIEW db1.v_lambda AS SELECT list_transform(l, lambda db1: db1.a.b) AS b FROM db1.g, db1.l;
+
+statement ok
+CREATE VIEW db1.v_parameter AS
+WITH MACRO f(db1) AS db1.a.struct_extract('b') SELECT f({'a': {'b': 6}}) AS b FROM db1.g, db1.l;
+
+# a pattern variable with the name of the catalog, in front of an operator
+statement ok
+CREATE VIEW db1.v_pattern AS
+SELECT b FROM db1.t MATCH_RECOGNIZE (
+    ORDER BY i MEASURES db1.a.b * 1 AS b ONE ROW PER MATCH PATTERN (db1 y) DEFINE db1 AS true, y AS true);
+
+# a call on a column with the name of the catalog
+statement ok
+CREATE VIEW db1.v_call AS SELECT db1.a.struct_extract('b') AS b FROM db1.t WHERE i = 1;
+
+statement error
+CREATE VIEW db1.v_lower AS SELECT db1.lower() AS l FROM db1.n;
+----
+Scalar Function with name lower does not exist
+
+# names that the binder reads as the catalog
+statement ok
+CREATE VIEW db1.v_catalog AS
+SELECT db1.g.i, db1.main.g.s.a.b AS b, db1.m(db1.g.i) AS m, db1.main.g AS r, f.i AS f, db1.g.i.ifnull(0) AS n
+FROM db1.main.g, db1.tm() AS f WHERE db1.g.i = 1;
+
+# a window function and a table function are never a call on a column and lose the catalog as before
+statement ok
+CREATE VIEW db1.v_system AS
+SELECT db1.a.b AS b, db1.main.row_number() OVER () AS w FROM db1.t, db1.main.generate_series(1, 1) WHERE i = 1;
+
+# a view below the view that has a column of the catalog's name where the view names the catalog
+statement ok
+CREATE VIEW db1.v_nested AS SELECT db1.v_column.b AS b FROM db1.v_column;
+
+statement ok
+CREATE VIEW db1.v_match AS
+SELECT b FROM db1.g MATCH_RECOGNIZE (
+    PARTITION BY db1.g.i ORDER BY db1.g.i MEASURES count(*) AS b ONE ROW PER MATCH PATTERN (y+) DEFINE y AS true);
+
+statement ok
+CREATE VIEW db1.v_key AS
+WITH RECURSIVE r(k, b) USING KEY (k) AS (
+    SELECT db1.g.i, db1.g.i FROM db1.g UNION SELECT r.k, r.b + 1 FROM r WHERE r.b < 3) SELECT b FROM r;
+
+# a query that is not bound keeps its names
+statement ok
+CREATE VIEW db1.v_deferred WITH (DEFER_BINDING) AS SELECT db1.g.i, db1.m(1) AS m FROM db1.g;
+
+query II
+SELECT view_name, regexp_extract_all(sql, '[a-z0-9_]+(\.[a-z0-9_]+)+') FROM duckdb_views()
+WHERE database_name='db1' ORDER BY view_name;
+----
+v_alias	[db1.a.b, db1.i, o.i]
+v_call	[db1.a.struct_extract]
+v_catalog	[g.i, main.g.s.a.b, g.i, main.g, f.i, g.i, main.g, g.i]
+v_column	[db1.a.b, db1.a.b]
+v_deferred	[db1.g.i, db1.m]
+v_key	[g.i, g.i, r.k, r.b, r.b]
+v_lambda	[db1.a.b]
+v_match	[g.i, g.i]
+v_nested	[v_column.b]
+v_parameter	[db1.a.struct_extract]
+v_pattern	[db1.a.b]
+v_system	[db1.a.b, main.row_number, main.generate_series]
+
+statement ok
+DETACH db1;
+
+statement ok
+ATTACH '{TEST_DIR}/view_catalog_alias_column.db' AS db2;
+
+query IIIIIII
+SELECT (SELECT b FROM db2.v_column), (SELECT b FROM db2.v_alias), (SELECT b FROM db2.v_lambda),
+       (SELECT b FROM db2.v_parameter), (SELECT b FROM db2.v_pattern), (SELECT b FROM db2.v_call),
+       (SELECT b FROM db2.v_nested);
+----
+20	-1	[5]	6	-1	10	20
+
+query IIIIIIIII
+SELECT i, b, m, r.i, f, n, (SELECT b FROM db2.v_match), (SELECT b FROM db2.v_key), (SELECT b + w FROM db2.v_system)
+FROM db2.v_catalog;
+----
+1	30	101	1	40	1	1	3	11
