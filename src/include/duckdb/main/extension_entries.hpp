@@ -1563,11 +1563,9 @@ static constexpr ExtensionEntry EXTENSION_EXTERNAL_RESOURCE_TYPES[] = {
 // Note: these are currently hardcoded in scripts/generate_extensions_function.py
 // TODO: automate by passing though to script via duckdb
 static constexpr ExtensionEntry EXTENSION_COPY_FUNCTIONS[] = {
-    {"parquet", "parquet"},
-    {"json", "json"},
-    {"geojson", "json"},
-    {"avro", "avro"},
-    {"iceberg", "iceberg"}}; // END_OF_EXTENSION_COPY_FUNCTIONS
+    {"parquet", "parquet"}, {"json", "json"},
+    {"geojson", "json"},    {"avro", "avro"},
+    {"iceberg", "iceberg"}, {"postgres_binary", "postgres_scanner"}}; // END_OF_EXTENSION_COPY_FUNCTIONS
 
 // Note: these are currently hardcoded in scripts/generate_extensions_function.py
 // TODO: automate by passing though to script via duckdb
