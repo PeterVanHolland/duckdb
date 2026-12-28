@@ -57,6 +57,8 @@ public:
 		QualifiedName name;
 		//! The receiver of a dot-call, prepended to the arguments
 		unique_ptr<ParsedExpression> receiver;
+		//! Whether the call resolves the same way with the name a view stores without the catalog
+		bool leading_catalog = true;
 	};
 
 private:
@@ -77,6 +79,8 @@ private:
 	bool TableNameExists(const Identifier &table_name);
 	//! Whether the name is a lambda parameter of an enclosing lambda (while qualifying or binding its body)
 	bool IsActiveLambdaParameter(const Identifier &name);
+	//! The function that a lone qualifier naming a lambda parameter calls on that parameter
+	optional_ptr<CatalogEntry> FindLambdaDotCall(const QualifiedName &name, const EntryLookupInfo &function_lookup);
 	optional_ptr<CatalogEntry> ResolveFunction(const FunctionExpression &function, FunctionQualification &result);
 
 	unique_ptr<ParsedExpression> QualifyColumnNameInternal(const ColumnRefExpression &col_ref, ErrorData &error);

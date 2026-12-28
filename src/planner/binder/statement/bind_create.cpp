@@ -381,13 +381,15 @@ void Binder::BindView(ClientContext &context, const SelectStatement &stmt, const
 	result_names = query_node.names;
 }
 
-//! Collects the names of the CTEs of a query, of its subqueries and of the macros of its WITH clauses
-static void CollectCTENames(QueryNode &query, identifier_set_t &cte_names) {
+//! Collects the names of the CTEs and of the WITH macros of a query, of its subqueries and of the macro bodies
+static void CollectCTENames(QueryNode &query, identifier_set_t &cte_names, identifier_set_t &macro_names,
+                            identifier_set_t &table_macro_names) {
 	std::function<void(QueryNode &)> collect = [&](QueryNode &node) {
 		for (auto &cte : node.cte_map.map) {
 			cte_names.insert(cte.first);
 		}
 		for (auto &macro : node.cte_map.macros) {
+			(macro.IsTableMacro() ? table_macro_names : macro_names).insert(macro.name);
 			for (auto &function : macro.functions) {
 				for (auto &parameter : function->default_parameters) {
 					ParsedExpressionIterator::EnumerateQueryNodes(*parameter.second, collect);
@@ -407,9 +409,13 @@ static void CollectCTENames(QueryNode &query, identifier_set_t &cte_names) {
 
 //! Binds the query of the view and strips the candidates whose first name the binder took as the catalog
 static void StripBoundLeadingCatalogs(ClientContext &context, CreateViewInfo &base,
-                                      vector<reference<ParsedExpression>> &candidates) {
+                                      vector<reference<ParsedExpression>> &candidates,
+                                      const CatalogNameStripper::unqualified_function_t &unqualified_function) {
 	auto &view_name = base.GetQualifiedName();
 	LeadingCatalogs leading_catalogs;
+	leading_catalogs.function_name = [&](const QualifiedName &name) {
+		return CatalogNameStripper::StripFunctionName(name, view_name.Catalog(), unqualified_function);
+	};
 	vector<QueryLocation> locations;
 	for (auto &candidate : candidates) {
 		auto &expr = candidate.get();
@@ -442,7 +448,7 @@ static void StripBoundLeadingCatalogs(ClientContext &context, CreateViewInfo &ba
 		// a column reference needs a record, a function only loses to a record of a call on a column
 		bool column = expr.GetExpressionClass() == ExpressionClass::COLUMN_REF;
 		if (bound && (column ? resolved && catalog : !resolved || catalog)) {
-			CatalogNameStripper::StripLeadingCatalog(expr, view_name.Catalog());
+			CatalogNameStripper::StripLeadingCatalog(expr, view_name.Catalog(), unqualified_function);
 		}
 	}
 }
@@ -454,10 +460,29 @@ void Binder::BindCreateViewInfo(Catalog &catalog, CreateViewInfo &base) {
 	auto &view_catalog = base.GetQualifiedName().Catalog();
 	if (base.query && !view_catalog.empty()) {
 		identifier_set_t cte_names;
-		CollectCTENames(*base.query->node, cte_names);
+		identifier_set_t macro_names;
+		identifier_set_t table_macro_names;
+		CollectCTENames(*base.query->node, cte_names, macro_names, table_macro_names);
 		CatalogEntryRetriever retriever(context);
 		retriever.SetSearchPath(GetSearchPath(catalog, base.GetQualifiedName().SchemaPath(), true));
-		// the name alone could refer to a CTE of that name, the schema stands in for the catalog where it can
+		// the schema of the entry of the view's catalog stands in for the catalog where it can
+		auto schema_name = [&](CatalogType type, const QualifiedName &name) {
+			EntryLookupInfo lookup(type, QualifiedName(view_catalog, Identifier(), name.Name()));
+			auto entry = retriever.GetEntry(lookup, OnEntryNotFound::RETURN_NULL);
+			if (!entry) {
+				return name;
+			}
+			auto result = entry->ParentSchema().GetQualifiedName(name.Name());
+			result.StripCatalog();
+			auto &schema = result.Path().front();
+			bool recurring = type == CatalogType::TABLE_ENTRY && result.Schema() == "recurring";
+			if (recurring || Catalog::GetCatalogEntry(retriever, schema)) {
+				// read as the recurring table of a CTE or as an entry of that database
+				return name;
+			}
+			return result;
+		};
+		// the name alone could refer to a CTE of that name
 		CatalogNameStripper::unqualified_table_t table_name = [&](const BaseTableRef &ref) {
 			auto &name = ref.GetQualifiedName();
 			if (cte_names.count(name.Name()) == 0) {
@@ -467,19 +492,16 @@ void Binder::BindCreateViewInfo(Catalog &catalog, CreateViewInfo &base) {
 				// the lookup finds the table as it is now
 				return name;
 			}
-			EntryLookupInfo lookup(CatalogType::TABLE_ENTRY, QualifiedName(view_catalog, Identifier(), name.Name()));
-			auto entry = retriever.GetEntry(lookup, OnEntryNotFound::RETURN_NULL);
-			if (!entry) {
-				return name;
+			return schema_name(CatalogType::TABLE_ENTRY, name);
+		};
+		// the name alone could refer to a WITH macro of that name
+		CatalogNameStripper::unqualified_function_t function_name = [&](const QualifiedName &name,
+		                                                                bool table_function) {
+			if ((table_function ? table_macro_names : macro_names).count(name.Name()) == 0) {
+				return QualifiedName(name.Name());
 			}
-			auto schema_name = entry->ParentSchema().GetQualifiedName(name.Name());
-			schema_name.StripCatalog();
-			auto &schema = schema_name.Path().front();
-			if (schema_name.Schema() == "recurring" || Catalog::GetCatalogEntry(retriever, schema)) {
-				// read as the recurring table of a CTE or as a table of that database
-				return name;
-			}
-			return schema_name;
+			auto type = table_function ? CatalogType::TABLE_FUNCTION_ENTRY : CatalogType::SCALAR_FUNCTION_ENTRY;
+			return schema_name(type, name);
 		};
 		// the first name of a column or function stays as written until the binder took it as the catalog
 		vector<reference<ParsedExpression>> candidates;
@@ -487,9 +509,9 @@ void Binder::BindCreateViewInfo(Catalog &catalog, CreateViewInfo &base) {
 			candidates.push_back(expr);
 			return false;
 		};
-		CatalogNameStripper::Strip(*base.query->node, view_catalog, table_name, as_written);
+		CatalogNameStripper::Strip(*base.query->node, view_catalog, table_name, as_written, function_name);
 		if (base.binding_mode != CreateViewBindingMode::SKIP_BINDING && !candidates.empty()) {
-			StripBoundLeadingCatalogs(context, base, candidates);
+			StripBoundLeadingCatalogs(context, base, candidates, function_name);
 		}
 	}
 	if (base.binding_mode == CreateViewBindingMode::SKIP_BINDING) {

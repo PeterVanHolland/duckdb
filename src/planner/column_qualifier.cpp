@@ -273,6 +273,15 @@ bool ColumnQualifier::IsActiveLambdaParameter(const Identifier &name) {
 	return LambdaRefExpression::FindMatchingBinding(lambda_bindings, name) != nullptr;
 }
 
+optional_ptr<CatalogEntry> ColumnQualifier::FindLambdaDotCall(const QualifiedName &name,
+                                                              const EntryLookupInfo &function_lookup) {
+	if (!name.Catalog().empty() || name.Schema().empty() || !IsActiveLambdaParameter(name.Schema())) {
+		return nullptr;
+	}
+	return binder.GetCatalogEntry(Identifier::InvalidCatalog(), Identifier::InvalidSchema(), function_lookup,
+	                              OnEntryNotFound::RETURN_NULL);
+}
+
 optional_ptr<CatalogEntry> ColumnQualifier::ResolveFunction(const FunctionExpression &function,
                                                             FunctionQualification &result) {
 	D_ASSERT(!ExpressionBinder::IsUnnestFunction(function.FunctionName()));
@@ -282,18 +291,13 @@ optional_ptr<CatalogEntry> ColumnQualifier::ResolveFunction(const FunctionExpres
 	                                error_context);
 
 	// a lone qualifier that names a lambda parameter and a search-path function is a dot call on that parameter
-	if (function.GetQualifiedName().Catalog().empty() && !function.GetQualifiedName().Schema().empty() &&
-	    IsActiveLambdaParameter(function.GetQualifiedName().Schema())) {
-		auto func = binder.GetCatalogEntry(Identifier::InvalidCatalog(), Identifier::InvalidSchema(), function_lookup,
-		                                   OnEntryNotFound::RETURN_NULL);
-		if (func) {
-			// leave the parameter as an unqualified column reference - the lambda binding resolves it
-			result.rewritten = true;
-			result.name = QualifiedName(function.GetQualifiedName().Name());
-			result.receiver = make_uniq<ColumnRefExpression>(function.GetQualifiedName().Schema());
-			return func;
-		}
-		// the function is not on the search path - fall through to the catalog and schema interpretation
+	auto dot_call = FindLambdaDotCall(function.GetQualifiedName(), function_lookup);
+	if (dot_call) {
+		// leave the parameter as an unqualified column reference - the lambda binding resolves it
+		result.rewritten = true;
+		result.name = QualifiedName(function.GetQualifiedName().Name());
+		result.receiver = make_uniq<ColumnRefExpression>(function.GetQualifiedName().Schema());
+		return dot_call;
 	}
 
 	// promote a lone qualifier that names an attached database to a catalog, so that "db.f()" is not mistaken for a
@@ -312,6 +316,11 @@ optional_ptr<CatalogEntry> ColumnQualifier::ResolveFunction(const FunctionExpres
 	auto func = binder.GetCatalogEntry(EntryLookupInfo(function_lookup, bound_name), OnEntryNotFound::RETURN_NULL);
 	if (func) {
 		// found the function - we are done
+		QualifiedName stored;
+		if (binder.StoredFunctionName(function, function.GetQualifiedName(), stored)) {
+			// the name that a view stores without the catalog must not read as such a dot call
+			result.leading_catalog = !FindLambdaDotCall(stored, function_lookup);
+		}
 		return func;
 	}
 	// not a table function - check if the schema is set
@@ -362,7 +371,7 @@ optional_ptr<CatalogEntry> ColumnQualifier::QualifyFunction(const FunctionExpres
 	FunctionQualification qualification;
 	auto func = ResolveFunction(function, qualification);
 	if (func) {
-		binder.RecordLeadingCatalog(function, !qualification.receiver);
+		binder.RecordLeadingCatalog(function, !qualification.receiver && qualification.leading_catalog);
 	}
 	if (qualification.rewritten) {
 		qualified = unique_ptr_cast<ParsedExpression, FunctionExpression>(function.Copy());
@@ -375,7 +384,7 @@ optional_ptr<CatalogEntry> ColumnQualifier::QualifyFunction(FunctionExpression &
 	FunctionQualification qualification;
 	auto func = ResolveFunction(function, qualification);
 	if (func) {
-		binder.RecordLeadingCatalog(function, !qualification.receiver);
+		binder.RecordLeadingCatalog(function, !qualification.receiver && qualification.leading_catalog);
 	}
 	if (qualification.rewritten) {
 		ApplyFunctionQualification(function, qualification);

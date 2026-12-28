@@ -99,6 +99,7 @@ set(TEST_API_OBJECTS
     test_dialect_extension.cpp
     test_query_node_copy.cpp
     test_statement_tostring.cpp
+    test_catalog_name_stripper.cpp
     test_grammar_extension.cpp
     test_recovery_rule_overlap.cpp
     test_parser_query_completeness.cpp

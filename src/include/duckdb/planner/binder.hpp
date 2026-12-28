@@ -234,6 +234,8 @@ struct LeadingCatalogs {
 	optional_idx Find(QueryLocation location) const;
 
 	vector<Candidate> candidates;
+	//! Returns the name that is stored for a function without its catalog
+	std::function<QualifiedName(const QualifiedName &name)> function_name;
 };
 
 //! GlobalBinderState is state shared over the ENTIRE query, including subqueries, views, etc
@@ -428,6 +430,8 @@ public:
 	void InheritScopedMacros(Binder &scope);
 	//! Notes for the query of a view whether the first name of the column reference or function is a catalog
 	void RecordLeadingCatalog(const ParsedExpression &expr, bool leading_catalog);
+	//! The name that is stored for a candidate function without its catalog, false for other functions
+	bool StoredFunctionName(const ParsedExpression &expr, const QualifiedName &name, QualifiedName &stored);
 	//! Notes for the query of a view that a reference is folded into an equal one
 	void RecordDuplicate(QueryLocation duplicate, QueryLocation original);
 	//! Hide the macros of enclosing WITH clauses from this binder, e.g. when it binds SQL owned by the catalog

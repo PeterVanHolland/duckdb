@@ -805,6 +805,16 @@ void Binder::RecordLeadingCatalog(const ParsedExpression &expr, bool leading_cat
 	candidate.catalog = candidate.catalog && leading_catalog;
 }
 
+bool Binder::StoredFunctionName(const ParsedExpression &expr, const QualifiedName &name, QualifiedName &stored) {
+	auto &leading_catalogs = global_binder_state->leading_catalogs;
+	if (!leading_catalogs || !leading_catalogs->function_name ||
+	    !leading_catalogs->Find(expr.GetQueryLocation()).IsValid()) {
+		return false;
+	}
+	stored = leading_catalogs->function_name(name);
+	return true;
+}
+
 void Binder::RecordDuplicate(QueryLocation duplicate, QueryLocation original) {
 	auto &leading_catalogs = global_binder_state->leading_catalogs;
 	if (!leading_catalogs) {
