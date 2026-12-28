@@ -39,15 +39,14 @@ shared_ptr<CSVBufferHandle> CSVSequentialBufferManager::GetBuffer(const idx_t po
 	shared_ptr<CSVBufferHandle> handle;
 	{
 		lock_guard<mutex> parallel_lock(main_mutex);
-		if (pos == 0 && done && cached_buffers.empty()) {
+		if (pos == 0 && (cached_buffers.empty() || !cached_buffers[0])) {
 			if (is_pipe) {
 				throw InvalidInputException("Recursive CTEs are not allowed when using piped csv files");
 			}
 			// This is a recursive CTE, we have to reset out whole buffer
-			done = false;
-			file_handle->Reset();
-			Initialize();
+			ResetBufferManager();
 		}
+		ReleaseBehindSingleScanner(pos);
 		while (pos >= cached_buffers.size()) {
 			if (done) {
 				return nullptr;
@@ -61,6 +60,13 @@ shared_ptr<CSVBufferHandle> CSVSequentialBufferManager::GetBuffer(const idx_t po
 	}
 	RememberBufferEnd(pos, *handle);
 	return handle;
+}
+
+void CSVSequentialBufferManager::ReleaseBehindSingleScanner(const idx_t pos) {
+	if (single_scanner && pos >= 2) {
+		// a single scanner never returns to the buffers behind the one before this one
+		ReleaseBufferInternal(pos - 2);
+	}
 }
 
 void CSVSequentialBufferManager::UnpinPrevious(const idx_t pos) {
@@ -81,6 +87,7 @@ CSVBufferResidency CSVSequentialBufferManager::GetBufferResidency(const idx_t po
 		if (!cached_buffers[pos]->IsInMemory()) {
 			return CSVBufferResidency::NEEDS_LOAD;
 		}
+		ReleaseBehindSingleScanner(pos);
 		UnpinPrevious(pos);
 		handle = cached_buffers[pos]->Pin(*file_handle);
 		return CSVBufferResidency::IN_MEMORY;
@@ -96,11 +103,14 @@ CSVBufferResidency CSVSequentialBufferManager::GetBufferResidency(const idx_t po
 
 void CSVSequentialBufferManager::ResetBuffer(const idx_t buffer_idx) {
 	lock_guard<mutex> parallel_lock(main_mutex);
-	if (buffer_idx >= cached_buffers.size()) {
+	ReleaseBufferInternal(buffer_idx);
+}
+
+void CSVSequentialBufferManager::ReleaseBufferInternal(const idx_t buffer_idx) {
+	if (buffer_idx >= cached_buffers.size() || !cached_buffers[buffer_idx]) {
 		// Nothing to reset
 		return;
 	}
-	D_ASSERT(cached_buffers[buffer_idx]);
 	if (buffer_idx == 0 && cached_buffers.size() > 1) {
 		cached_buffers[buffer_idx].reset();
 		idx_t cur_buffer = buffer_idx + 1;
@@ -129,6 +139,11 @@ void CSVSequentialBufferManager::ResetBuffer(const idx_t buffer_idx) {
 		reset_when_possible.erase(cur_buffer);
 		cur_buffer++;
 	}
+}
+
+void CSVSequentialBufferManager::SetSingleScanner(const bool single_scanner_p) {
+	lock_guard<mutex> parallel_lock(main_mutex);
+	single_scanner = single_scanner_p;
 }
 
 bool CSVSequentialBufferManager::Done() const {
