@@ -13,11 +13,11 @@ statement ok
 COPY (SELECT encode(repeat('1234;7' || chr(13) || chr(10), 512) || '5;6' || chr(13) || chr(10) || 'x;9' || chr(13) ||
     chr(10) || '8;9' || chr(13) || chr(10))) TO '{TEST_DIR}/cast_error_last_range.csv' (FORMAT BLOB)
 
-foreach options strict_mode=false strict_mode=true strict_mode=false,parallel=false
+foreach options new_line=['\n','\r','\r\n'],escape_mode='anywhere',column_count_mismatch='truncate',unescaped_quote='ignore',unterminated_quote='value' new_line='\r\n' new_line=['\n','\r','\r\n'],escape_mode='anywhere',column_count_mismatch='truncate',unescaped_quote='ignore',unterminated_quote='value',parallel=false
 
 statement error
 SELECT count(a) FROM read_csv('{TEST_DIR}/cast_error_last_range.csv', auto_detect=false, delim=';', quote='"',
-    escape='"', new_line='\r\n', header=false, columns={'a': 'INTEGER', 'b': 'INTEGER'}, buffer_size=4096, {options})
+    escape='"', header=false, columns={'a': 'INTEGER', 'b': 'INTEGER'}, buffer_size=4096, {options})
 ----
 CSV Error on Line: 514
 
@@ -48,11 +48,11 @@ statement ok
 COPY (SELECT encode(repeat('1234;7' || chr(10), 585) || '5;6' || chr(10) || '9' || chr(10) || '8;9' || chr(10)))
     TO '{TEST_DIR}/short_row_last_range.csv' (FORMAT BLOB)
 
-foreach options strict_mode=false strict_mode=true strict_mode=false,parallel=false
+foreach options new_line=['\n','\r','\r\n'],escape_mode='anywhere',column_count_mismatch='truncate',unescaped_quote='ignore',unterminated_quote='value' new_line='\n' new_line=['\n','\r','\r\n'],escape_mode='anywhere',column_count_mismatch='truncate',unescaped_quote='ignore',unterminated_quote='value',parallel=false
 
 statement error
 SELECT count(*) FROM read_csv('{TEST_DIR}/short_row_last_range.csv', auto_detect=false, delim=';', quote='"',
-    escape='"', new_line='\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size=4096, {options})
+    escape='"', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size=4096, {options})
 ----
 CSV Error on Line: 587
 
@@ -84,8 +84,9 @@ COPY (SELECT encode(repeat('1234;7' || chr(13) || chr(10), 262144) || '5;6' || c
 
 statement error
 SELECT count(a) FROM read_csv('{TEST_DIR}/cast_error_last_range_large.csv', auto_detect=false, delim=';', quote='"',
-    escape='"', new_line='\r\n', header=false, columns={'a': 'INTEGER', 'b': 'INTEGER'}, buffer_size=2097152,
-    max_line_size=4096, strict_mode=false)
+    escape='"', new_line=['\n', '\r', '\r\n'], header=false, columns={'a': 'INTEGER', 'b': 'INTEGER'},
+    buffer_size=2097152, max_line_size=4096, escape_mode='anywhere', column_count_mismatch='truncate',
+    unescaped_quote='ignore', unterminated_quote='value')
 ----
 CSV Error on Line: 262146
 
@@ -110,12 +111,12 @@ statement ok
 COPY (SELECT encode(repeat('1234;7' || chr(13) || chr(10), 511) || '5;"67890123' || chr(13) || chr(10) || 'x'))
     TO '{TEST_DIR}/open_quote_last_range.csv' (FORMAT BLOB)
 
-foreach options strict_mode=false strict_mode=false,parallel=false
+foreach options new_line=['\n','\r','\r\n'],escape_mode='anywhere',column_count_mismatch='truncate',unescaped_quote='ignore',unterminated_quote='value' new_line=['\n','\r','\r\n'],escape_mode='anywhere',column_count_mismatch='truncate',unescaped_quote='ignore',unterminated_quote='value',parallel=false
 
 query II
-SELECT count(*), count(*) FILTER (a = '5' AND b = '67890123' || chr(13) || chr(10))
+SELECT count(*), count(*) FILTER (a = '5' AND b = '67890123' || chr(13) || chr(10) || 'x')
 FROM read_csv('{TEST_DIR}/open_quote_last_range.csv', auto_detect=false, delim=';', quote='"', escape='"',
-    new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size=4096, {options})
+    header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size=4096, {options})
 ----
 512	1
 
