@@ -2610,8 +2610,12 @@ void StringValueScanner::SetStart() {
 			if (!SkipUntilState(unquoted_start, CSVState::RECORD_SEPARATOR, iterator, mock, exact_start, end_states)) {
 				const idx_t range_end = iterator.GetEndPos();
 				const bool at_buffer_end = range_end == cur_buffer_handle->actual_size;
+				// the row behind a line feed that is a row end of its own is the next scanner's
+				const auto &rules = state_machine->state_machine_options;
+				const bool next_scanner_reads_row = rules.LineFeedEndsRecord() || rules.LineRecords();
 				// a range of the maximum line size without a row end but a carriage return as its last byte is one row
-				if (!end_states.IsCarriageReturn() || (!at_buffer_end && buffer_handle_ptr[range_end] != '\n') ||
+				if (next_scanner_reads_row || !end_states.IsCarriageReturn() ||
+				    (!at_buffer_end && buffer_handle_ptr[range_end] != '\n') ||
 				    range_size < state_machine->options.maximum_line_size.GetValue()) {
 					iterator.CheckIfDone();
 				} else if (at_buffer_end) {

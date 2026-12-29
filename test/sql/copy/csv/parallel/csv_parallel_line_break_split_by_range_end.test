@@ -25,6 +25,16 @@ COPY (SELECT ('1;a' || getvariable('crlf') || '2;bc' || getvariable('crlf') || '
     '4;x"' || getvariable('crlf') || '5;y' || getvariable('crlf'))::BLOB)
     TO '{TEST_DIR}/quoted_line_break_at_range_end.csv' (FORMAT BLOB)
 
+# the third row starts with the second range, the line feed behind that range ends a row by itself
+statement ok
+COPY (SELECT ('1;a' || chr(10) || '2;abc' || chr(10) || '3;abcdefg' || getvariable('crlf') || '4;jklmn' ||
+    getvariable('crlf'))::BLOB) TO '{TEST_DIR}/unlike_line_ends.csv' (FORMAT BLOB)
+
+# a comment of 14 bytes ends with the carriage return at the end of the second range
+statement ok
+COPY (SELECT ('1;a' || getvariable('crlf') || '#' || repeat('c', 13) || getvariable('crlf') || '4;jklmn' ||
+    getvariable('crlf'))::BLOB) TO '{TEST_DIR}/comment_over_range.csv' (FORMAT BLOB)
+
 # every range from the second on is a line feed, eight bytes of a row and its carriage return
 statement ok
 COPY (SELECT ('1;abcdefg' || getvariable('crlf') || string_agg(i || ';abcdef', getvariable('crlf') ORDER BY i) ||
@@ -77,6 +87,27 @@ FROM read_csv('{TEST_DIR}/rows_fill_ranges.csv', auto_detect=false, delim=';', q
     parallel={parallel})
 ----
 9	1,2,3,4,5,6,7,8,9
+
+# the scanner of the third range reads the row behind the line feed
+query II
+SELECT count(*), string_agg(a, ',' ORDER BY a)
+FROM read_csv('{TEST_DIR}/unlike_line_ends.csv', auto_detect=false, delim=';', quote='', escape='',
+    new_line=['\n', '\r\n'], header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, max_line_size=10,
+    buffer_size={buffer_size}, parallel={parallel})
+----
+4	1,2,3,4
+
+foreach unterminated_quote error null_at_line_end
+
+query II
+SELECT count(*), string_agg(a, ',' ORDER BY a)
+FROM read_csv('{TEST_DIR}/comment_over_range.csv', auto_detect=false, delim=';', quote='"', escape='"',
+    comment='#', new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, max_line_size=10,
+    buffer_size={buffer_size}, unterminated_quote='{unterminated_quote}', parallel={parallel})
+----
+2	1,4
+
+endloop
 
 endloop
 
