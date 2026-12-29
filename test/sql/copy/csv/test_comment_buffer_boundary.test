@@ -155,6 +155,21 @@ SELECT * FROM read_csv('{DATA_DIR}/csv/buffer_boundary/quoted_value_comment.csv'
 
 endloop
 
+# quotes inside the values in front of a comment and behind a line that is no row
+loop buffer_size 11 46
+
+query II
+SELECT * FROM read_csv('{DATA_DIR}/csv/buffer_boundary/embedded_quotes_comment.csv', auto_detect=false, delim=';',
+    comment='#', quote='"', escape='', new_line='\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'},
+    embedded_quotes='toggle', max_line_size=11, buffer_size={buffer_size}, parallel=false)
+----
+dee	f
+a	b"c
+gh	i
+jkl	m
+
+endloop
+
 # a line that is dropped for the spaces in front of its comment leaves nothing in the next row
 query II
 SELECT * FROM read_csv('{DATA_DIR}/csv/buffer_boundary/dropped_row.csv', auto_detect=false, delim=';',
@@ -240,5 +255,253 @@ SELECT * FROM read_csv('{DATA_DIR}/csv/buffer_boundary/cast_error_last_value.csv
     max_line_size=6, buffer_size={buffer_size}, parallel=false)
 ----
 Could not convert string "xy" to 'BIGINT'
+
+endloop
+
+# skip counts a line with a comment that crosses a buffer boundary
+loop buffer_size 8 23
+
+query II
+SELECT * FROM read_csv('{DATA_DIR}/csv/buffer_boundary/skip_comment.csv', auto_detect=false, delim=';',
+    comment='#', quote='', escape='', new_line='\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'},
+    max_line_size=8, buffer_size={buffer_size}, parallel=false, skip=1, null_padding=true)
+----
+ay	NULL
+b	c
+d	e
+
+statement error
+SELECT * FROM read_csv('{DATA_DIR}/csv/buffer_boundary/skip_comment.csv', auto_detect=false, delim=';',
+    comment='#', quote='', escape='', new_line='\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'},
+    max_line_size=8, buffer_size={buffer_size}, parallel=false, skip=1)
+----
+Expected Number of Columns: 2 Found: 1
+
+foreach null_padding true false
+
+query II
+SELECT * FROM read_csv('{DATA_DIR}/csv/buffer_boundary/skip_comment.csv', auto_detect=false, delim=';',
+    comment='#', quote='', escape='', new_line='\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'},
+    max_line_size=8, buffer_size={buffer_size}, parallel=false, skip=2, null_padding={null_padding})
+----
+b	c
+d	e
+
+query II
+SELECT * FROM read_csv('{DATA_DIR}/csv/buffer_boundary/skip_comment.csv', auto_detect=false, delim=';',
+    comment='#', quote='', escape='', new_line='\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'},
+    max_line_size=8, buffer_size={buffer_size}, parallel=false, skip=3, null_padding={null_padding})
+----
+d	e
+
+endloop
+
+endloop
+
+# the same with a delimiter of two bytes
+loop buffer_size 8 26
+
+query II
+SELECT * FROM read_csv('{DATA_DIR}/csv/buffer_boundary/skip_comment_two_byte_delimiter.csv', auto_detect=false,
+    delim='||', comment='#', quote='', escape='', new_line='\n', header=false,
+    columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, max_line_size=8, buffer_size={buffer_size}, parallel=false, skip=1,
+    null_padding=true)
+----
+ay	NULL
+b	c
+d	e
+
+statement error
+SELECT * FROM read_csv('{DATA_DIR}/csv/buffer_boundary/skip_comment_two_byte_delimiter.csv', auto_detect=false,
+    delim='||', comment='#', quote='', escape='', new_line='\n', header=false,
+    columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, max_line_size=8, buffer_size={buffer_size}, parallel=false, skip=1)
+----
+Expected Number of Columns: 2 Found: 1
+
+foreach null_padding true false
+
+query II
+SELECT * FROM read_csv('{DATA_DIR}/csv/buffer_boundary/skip_comment_two_byte_delimiter.csv', auto_detect=false,
+    delim='||', comment='#', quote='', escape='', new_line='\n', header=false,
+    columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, max_line_size=8, buffer_size={buffer_size}, parallel=false, skip=2,
+    null_padding={null_padding})
+----
+b	c
+d	e
+
+query II
+SELECT * FROM read_csv('{DATA_DIR}/csv/buffer_boundary/skip_comment_two_byte_delimiter.csv', auto_detect=false,
+    delim='||', comment='#', quote='', escape='', new_line='\n', header=false,
+    columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, max_line_size=8, buffer_size={buffer_size}, parallel=false, skip=3,
+    null_padding={null_padding})
+----
+d	e
+
+endloop
+
+endloop
+
+# the same with carriage return and line feed
+loop buffer_size 9 27
+
+query II
+SELECT * FROM read_csv('{DATA_DIR}/csv/buffer_boundary/skip_comment_crlf.csv', auto_detect=false, delim=';',
+    comment='#', quote='', escape='', new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'},
+    max_line_size=9, buffer_size={buffer_size}, parallel=false, skip=2)
+----
+b	c
+d	e
+
+endloop
+
+# skip counts a line with a comment behind a delimiter
+loop buffer_size 8 23
+
+query II
+SELECT * FROM read_csv('{DATA_DIR}/csv/buffer_boundary/skip_comment_after_delimiter.csv', auto_detect=false,
+    delim=';', comment='#', quote='', escape='', new_line='\n', header=false,
+    columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, max_line_size=8, buffer_size={buffer_size}, parallel=false, skip=2)
+----
+b	c
+d	e
+
+endloop
+
+# a comment line of each kind in front of the header, only the second is a line to skip
+loop buffer_size 8 31
+
+query II
+SELECT * FROM read_csv('{DATA_DIR}/csv/buffer_boundary/skip_comment_header.csv', auto_detect=false, delim=';',
+    comment='#', quote='', escape='', new_line='\n', header=true, columns={'a': 'VARCHAR', 'b': 'VARCHAR'},
+    max_line_size=8, buffer_size={buffer_size}, parallel=false, skip=1)
+----
+b	c
+d	e
+
+endloop
+
+# a comment behind the only value of a padded line
+loop buffer_size 14 25
+
+query II
+SELECT * FROM read_csv('{DATA_DIR}/csv/buffer_boundary/comment_after_single_value.csv', auto_detect=false,
+    delim=';', comment='#', quote='', escape='', new_line='\n', header=false,
+    columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, max_line_size=14, buffer_size={buffer_size}, parallel=false,
+    null_padding=true)
+----
+p	q
+abcdefghijy	NULL
+b	c
+
+endloop
+
+# the same with a delimiter of two bytes
+loop buffer_size 14 27
+
+query II
+SELECT * FROM read_csv('{DATA_DIR}/csv/buffer_boundary/comment_after_single_value_two_byte_delimiter.csv',
+    auto_detect=false, delim='||', comment='#', quote='', escape='', new_line='\n', header=false,
+    columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, max_line_size=14, buffer_size={buffer_size}, parallel=false,
+    null_padding=true)
+----
+p	q
+abcdefghijy	NULL
+b	c
+
+endloop
+
+# the sniffer counts the lines in front of the header as skip does
+loop buffer_size 16 46
+
+query II
+SELECT * FROM read_csv('{DATA_DIR}/csv/buffer_boundary/notes_comment.csv', delim=';', comment='#', quote='',
+    escape='', new_line='\n', buffer_size={buffer_size}, parallel=false)
+----
+1	2
+3	4
+
+query II
+SELECT * FROM read_csv('{DATA_DIR}/csv/buffer_boundary/notes_comment_two_byte_delimiter.csv', delim='||',
+    comment='#', quote='', escape='', new_line='\n', buffer_size={buffer_size}, parallel=false)
+----
+1	2
+3	4
+
+endloop
+
+# the same with carriage return and line feed
+loop buffer_size 17 52
+
+query II
+SELECT * FROM read_csv('{DATA_DIR}/csv/buffer_boundary/notes_comment_crlf.csv', delim=';', comment='#', quote='',
+    escape='', new_line='\r\n', buffer_size={buffer_size}, parallel=false)
+----
+1	2
+3	4
+
+query II
+SELECT * FROM read_csv('{DATA_DIR}/csv/buffer_boundary/notes_comment_two_byte_delimiter_crlf.csv', delim='||',
+    comment='#', quote='', escape='', new_line='\r\n', buffer_size={buffer_size}, parallel=false)
+----
+1	2
+3	4
+
+endloop
+
+# the note with the comment directly in front of the header
+loop buffer_size 16 40
+
+query II
+SELECT * FROM read_csv('{DATA_DIR}/csv/buffer_boundary/notes_comment_last.csv', delim=';', comment='#', quote='',
+    escape='', new_line='\n', buffer_size={buffer_size}, parallel=false)
+----
+1	2
+3	4
+
+query II
+SELECT * FROM read_csv('{DATA_DIR}/csv/buffer_boundary/notes_comment_last_two_byte_delimiter.csv', delim='||',
+    comment='#', quote='', escape='', new_line='\n', buffer_size={buffer_size}, parallel=false)
+----
+1	2
+3	4
+
+endloop
+
+# the same with carriage return and line feed
+loop buffer_size 17 45
+
+query II
+SELECT * FROM read_csv('{DATA_DIR}/csv/buffer_boundary/notes_comment_last_crlf.csv', delim=';', comment='#',
+    quote='', escape='', new_line='\r\n', buffer_size={buffer_size}, parallel=false)
+----
+1	2
+3	4
+
+query II
+SELECT * FROM read_csv('{DATA_DIR}/csv/buffer_boundary/notes_comment_last_two_byte_delimiter_crlf.csv', delim='||',
+    comment='#', quote='', escape='', new_line='\r\n', buffer_size={buffer_size}, parallel=false)
+----
+1	2
+3	4
+
+endloop
+
+# a quoted value and a space in front of a comment, with one scanner and with the parallel reader
+statement ok
+COPY (SELECT (repeat('aa;b' || chr(10), 3) || '43;"bcd" #' || chr(10) || '8;9' || chr(10))::BLOB)
+TO '{TEST_DIR}/quoted_value_space_comment.csv' (FORMAT BLOB)
+
+loop buffer_size 17 27
+
+foreach parallel true false
+
+query II
+SELECT count(*), max(b) FILTER (a = '43') FROM read_csv('{TEST_DIR}/quoted_value_space_comment.csv',
+    auto_detect=false, delim=';', comment='#', quote='"', escape='"', new_line='\n', header=false,
+    columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size={buffer_size}, parallel={parallel})
+----
+5	bcd
+
+endloop
 
 endloop
