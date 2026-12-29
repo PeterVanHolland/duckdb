@@ -32,6 +32,7 @@
 #include "duckdb/parser/statement/select_statement.hpp"
 #include "duckdb/parser/statement/update_statement.hpp"
 #include "duckdb/parser/tableref/basetableref.hpp"
+#include "duckdb/parser/tableref/showref.hpp"
 #include "duckdb/parser/tableref/table_function_ref.hpp"
 
 namespace duckdb {
@@ -58,6 +59,14 @@ static QualifiedName StrippedName(CatalogType type, const QualifiedName &qualifi
 
 static void StripCatalogFromTable(TableRef &ref, const Identifier &catalog_name,
                                   const CatalogNameStripper::entry_name_t &entry_name) {
+	if (ref.type == TableReferenceType::SHOW_REF && entry_name) {
+		auto &show = ref.Cast<ShowRef>();
+		// the name of a table is printed in place of the query that describes it
+		if (show.show_type == ShowType::SHOW) {
+			show.qualified_name = entry_name(CatalogType::TABLE_ENTRY, show.qualified_name, nullptr);
+		}
+		return;
+	}
 	if (ref.type != TableReferenceType::BASE_TABLE) {
 		return;
 	}
