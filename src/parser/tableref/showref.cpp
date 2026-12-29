@@ -10,11 +10,11 @@ string ShowRef::ToString() const {
 	string result;
 	if (show_type == ShowType::SHOW) {
 		result += "SHOW ";
-		if (!GetTableName().empty()) {
-			// "SHOW name" / "SHOW schema.table" keeps a describe fallback query, but its canonical form is the name
+		if (!GetTableName().empty() && (!query || qualified_name.Path().size() > 1)) {
+			// "SHOW schema.table" keeps a describe query, but its canonical form is the name
 			result += qualified_name.ToString();
 		} else if (query) {
-			// "SHOW (SELECT ...)"
+			// "SHOW (SELECT ...)", a name without a schema would be parsed without its query
 			result += "(" + query->ToString() + ")";
 		}
 		return result;
