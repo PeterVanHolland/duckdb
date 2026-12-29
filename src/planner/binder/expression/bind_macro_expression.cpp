@@ -225,6 +225,9 @@ MacroFunction &ExpressionBinder::UnfoldMacroExpression(const FunctionExpression 
 	{
 		macro_binding = new_macro_binding.get();
 		auto dummy_binder = Binder::CreateBinder(context);
+		dummy_binder->entry_retriever.Inherit(binder.entry_retriever);
+		// the lookups of the qualification are no dependencies of the caller
+		dummy_binder->SetCatalogLookupCallback(nullptr);
 		// a method call in the body may name a WITH clause macro
 		dummy_binder->InheritScopedMacros(binder);
 		dummy_binder->macro_binding = new_macro_binding.get();

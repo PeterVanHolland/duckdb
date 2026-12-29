@@ -1,0 +1,153 @@
+# name: test/sql/catalog/view/view_schema_named_like_catalog.test
+# description: A view reads the entries of a schema that has the name of its catalog
+# group: [view]
+
+statement ok
+ATTACH '{TEST_DIR}/view_schema_named_like_catalog.db' AS sales (STORAGE_VERSION 'latest');
+
+foreach schema sales sales.europe sales.europe.west
+
+statement ok
+CREATE SCHEMA sales.{schema};
+
+statement ok
+CREATE TABLE sales.{schema}.orders AS SELECT 1 AS i;
+
+statement ok
+CREATE MACRO sales.{schema}.m() AS 1;
+
+statement ok
+CREATE MACRO sales.{schema}.total(x) AS sum(x);
+
+statement ok
+CREATE MACRO sales.{schema}.tm() AS TABLE SELECT 1 AS i;
+
+statement ok
+CREATE TYPE sales.{schema}.mood AS ENUM ('a');
+
+endloop
+
+statement ok
+CREATE VIEW sales.v AS
+SELECT sales.sales.orders.i, sales.sales.m(), sales.sales.total(t.i) OVER () AS w, 'a'::sales.sales.mood AS mood
+FROM sales.sales.orders, sales.sales.tm() t;
+
+statement ok
+CREATE VIEW sales.nested AS
+SELECT orders.i, sales.sales.europe.m(), sales.sales.europe.total(t.i) OVER () AS w,
+    'a'::sales.sales.europe.mood AS mood
+FROM sales.sales.europe.orders, sales.sales.europe.tm() t;
+
+statement ok
+CREATE VIEW sales.deep AS SELECT i, sales.sales.europe.west.m() AS m FROM sales.sales.europe.west.orders;
+
+statement ok
+CREATE VIEW sales.sales.v AS
+WITH MACRO f() AS sales.sales.m()
+SELECT i, m, f() AS f FROM sales.sales.orders, (SELECT sales.sales.m() AS m);
+
+statement ok
+CREATE VIEW sales.using_key AS
+WITH RECURSIVE r(k, v) USING KEY (k, max(v * sales.sales.m()) AS v) AS (SELECT 1, 1 UNION SELECT 1, 2)
+SELECT v FROM r;
+
+# a column without an alias is named after the stored text
+foreach catalog sales other
+
+query IIII
+SELECT i, "sales.m()", w, mood FROM {catalog}.v;
+----
+1	1	1	a
+
+query IIII
+SELECT i, "sales.europe.m()", w, mood FROM {catalog}.nested;
+----
+1	1	1	a
+
+query II
+SELECT * FROM {catalog}.deep;
+----
+1	1
+
+query III
+SELECT * FROM {catalog}.sales.v;
+----
+1	1	1
+
+query I
+SELECT * FROM {catalog}.using_key;
+----
+2
+
+onlyif catalog=sales
+statement ok
+DETACH sales;
+
+onlyif catalog=sales
+statement ok
+ATTACH '{TEST_DIR}/view_schema_named_like_catalog.db' AS other;
+
+endloop
+
+# the stored text can mean an entry of the default schema as well, DuckDB 1.5 and older store the name of the catalog
+statement ok
+CREATE MACRO other.main.m() AS 999;
+
+foreach schema europe europe.west
+
+statement ok
+CREATE SCHEMA other.{schema};
+
+statement ok
+CREATE TABLE other.{schema}.orders AS SELECT 999 AS i;
+
+endloop
+
+statement ok
+CREATE VIEW other.of_europe AS SELECT i FROM other.europe.west.orders;
+
+query III
+SELECT nested.i, deep.i, of_europe.i FROM other.nested, other.deep, other.of_europe;
+----
+1	1	999
+
+statement ok
+DETACH other;
+
+statement ok
+ATTACH '{TEST_DIR}/view_schema_named_like_catalog.db' AS sales;
+
+foreach view v nested deep using_key
+
+statement error
+SELECT * FROM sales.{view};
+----
+Ambiguous reference to catalog or schema "sales" in a view of catalog sales
+
+endloop
+
+statement error
+CREATE VIEW sales.v2 AS SELECT sales.sales.m() AS m;
+----
+Ambiguous reference to catalog or schema "sales" in a view of catalog sales
+
+# the search path of the view leads to the same entry
+query III
+SELECT * FROM sales.sales.v;
+----
+1	1	1
+
+# a name that does not start with the catalog has one meaning only
+query I
+SELECT i FROM sales.of_europe;
+----
+999
+
+# only the entry of the default schema is left
+statement ok
+DROP MACRO sales.sales.m;
+
+query I
+SELECT "sales.m()" FROM sales.v;
+----
+999
