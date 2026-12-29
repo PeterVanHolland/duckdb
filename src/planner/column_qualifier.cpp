@@ -333,6 +333,14 @@ optional_ptr<CatalogEntry> ColumnQualifier::ResolveFunction(const FunctionExpres
 		// we could not find the function - bail
 		return nullptr;
 	}
+	auto &view_catalog = qualified_name.ViewCatalog();
+	auto &func_catalog = func->ParentCatalog();
+	if (!view_catalog.empty() && !func_catalog.IsSystemCatalog() && func_catalog.GetName() != view_catalog &&
+	    (bound_name.Catalog().empty() || bound_name.Catalog() == view_catalog) &&
+	    Catalog::GetSchema(binder.context, view_catalog, bound_name.SchemaPath(), OnEntryNotFound::RETURN_NULL)) {
+		// a view that names a schema of its own calls no function of another catalog in place of a missing one
+		return nullptr;
+	}
 	// the function exists in the system catalog - turn this into a dot call
 	ErrorData error;
 	unique_ptr<ColumnRefExpression> colref;
@@ -363,12 +371,20 @@ static void ApplyFunctionQualification(FunctionExpression &function,
 	function.SetQualifiedName(qualification.name);
 }
 
+void ColumnQualifier::RecordLeadingCatalog(const FunctionExpression &function, CatalogEntry &entry,
+                                           const FunctionQualification &qualification) {
+	// with a lone schema the function can be a call on a lambda parameter of that name
+	auto &schema = entry.ParentSchema();
+	bool is_parameter = !schema.GetParentSchema() && IsActiveLambdaParameter(schema.name);
+	binder.RecordLeadingCatalog(function, !qualification.receiver && !is_parameter);
+}
+
 optional_ptr<CatalogEntry> ColumnQualifier::QualifyFunction(const FunctionExpression &function,
                                                             unique_ptr<FunctionExpression> &qualified) {
 	FunctionQualification qualification;
 	auto func = ResolveFunction(function, qualification);
 	if (func) {
-		binder.RecordLeadingCatalog(function, !qualification.receiver);
+		RecordLeadingCatalog(function, *func, qualification);
 	}
 	if (qualification.rewritten) {
 		qualified = unique_ptr_cast<ParsedExpression, FunctionExpression>(function.Copy());
@@ -381,7 +397,7 @@ optional_ptr<CatalogEntry> ColumnQualifier::QualifyFunction(FunctionExpression &
 	FunctionQualification qualification;
 	auto func = ResolveFunction(function, qualification);
 	if (func) {
-		binder.RecordLeadingCatalog(function, !qualification.receiver);
+		RecordLeadingCatalog(function, *func, qualification);
 	}
 	if (qualification.rewritten) {
 		ApplyFunctionQualification(function, qualification);

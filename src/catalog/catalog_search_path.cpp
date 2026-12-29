@@ -359,9 +359,13 @@ vector<CatalogSearchEntry> CatalogSearchPath::GetImplicitSearchCatalogs() const 
 	return catalogs;
 }
 
-vector<CatalogSearchEntry> CatalogSearchPath::GetWithPrecedenceSchemas(ClientContext &context) const {
+vector<CatalogSearchEntry> CatalogSearchPath::GetWithPrecedenceSchemas(ClientContext &context,
+                                                                       const Identifier &catalog) const {
 	vector<CatalogSearchEntry> res;
 	for (auto &path : paths) {
+		if (!catalog.empty() && path.GetCatalog() != catalog) {
+			continue;
+		}
 		// Resolve implicit entries with default_schema_precedence to the catalog's default schema.
 		if (path.GetSchema().empty()) {
 			if (path.GetCatalog().empty() || !path.DefaultSchemaPrecedence()) {

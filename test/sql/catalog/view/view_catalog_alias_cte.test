@@ -82,9 +82,9 @@ query II
 SELECT view_name, regexp_extract_all(sql, 'FROM ([a-z0-9.]+)', 1) FROM duckdb_views() WHERE database_name='db1'
 ORDER BY view_name;
 ----
-v_at	[db1.t]
+v_at	[main.t]
 v_cte	[main.t, main.t, t]
-v_later	[db1.later]
+v_later	[main.later]
 v_macro	[main.t]
 v_macro_default	[main.t]
 v_macro_table	[m, main.t]

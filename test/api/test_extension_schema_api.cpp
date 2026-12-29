@@ -376,6 +376,29 @@ TEST_CASE("Stored CASE views use the destination format at creation and after re
 	}
 }
 
+TEST_CASE("A view that is loaded from its stored text reads no other catalog", "[api][view]") {
+	DuckDB db;
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("ATTACH ':memory:' AS own"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE own.tbl AS SELECT 1 AS i"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE memory.tbl AS SELECT 'other' AS i"));
+	auto load_view = [&](const Identifier &catalog) {
+		unique_ptr<CreateViewInfo> info;
+		con.context->RunFunctionInTransaction([&] {
+			auto &schema = Catalog::GetCatalog(*con.context, catalog).GetSchema(*con.context, "main");
+			info = CreateViewInfo::FromCreateView(*con.context, schema, "CREATE VIEW v AS SELECT i FROM main.tbl");
+		});
+		return info;
+	};
+	auto info = load_view("own");
+	REQUIRE(info->types == vector<LogicalType> {LogicalType::INTEGER});
+	REQUIRE(info->query->ToString() == "SELECT i FROM main.tbl");
+	REQUIRE_NO_FAIL(con.Query("DROP TABLE own.tbl"));
+	REQUIRE_THROWS_WITH(load_view("own"), Catch::Contains("Table with name tbl does not exist"));
+	// a view that an extension keeps in the system catalog can read the default database
+	REQUIRE(load_view("system")->types == vector<LogicalType> {LogicalType::VARCHAR});
+}
+
 TEST_CASE("The catalog API checks the storage version of a stored LIMIT BY", "[api][view]") {
 	const string limit_by = "SELECT i FROM probe.main.tbl ORDER BY i LIMIT 1 BY i % 2";
 	const vector<string> definitions {
