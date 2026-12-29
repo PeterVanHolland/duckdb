@@ -4,6 +4,7 @@
 #include "duckdb/parser/parser.hpp"
 #include "duckdb/planner/logical_operator.hpp"
 #include "duckdb/main/connection_manager.hpp"
+#include "duckdb/main/database_manager.hpp"
 #include "duckdb/main/valid_checker.hpp"
 #include "duckdb/parser/statement/logical_plan_statement.hpp"
 #include "duckdb/main/statement_iterator.hpp"
@@ -187,6 +188,21 @@ TEST_CASE("Test temp_directory defaults", "[api][.]") {
 
 		REQUIRE(db->instance->config.options.temporary_directory == ".tmp");
 	}
+}
+
+TEST_CASE("Test max_temp_directory_size set at startup is enforced", "[api]") {
+	auto config = GetTestConfig();
+	config->SetOptionByName("temp_directory", TestCreatePath("max_temp_directory_size_startup"));
+	config->SetOptionByName("max_temp_directory_size", "0KiB");
+	DuckDB db(nullptr, config.get());
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("PRAGMA memory_limit='4MB'"));
+
+	// the table does not fit in memory, so it has to be offloaded, which the limit does not allow
+	auto result = con.Query("CREATE TABLE t AS SELECT random() FROM range(1000000)");
+	REQUIRE(result->HasError());
+	REQUIRE(result->GetErrorType() == ExceptionType::OUT_OF_MEMORY);
+	REQUIRE(StringUtil::Contains(result->GetError(), "failed to offload data block"));
 }
 
 TEST_CASE("Test parallel usage of single client", "[api][.]") {
@@ -914,6 +930,34 @@ TEST_CASE("Test a logical execute still has types after an optimization pass", "
 	REQUIRE((query_plan->type == LogicalOperatorType::LOGICAL_EXECUTE));
 	REQUIRE((query_plan->types.size() == 1));
 	REQUIRE((query_plan->types[0].id() == LogicalTypeId::INTEGER));
+}
+
+TEST_CASE("Test destroying an extracted read_duckdb plan inside its transaction", "[api]") {
+	auto db_path = TestCreatePath("extract_plan_read_duckdb.db");
+	TestDeleteFile(db_path);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("ATTACH '" + db_path + "' AS source"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE source.t AS SELECT range AS i FROM range(10)"));
+	REQUIRE_NO_FAIL(con.Query("DETACH source"));
+
+	// the plan holds the reader that attached the database file while binding - destroying the plan detaches the file
+	const auto query = "SELECT * FROM read_duckdb('" + db_path + "')";
+	auto &db_manager = DatabaseManager::Get(*con.context);
+	const auto database_count = db_manager.GetDatabases().size();
+	for (auto commit : {true, false}) {
+		REQUIRE_NOTHROW(con.BeginTransaction());
+		auto plan = con.ExtractPlan(query);
+		REQUIRE(db_manager.GetDatabases().size() == database_count + 1);
+		plan.reset();
+		REQUIRE(db_manager.GetDatabases().size() == database_count);
+		if (commit) {
+			REQUIRE_NOTHROW(con.Commit());
+		} else {
+			REQUIRE_NOTHROW(con.Rollback());
+		}
+		REQUIRE(db_manager.GetDatabases().size() == database_count);
+	}
 }
 
 static bool HasFlippedDelimJoin(const LogicalOperator &op) {

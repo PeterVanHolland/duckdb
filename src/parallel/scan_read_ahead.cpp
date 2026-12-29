@@ -71,6 +71,8 @@ public:
 		completion->AddIOTask();
 	}
 	~ReadAheadIOTask() override {
+		// release the task's resources before waking the scan, they may outlive the database otherwise
+		task.reset();
 		// If we are done we decrement the pending
 		completion->FinishIOTask();
 	}
@@ -83,6 +85,12 @@ public:
 			// recording the error through the read-ahead also wakes the threads waiting for progress
 			read_ahead.PushError(ErrorData(ex));
 		}
+		// release the task's resources while the executor still counts this task as running
+		task.reset();
+	}
+
+	string TaskType() const override {
+		return "ReadAheadIOTask";
 	}
 
 private:
@@ -106,6 +114,10 @@ public:
 	//! The open never runs, so settle the state the scan waits on - it only ever leaves OPENING in one of these two
 	void Cancel() override {
 		cancel_fn();
+	}
+
+	string TaskType() const override {
+		return "FileOpenTask";
 	}
 
 private:
@@ -217,6 +229,15 @@ bool ScanReadAhead::HasActiveProducers() const {
 	return active_producers.load() > 0;
 }
 
+void ScanReadAhead::ReleaseMemoryReservation() {
+	// a finished scan returns its reservation now, not at query end, so later joins and aggregates can use it
+	if (!memory_governor) {
+		return;
+	}
+	memory_governor->Release();
+	backlog_budget = 0;
+}
+
 unique_ptr<ScanReadAheadJob> ScanReadAhead::ClaimJob() {
 	lock_guard<mutex> guard(lock);
 	if (ready_queue.empty()) {
@@ -262,6 +283,7 @@ ScanReadAheadAcquire ScanReadAhead::AcquireJob(ClientContext &context, TableFunc
 					throw InternalException("Read-ahead exhausted with jobs still held back, "
 					                        "batch indexes must be gapless from 0");
 				}
+				ReleaseMemoryReservation();
 				return ScanReadAheadAcquire::EXHAUSTED;
 			}
 		}

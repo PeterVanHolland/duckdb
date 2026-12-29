@@ -308,8 +308,11 @@ static bool NestedCastCanThrow(const LogicalType &source_type, const LogicalType
 		}
 		return BoundCastExpression::CastCanThrow(ListOrArrayChildType(source_type), ListOrArrayChildType(target_type),
 		                                         false);
+	// TUPLE is an unnamed STRUCT - same physical layout, positional child matching, and the same shared struct
+	// cast operators, so it can throw exactly when a STRUCT of the same children can.
+	case LogicalTypeId::TUPLE:
 	case LogicalTypeId::STRUCT: {
-		if (target_type.id() != LogicalTypeId::STRUCT) {
+		if (target_type.id() != LogicalTypeId::STRUCT && target_type.id() != LogicalTypeId::TUPLE) {
 			return true;
 		}
 		// Pair the fields as the cast executes them: positionally for unnamed structs, by name otherwise.
@@ -393,6 +396,10 @@ static bool DecimalHoldsEveryValue(const LogicalType &source_type, const Logical
 bool BoundCastExpression::CastCanThrow(const LogicalType &source_type, const LogicalType &target_type, bool try_cast) {
 	if (source_type == target_type) {
 		return false;
+	}
+	// Converting VARIANT can hit its traversal depth limit, regardless of the target type or TRY_CAST.
+	if (source_type.id() == LogicalTypeId::VARIANT) {
+		return true;
 	}
 	// Casts involving custom types are implemented by extensions, so we cannot reason about them - they can throw
 	// even for a try_cast, e.g. casting JSON into a MAP throws when a key fails to cast, since map keys cannot be NULL

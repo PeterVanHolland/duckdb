@@ -9,6 +9,8 @@ add_library_unity(
   test_checked_integer.cpp
   test_checksum.cpp
   test_dictionary_hash_cache.cpp
+  test_expression_executor.cpp
+  test_vector_hash.cpp
   test_column_data_allocator.cpp
   test_file_buffer_handle_group.cpp
   test_file_system.cpp
@@ -18,8 +20,10 @@ add_library_unity(
   test_external_file_cache.cpp
   test_hyperlog.cpp
   test_hugeint_constexpr.cpp
+  test_http_patch_request.cpp
   test_http_transport_manager.cpp
   test_http_retry_budget.cpp
+  test_httplib_download.cpp
   test_httplib_header_length.cpp
   test_httplib_sigpipe.cpp
   test_literal.cpp

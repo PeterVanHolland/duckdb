@@ -169,8 +169,16 @@ static void CreateExternalResourceFunction(ClientContext &context, TableFunction
 	}
 	auto &bind_data = data_p.bind_data->Cast<CreateExternalResourceBindData>();
 
-	auto type = ExternalResourceTypeRegistry::Get(context).Lookup(bind_data.type_name);
+	// An unknown type autoloads the extension known to provide it, like an unknown function or file format does
+	auto type =
+	    ExternalResourceTypeRegistry::LookupOrAutoload(DatabaseInstance::GetDatabase(context), bind_data.type_name);
 	if (!type) {
+		auto extension = ExternalResourceTypeRegistry::ProvidingExtension(bind_data.type_name);
+		if (!extension.empty()) {
+			throw InvalidInputException("create_external_resource: unknown resource type \"%s\": it is provided by the "
+			                            "%s extension, which could not be autoloaded. Try: INSTALL AND LOAD %s;",
+			                            bind_data.type_name, extension, extension);
+		}
 		throw InvalidInputException("create_external_resource: unknown resource type \"%s\"", bind_data.type_name);
 	}
 	// Separate internal connection: the current connection's context lock is held here.
@@ -248,6 +256,8 @@ static void CreateExternalResourceFunction(ClientContext &context, TableFunction
 				return;
 			}
 			try {
+				// The teardown runs even if the caller was interrupted or hit its deadline
+				con.context->base_context.reset();
 				auto sql = "SELECT * FROM " + QualifiedName::Parse(destroy_function).ToString() + "(" +
 				           handle.ToSQLString() + ")";
 				auto res = con.Query(sql);

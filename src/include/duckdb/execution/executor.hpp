@@ -35,6 +35,7 @@ class Task;
 struct PipelineEventStack;
 struct ProducerToken;
 struct ScheduleEventData;
+struct PipelineSchedule;
 
 class Executor {
 	friend class Pipeline;
@@ -154,7 +155,8 @@ private:
 	bool ResultStoreCanPark();
 	void InitializeInternal(PhysicalOperator &physical_plan);
 
-	void ScheduleEvents(const vector<shared_ptr<MetaPipeline>> &meta_pipelines);
+	void ScheduleEvents(const vector<shared_ptr<MetaPipeline>> &meta_pipelines,
+	                    unique_ptr<PipelineSchedule> resolved_schedule = nullptr);
 	void ScheduleEventsInternal(ScheduleEventData &event_data);
 
 	static void VerifyScheduledEvents(const vector<shared_ptr<Event>> &events);
@@ -189,6 +191,8 @@ private:
 	vector<shared_ptr<Pipeline>> root_pipelines;
 	//! The recursive CTE's in this query plan
 	vector<reference<PhysicalOperator>> recursive_ctes;
+	//! The operators of the pipelines of this query
+	vector<reference<PhysicalOperator>> stateful_operators;
 	//! The pipeline executor for the root pipeline
 	unique_ptr<PipelineExecutor> root_executor;
 	//! The current root pipeline index

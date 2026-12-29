@@ -73,9 +73,12 @@ BoundLimitNode Binder::BindLimitValue(OrderBinder &order_binder, unique_ptr<Pars
 			return BoundLimitNode::ExpressionValue(std::move(bound_limit));
 		}
 	}
-	if (expr->IsFoldable()) {
+
+	Value constant;
+	// if evaluation throws, evaluate at runtime instead, so it only fails if the LIMIT operator receives rows
+	if (expr->IsFoldable() && ExpressionExecutor::TryEvaluateScalar(context, *expr, constant)) {
 		//! this is a constant
-		auto val = ExpressionExecutor::EvaluateScalar(context, *expr).CastAs(context, target_type);
+		auto val = constant.CastAs(context, target_type);
 		if (is_percentage) {
 			D_ASSERT(!is_offset);
 			double percentage_val;
@@ -312,7 +315,8 @@ static unique_ptr<Expression> FinalizeBindOrderExpression(unique_ptr<Expression>
 		}
 		auto result = CreateOrderExpression(std::move(expr), names, sql_types, table_index, ProjectionIndex(index));
 		if (!collation.empty()) {
-			if (sql_types[index].id() != LogicalTypeId::VARCHAR) {
+			if (sql_types[index].id() != LogicalTypeId::VARCHAR || sql_types[index].IsJSONType()) {
+				// a COLLATE expression (bind_collate_expression) rejects the JSON alias of VARCHAR the same way
 				throw BinderException(*result, "COLLATE can only be applied to varchar columns");
 			}
 			result->SetReturnType(LogicalType::VARCHAR_COLLATION(std::move(collation)));
@@ -345,8 +349,20 @@ void Binder::BindModifiers(BoundQueryNode &result, TableIndex table_index, const
 		switch (bound_mod->type) {
 		case ResultModifierType::DISTINCT_MODIFIER: {
 			auto &distinct = bound_mod->Cast<BoundDistinctModifier>();
+			if (distinct.distinct_type == DistinctType::DISTINCT) {
+				// DISTINCT covers every result column: the targets were prepared before the select list was bound,
+				// and an UNNEST of a struct expands an entry into several columns
+				distinct.target_distincts.clear();
+				for (idx_t i = 0; i < result.types.size(); i++) {
+					distinct.target_distincts.push_back(make_uniq<BoundColumnRefExpression>(
+					    names[i], sql_types[i], ColumnBinding(table_index, ProjectionIndex(i))));
+				}
+			}
 			// set types of distinct targets
 			for (auto &expr : distinct.target_distincts) {
+				if (expr->GetExpressionType() == ExpressionType::BOUND_COLUMN_REF) {
+					continue;
+				}
 				expr = FinalizeBindOrderExpression(std::move(expr), table_index, names, sql_types, bind_state);
 				if (!expr) {
 					throw InternalException("DISTINCT ON ORDER BY ALL not supported");

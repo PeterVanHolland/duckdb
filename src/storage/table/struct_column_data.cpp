@@ -165,7 +165,13 @@ idx_t StructColumnData::Scan(TransactionData transaction, idx_t vector_index, Co
 			if (!ConstantVector::IsNull(result)) {
 				throw InternalException("StructColumnData::Scan returned a constant but not NULL vector ");
 			}
-			// constant NULL struct - we don't need to scan any children, everything is already NULL
+			// constant NULL struct - skip the children instead of scanning them, everything is already NULL
+			auto struct_children = GetStructChildren(state);
+			for (auto &child : struct_children) {
+				if (child.should_scan) {
+					child.col.Skip(child.state, scan_count);
+				}
+			}
 			return scan_count;
 		}
 	}
@@ -225,11 +231,13 @@ void StructColumnData::Skip(ColumnScanState &state, idx_t count) {
 
 void StructColumnData::InitializeAppend(ColumnAppendState &state) {
 	ColumnAppendState validity_append;
+	validity_append.transient = state.transient;
 	validity->InitializeAppend(validity_append);
 	state.child_appends.push_back(std::move(validity_append));
 
 	for (auto &sub_column : sub_columns) {
 		ColumnAppendState child_append;
+		child_append.transient = state.transient;
 		sub_column->InitializeAppend(child_append);
 		state.child_appends.push_back(std::move(child_append));
 	}

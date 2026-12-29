@@ -7,6 +7,7 @@
 
 #include "duckdb/common/enum_util.hpp"
 #include "duckdb/common/bignum.hpp"
+#include "duckdb/common/exception/conversion_exception.hpp"
 #include "duckdb/common/operator/add.hpp"
 #include "duckdb/common/operator/interpolate.hpp"
 #include "duckdb/common/operator/multiply.hpp"
@@ -23,6 +24,7 @@
 #include "duckdb/function/scalar/operator_functions.hpp"
 #include "duckdb/function/scalar/string_functions.hpp"
 #include "duckdb/main/client_context.hpp"
+#include "duckdb/optimizer/statistics_propagator.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "duckdb/storage/statistics/base_statistics.hpp"
 #include "duckdb/storage/statistics/numeric_stats.hpp"
@@ -273,6 +275,7 @@ unique_ptr<BaseStatistics> PropagateNumericStats(ClientContext &context, Functio
 		}
 		expr.FunctionMutable().SetFunctionCallback(
 		    GetScalarIntegerFunction<BASEOP>(expr.GetReturnType().InternalType()));
+		expr.FunctionMutable().SetErrorMode(FunctionErrors::CANNOT_ERROR);
 	}
 	auto result = NumericStats::CreateEmpty(expr.GetReturnType());
 	NumericStats::SetMin(result, new_min);
@@ -402,7 +405,9 @@ void DecimalAddSubtractResolveTypes(ResolveScalarFunctionTypesInput &input) {
 	if (check_overflow) {
 		bound_function.SetFunctionCallback(GetScalarBinaryFunction<OPOVERFLOWCHECK>(result_type.InternalType()));
 	} else {
+		// the result type holds every result of the operation, so it cannot overflow
 		bound_function.SetFunctionCallback(GetScalarBinaryFunction<OP>(result_type.InternalType()));
+		bound_function.SetErrorMode(FunctionErrors::CANNOT_ERROR);
 	}
 	if (IS_SUBTRACT) {
 		bound_function.SetStatisticsCallback(
@@ -431,6 +436,7 @@ unique_ptr<FunctionData> DeserializeDecimalArithmetic(Deserializer &deserializer
 		bound_function.SetFunctionCallback(GetScalarBinaryFunction<OPOVERFLOWCHECK>(return_type.InternalType()));
 	} else {
 		bound_function.SetFunctionCallback(GetScalarBinaryFunction<OP>(return_type.InternalType()));
+		bound_function.SetErrorMode(FunctionErrors::CANNOT_ERROR);
 	}
 	bound_function.SetStatisticsCallback(nullptr); // TODO we likely dont want to do stats prop again
 	bound_function.SetReturnType(return_type);
@@ -491,6 +497,22 @@ static void BignumNegate(DataChunk &args, ExpressionState &state, Vector &result
 		const BignumIntermediate lhs(a);
 		return lhs.Negate(heap);
 	});
+}
+
+//! TIMESTAMP[_SEC/_MS/_NS] +/- INTERVAL is not monotonic in the timestamp in general (calendar-month
+//! arithmetic clamps the day but keeps the time), but a constant interval without a month component is
+//! a fixed duration, which keeps the result strictly increasing in the timestamp argument.
+static unique_ptr<FunctionData> BindTimestampIntervalArithmetic(BindScalarFunctionInput &input) {
+	auto &function = input.GetBoundFunction();
+	const idx_t interval_idx = function.GetArguments()[0].id() == LogicalTypeId::INTERVAL ? 0 : 1;
+	auto interval = input.TryGetConstant(interval_idx);
+	if (!interval || interval->IsNull() || interval->GetValue<interval_t>().months != 0) {
+		return nullptr;
+	}
+	function.SetArgProperties(1 - interval_idx, ArgProperties().StrictlyIncreasing());
+	// The smallest finite timestamp sorts below -infinity, so bounds may only be derived from finite ranges.
+	function.SetStatisticsCallback(StatisticsPropagator::PropagateFiniteMonotoneBounds);
+	return nullptr;
 }
 
 ScalarFunction AddFunction::GetFunction(const LogicalType &left_type, const LogicalType &right_type) {
@@ -608,8 +630,36 @@ ScalarFunction AddFunction::GetFunction(const LogicalType &left_type, const Logi
 			ScalarFunction function("+", {left_type, right_type}, LogicalType::TIMESTAMP,
 			                        ScalarFunction::BinaryFunction<interval_t, timestamp_t, timestamp_t, AddOperator>);
 			function.SetFallible();
-			// not monotonic: adding months clamps the day but keeps the time, e.g.
+			// not monotonic in general: adding months clamps the day but keeps the time, e.g.
 			// '2000-01-30 23:00' + INTERVAL '1 month' > '2000-01-31 01:00' + INTERVAL '1 month'
+			function.SetBindCallback(BindTimestampIntervalArithmetic);
+			return function;
+		} else if (right_type.id() == LogicalTypeId::TIMESTAMP_SEC) {
+			ScalarFunction function(
+			    "+", {left_type, right_type}, LogicalType::TIMESTAMP,
+			    ScalarFunction::BinaryFunction<interval_t, timestamp_sec_t, timestamp_t, AddOperator>);
+			function.SetFallible();
+			// not monotonic in general: adding months clamps the day but keeps the time, e.g.
+			// '2000-01-30 23:00' + INTERVAL '1 month' > '2000-01-31 01:00' + INTERVAL '1 month'
+			function.SetBindCallback(BindTimestampIntervalArithmetic);
+			return function;
+		} else if (right_type.id() == LogicalTypeId::TIMESTAMP_MS) {
+			ScalarFunction function(
+			    "+", {left_type, right_type}, LogicalType::TIMESTAMP,
+			    ScalarFunction::BinaryFunction<interval_t, timestamp_ms_t, timestamp_t, AddOperator>);
+			function.SetFallible();
+			// not monotonic in general: adding months clamps the day but keeps the time, e.g.
+			// '2000-01-30 23:00' + INTERVAL '1 month' > '2000-01-31 01:00' + INTERVAL '1 month'
+			function.SetBindCallback(BindTimestampIntervalArithmetic);
+			return function;
+		} else if (right_type.id() == LogicalTypeId::TIMESTAMP_NS) {
+			ScalarFunction function(
+			    "+", {left_type, right_type}, LogicalType::TIMESTAMP_NS,
+			    ScalarFunction::BinaryFunction<interval_t, timestamp_ns_t, timestamp_ns_t, AddOperator>);
+			function.SetFallible();
+			// not monotonic in general: adding months clamps the day but keeps the time, e.g.
+			// '2000-01-30 23:00' + INTERVAL '1 month' > '2000-01-31 01:00' + INTERVAL '1 month'
+			function.SetBindCallback(BindTimestampIntervalArithmetic);
 			return function;
 		}
 		break;
@@ -640,12 +690,46 @@ ScalarFunction AddFunction::GetFunction(const LogicalType &left_type, const Logi
 			return function;
 		}
 		break;
+	case LogicalTypeId::TIMESTAMP_SEC:
+		if (right_type.id() == LogicalTypeId::INTERVAL) {
+			ScalarFunction function(
+			    "+", {left_type, right_type}, LogicalType::TIMESTAMP,
+			    ScalarFunction::BinaryFunction<timestamp_sec_t, interval_t, timestamp_t, AddOperator>);
+			function.SetFallible();
+			// not monotonic in general: see INTERVAL + TIMESTAMP_SEC
+			function.SetBindCallback(BindTimestampIntervalArithmetic);
+			return function;
+		}
+		break;
+	case LogicalTypeId::TIMESTAMP_MS:
+		if (right_type.id() == LogicalTypeId::INTERVAL) {
+			ScalarFunction function(
+			    "+", {left_type, right_type}, LogicalType::TIMESTAMP,
+			    ScalarFunction::BinaryFunction<timestamp_ms_t, interval_t, timestamp_t, AddOperator>);
+			function.SetFallible();
+			// not monotonic in general: see INTERVAL + TIMESTAMP_MS
+			function.SetBindCallback(BindTimestampIntervalArithmetic);
+			return function;
+		}
+		break;
 	case LogicalTypeId::TIMESTAMP:
 		if (right_type.id() == LogicalTypeId::INTERVAL) {
 			ScalarFunction function("+", {left_type, right_type}, LogicalType::TIMESTAMP,
 			                        ScalarFunction::BinaryFunction<timestamp_t, interval_t, timestamp_t, AddOperator>);
 			function.SetFallible();
-			// not monotonic: see INTERVAL + TIMESTAMP
+			// not monotonic in general: see INTERVAL + TIMESTAMP
+			function.SetBindCallback(BindTimestampIntervalArithmetic);
+			return function;
+		}
+		break;
+	case LogicalTypeId::TIMESTAMP_NS:
+		if (right_type.id() == LogicalTypeId::INTERVAL) {
+			ScalarFunction function(
+			    "+", {left_type, right_type}, LogicalType::TIMESTAMP_NS,
+			    ScalarFunction::BinaryFunction<timestamp_ns_t, interval_t, timestamp_ns_t, AddOperator>);
+			function.SetFallible();
+			// not monotonic in general: see INTERVAL + TIMESTAMP
+			function.SetBindCallback(BindTimestampIntervalArithmetic);
 			return function;
 		}
 		break;
@@ -697,8 +781,17 @@ ScalarFunctionSet OperatorAddFun::GetFunctions() {
 	add.AddFunction(AddFunction::GetFunction(LogicalType::TIME, LogicalType::INTERVAL));
 	add.AddFunction(AddFunction::GetFunction(LogicalType::INTERVAL, LogicalType::TIME));
 
+	add.AddFunction(AddFunction::GetFunction(LogicalType::TIMESTAMP_S, LogicalType::INTERVAL));
+	add.AddFunction(AddFunction::GetFunction(LogicalType::INTERVAL, LogicalType::TIMESTAMP_S));
+
+	add.AddFunction(AddFunction::GetFunction(LogicalType::TIMESTAMP_MS, LogicalType::INTERVAL));
+	add.AddFunction(AddFunction::GetFunction(LogicalType::INTERVAL, LogicalType::TIMESTAMP_MS));
+
 	add.AddFunction(AddFunction::GetFunction(LogicalType::TIMESTAMP, LogicalType::INTERVAL));
 	add.AddFunction(AddFunction::GetFunction(LogicalType::INTERVAL, LogicalType::TIMESTAMP));
+
+	add.AddFunction(AddFunction::GetFunction(LogicalType::TIMESTAMP_NS, LogicalType::INTERVAL));
+	add.AddFunction(AddFunction::GetFunction(LogicalType::INTERVAL, LogicalType::TIMESTAMP_NS));
 
 	add.AddFunction(AddFunction::GetFunction(LogicalType::TIME_TZ, LogicalType::INTERVAL));
 	add.AddFunction(AddFunction::GetFunction(LogicalType::INTERVAL, LogicalType::TIME_TZ));
@@ -897,9 +990,45 @@ ScalarFunction SubtractFunction::GetFunction(const LogicalType &left_type, const
 			    "-", {left_type, right_type}, LogicalType::TIMESTAMP,
 			    ScalarFunction::BinaryFunction<timestamp_t, interval_t, timestamp_t, SubtractOperator>);
 			function.SetFallible();
-			// not monotonic: subtracting months clamps the day but keeps the time, e.g.
+			// not monotonic in general: subtracting months clamps the day but keeps the time, e.g.
 			// '2000-03-30 23:00' - INTERVAL '1 month' > '2000-03-31 01:00' - INTERVAL '1 month'
-
+			function.SetBindCallback(BindTimestampIntervalArithmetic);
+			return function;
+		}
+		break;
+	case LogicalTypeId::TIMESTAMP_SEC:
+		if (right_type.id() == LogicalTypeId::INTERVAL) {
+			ScalarFunction function(
+			    "-", {left_type, right_type}, LogicalType::TIMESTAMP,
+			    ScalarFunction::BinaryFunction<timestamp_sec_t, interval_t, timestamp_t, SubtractOperator>);
+			function.SetFallible();
+			// not monotonic in general: subtracting months clamps the day but keeps the time, e.g.
+			// '2000-03-30 23:00' - INTERVAL '1 month' > '2000-03-31 01:00' - INTERVAL '1 month'
+			function.SetBindCallback(BindTimestampIntervalArithmetic);
+			return function;
+		}
+		break;
+	case LogicalTypeId::TIMESTAMP_MS:
+		if (right_type.id() == LogicalTypeId::INTERVAL) {
+			ScalarFunction function(
+			    "-", {left_type, right_type}, LogicalType::TIMESTAMP,
+			    ScalarFunction::BinaryFunction<timestamp_ms_t, interval_t, timestamp_t, SubtractOperator>);
+			function.SetFallible();
+			// not monotonic in general: subtracting months clamps the day but keeps the time, e.g.
+			// '2000-03-30 23:00' - INTERVAL '1 month' > '2000-03-31 01:00' - INTERVAL '1 month'
+			function.SetBindCallback(BindTimestampIntervalArithmetic);
+			return function;
+		}
+		break;
+	case LogicalTypeId::TIMESTAMP_NS:
+		if (right_type.id() == LogicalTypeId::INTERVAL) {
+			ScalarFunction function(
+			    "-", {left_type, right_type}, LogicalType::TIMESTAMP_NS,
+			    ScalarFunction::BinaryFunction<timestamp_ns_t, interval_t, timestamp_ns_t, SubtractOperator>);
+			function.SetFallible();
+			// not monotonic in general: subtracting months clamps the day but keeps the time, e.g.
+			// '2000-03-30 23:00' - INTERVAL '1 month' > '2000-03-31 01:00' - INTERVAL '1 month'
+			function.SetBindCallback(BindTimestampIntervalArithmetic);
 			return function;
 		}
 		break;
@@ -964,6 +1093,9 @@ ScalarFunctionSet OperatorSubtractFun::GetFunctions() {
 	subtract.AddFunction(SubtractFunction::GetFunction(LogicalType::DATE, LogicalType::INTERVAL));
 	subtract.AddFunction(SubtractFunction::GetFunction(LogicalType::TIME, LogicalType::INTERVAL));
 	subtract.AddFunction(SubtractFunction::GetFunction(LogicalType::TIMESTAMP, LogicalType::INTERVAL));
+	subtract.AddFunction(SubtractFunction::GetFunction(LogicalType::TIMESTAMP_S, LogicalType::INTERVAL));
+	subtract.AddFunction(SubtractFunction::GetFunction(LogicalType::TIMESTAMP_MS, LogicalType::INTERVAL));
+	subtract.AddFunction(SubtractFunction::GetFunction(LogicalType::TIMESTAMP_NS, LogicalType::INTERVAL));
 	subtract.AddFunction(SubtractFunction::GetFunction(LogicalType::TIME_TZ, LogicalType::INTERVAL));
 	// we can negate intervals
 	subtract.AddFunction(SubtractFunction::GetFunction(LogicalType::INTERVAL));
@@ -1082,7 +1214,9 @@ void DecimalMultiplyResolveTypes(ResolveScalarFunctionTypesInput &input) {
 		bound_function.SetFunctionCallback(
 		    GetScalarBinaryFunction<DecimalMultiplyOverflowCheck>(result_type.InternalType()));
 	} else {
+		// the result type holds every product of the input types, so the operation cannot overflow
 		bound_function.SetFunctionCallback(GetScalarBinaryFunction<MultiplyOperator>(result_type.InternalType()));
+		bound_function.SetErrorMode(FunctionErrors::CANNOT_ERROR);
 	}
 	bound_function.SetStatisticsCallback(
 	    PropagateNumericStats<TryDecimalMultiply, MultiplyPropagateStatistics, MultiplyOperator>);
@@ -1329,12 +1463,17 @@ unique_ptr<FunctionData> BindBinaryFloatingPoint(BindScalarFunctionInput &input)
 	auto &context = input.GetClientContext();
 	auto &bound_function = input.GetBoundFunction();
 
-	if (Settings::Get<IeeeFloatingPointOpsSetting>(context)) {
+	const auto ieee_ops = Settings::Get<IeeeFloatingPointOpsSetting>(context);
+	const auto null_on_zero = !Settings::Get<ErrorOnDivisionByZeroSetting>(context);
+	if (ieee_ops) {
 		bound_function.SetFunctionCallback(GetScalarBinaryFunction<OP>(bound_function.GetReturnType().InternalType()));
 	} else {
-		auto null_on_zero = !Settings::Get<ErrorOnDivisionByZeroSetting>(context);
 		bound_function.SetFunctionCallback(
 		    GetBinaryFunctionZeroCheck<OP>(bound_function.GetReturnType().InternalType(), null_on_zero));
+	}
+	if (std::is_same<OP, DivideOperator>::value && (ieee_ops || null_on_zero)) {
+		// a division by zero yields inf, nan or NULL instead of raising an error
+		bound_function.SetErrorMode(FunctionErrors::CANNOT_ERROR);
 	}
 	return nullptr;
 }
@@ -1752,13 +1891,33 @@ double InterpolateOperator::Operation(const double &lo, const double d, const do
 	return lo * (1.0 - d) + hi * d;
 }
 
-//! Interpolates between two integers without going through a double for the values themselves
+//! Interpolates between two integers without going through a double for the values themselves.
+//! The result lies between the two values, but the double arithmetic can round past them (and past the int64 range,
+//! where llround is undefined), so bound it against the endpoints before converting back.
 static int64_t InterpolateInt64(const int64_t lo, const double d, const int64_t hi) {
 	int64_t delta;
 	if (!TrySubtractOperator::Operation(hi, lo, delta)) {
-		return std::llround(static_cast<double>(lo) * (1.0 - d) + static_cast<double>(hi) * d);
+		const auto range_min = MinValue(lo, hi);
+		const auto range_max = MaxValue(lo, hi);
+		const auto mixed = static_cast<double>(lo) * (1.0 - d) + static_cast<double>(hi) * d;
+		if (mixed <= static_cast<double>(range_min)) {
+			return range_min;
+		}
+		if (mixed >= static_cast<double>(range_max)) {
+			return range_max;
+		}
+		return std::llround(mixed);
 	}
-	return lo + std::llround(static_cast<double>(delta) * d);
+	const auto offset_min = MinValue<int64_t>(delta, 0);
+	const auto offset_max = MaxValue<int64_t>(delta, 0);
+	const auto offset = static_cast<double>(delta) * d;
+	if (offset <= static_cast<double>(offset_min)) {
+		return lo + offset_min;
+	}
+	if (offset >= static_cast<double>(offset_max)) {
+		return lo + offset_max;
+	}
+	return lo + std::llround(offset);
 }
 
 template <>
@@ -1786,6 +1945,13 @@ dtime_tz_t InterpolateOperator::Operation(const dtime_tz_t &lo, const double d, 
 
 template <>
 timestamp_t InterpolateOperator::Operation(const timestamp_t &lo, const double d, const timestamp_t &hi) {
+	if (lo == hi) {
+		return lo;
+	}
+	// the infinities are sentinel values, and interpolating with their raw encodings produces nonsense
+	if (!Value::IsFinite(lo) || !Value::IsFinite(hi)) {
+		throw ConversionException("Cannot interpolate infinite TIMESTAMP values");
+	}
 	return timestamp_t(InterpolateInt64(lo.value, d, hi.value));
 }
 
@@ -1794,7 +1960,8 @@ hugeint_t InterpolateOperator::Operation(const hugeint_t &lo, const double d, co
 	hugeint_t delta_hugeint = hi;
 	if (Hugeint::TrySubtractInPlace(delta_hugeint, lo)) {
 		const auto delta = Hugeint::Cast<double>(delta_hugeint);
-		return lo + Hugeint::Convert(delta * d);
+		// Rounding delta to double can carry the offset past hi, and past the HUGEINT range when hi is the minimum.
+		return Hugeint::Add(lo, Hugeint::Convert(delta * d));
 	}
 
 	// if delta overflows, we fall back to original subtraction to avoid UB
