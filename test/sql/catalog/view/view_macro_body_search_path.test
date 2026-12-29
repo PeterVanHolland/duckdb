@@ -3,6 +3,9 @@
 # group: [view]
 
 statement ok
+ATTACH ':memory:' AS other;
+
+statement ok
 ATTACH ':memory:' AS lake;
 
 statement ok
@@ -32,7 +35,7 @@ SELECT price(1) AS price, scoped(2) AS scoped, label() AS label FROM (SELECT 'co
 statement ok
 CREATE TABLE t(i INTEGER, r VARCHAR DEFAULT price(3));
 
-foreach db lake memory
+foreach db lake other
 
 statement ok
 USE {db};
