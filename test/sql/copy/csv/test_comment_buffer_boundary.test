@@ -485,3 +485,23 @@ SELECT * FROM read_csv('{DATA_DIR}/csv/buffer_boundary/notes_comment_last_two_by
 3	4
 
 endloop
+
+# a quoted value and a space in front of a comment, with one scanner and with the parallel reader
+statement ok
+COPY (SELECT (repeat('aa;b' || chr(10), 3) || '43;"bcd" #' || chr(10) || '8;9' || chr(10))::BLOB)
+TO '{TEST_DIR}/quoted_value_space_comment.csv' (FORMAT BLOB)
+
+loop buffer_size 17 27
+
+foreach parallel true false
+
+query II
+SELECT count(*), max(b) FILTER (a = '43') FROM read_csv('{TEST_DIR}/quoted_value_space_comment.csv',
+    auto_detect=false, delim=';', comment='#', quote='"', escape='"', new_line='\n', header=false,
+    columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size={buffer_size}, parallel={parallel})
+----
+5	bcd
+
+endloop
+
+endloop
