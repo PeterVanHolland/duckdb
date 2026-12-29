@@ -3,6 +3,12 @@
 # group: [attach]
 
 statement ok
+ATTACH ':memory:' AS home
+
+statement ok
+USE home
+
+statement ok
 ATTACH ':memory:' AS db1
 
 statement ok
@@ -27,7 +33,7 @@ statement ok
 INSERT INTO src VALUES (10), (11)
 
 statement ok
-USE memory
+USE home
 
 # a column that is left out
 statement ok
@@ -126,3 +132,44 @@ statement error
 INSERT INTO db1.t VALUES (9, DEFAULT + 1, DEFAULT, DEFAULT)
 ----
 DEFAULT is not allowed here
+
+# a default that calls its macro by schema finds it in the database of the table, not in that of the session
+statement ok
+ATTACH ':memory:' AS db2
+
+statement ok
+CREATE MACRO db2.main.price(x) AS x * 2
+
+statement ok
+CREATE TABLE db2.t (i INTEGER, j INTEGER DEFAULT price(1), k INTEGER DEFAULT main.price(2))
+
+statement ok
+ATTACH ':memory:' AS db3
+
+statement ok
+CREATE MACRO db3.main.price(x) AS x * 100
+
+statement ok
+USE db3
+
+statement ok
+INSERT INTO db2.t VALUES (2, DEFAULT, DEFAULT)
+
+# a DEFAULT for one of the two columns
+statement ok
+INSERT INTO db2.t VALUES (3, DEFAULT, 30)
+
+statement ok
+INSERT INTO db2.t VALUES (4, 40, DEFAULT)
+
+statement ok
+MERGE INTO db2.t USING (SELECT 5 AS i) src ON (t.i = src.i)
+WHEN NOT MATCHED THEN INSERT VALUES (src.i, DEFAULT, DEFAULT)
+
+query III
+SELECT * FROM db2.t ORDER BY i
+----
+2	2	4
+3	2	30
+4	40	4
+5	2	4
