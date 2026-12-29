@@ -3,6 +3,12 @@
 # group: [view]
 
 statement ok
+ATTACH ':memory:' AS home;
+
+statement ok
+USE home;
+
+statement ok
 ATTACH '{TEST_DIR}/view_own_entry_missing.db' AS db1 (STORAGE_VERSION 'latest');
 
 statement ok
@@ -114,7 +120,7 @@ statement ok
 ATTACH ':memory:' AS db3;
 
 # entries of the same names in the default database, in another one that becomes the default and in the temporary one
-foreach db memory db3
+foreach db home db3
 
 statement ok
 CREATE TABLE {db}.t AS SELECT 99 AS i;
@@ -153,7 +159,7 @@ DROP MACRO db2.{schema}.total;
 DROP MACRO TABLE db2.{schema}.tm;
 DROP TYPE db2.{schema}.mood;
 
-foreach db memory db3
+foreach db home db3
 
 statement ok
 USE {db};
@@ -214,7 +220,7 @@ CREATE VIEW s1.v_version AS SELECT i FROM main.only_main AT (VERSION => 1);
 
 # a schema alone can lead to another database when the view is created, which the stored query names
 statement ok
-USE memory;
+USE home;
 
 statement ok
 CREATE TABLE other AS SELECT 2 AS i;
@@ -231,12 +237,12 @@ SELECT (SELECT i FROM main.other), main.other(2), main.other_total(2) OVER (), (
 # a name that starts with a database stays as it is, a macro can hide a built-in function
 statement ok
 CREATE MACRO reverse(x) AS x || '!';
-CREATE VIEW db2.v_database AS SELECT i, main.reverse('ab') AS r FROM memory.other;
+CREATE VIEW db2.v_database AS SELECT i, main.reverse('ab') AS r FROM home.other;
 
 query I
 SELECT sql FROM duckdb_views() WHERE view_name = 'v_database';
 ----
-CREATE VIEW v_database AS SELECT i, memory.main.reverse('ab') AS r FROM memory.other;
+CREATE VIEW v_database AS SELECT i, home.main.reverse('ab') AS r FROM home.other;
 
 # a view that is not bound yet waits for an entry of its own database
 statement ok
@@ -308,11 +314,11 @@ statement ok
 ATTACH ':memory:' AS s5;
 CREATE SCHEMA s5;
 CREATE MACRO s5.main.other_total(x) AS sum(x);
-CREATE MACRO memory.s5.other_total(x) AS sum(x) + 3;
+CREATE MACRO home.s5.other_total(x) AS sum(x) + 3;
 CREATE SCHEMA s6;
 CREATE SCHEMA s6.s7;
 CREATE MACRO s6.s7.other(x) AS x + 4;
-SET search_path = 'memory.s5,memory.s6';
+SET search_path = 'home.s5,home.s6';
 
 statement ok
 CREATE VIEW db2.v_schema_first AS

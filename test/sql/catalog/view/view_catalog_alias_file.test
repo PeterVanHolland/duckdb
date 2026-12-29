@@ -16,7 +16,7 @@ statement ok
 ATTACH '{TEST_DIR}/view_catalog_alias_file.db' AS sales
 
 statement ok
-CREATE TABLE memory.csv AS SELECT 'table' AS name
+CREATE TABLE csv AS SELECT 'table' AS name
 
 statement ok
 ATTACH ':memory:' AS eu
@@ -75,7 +75,7 @@ DROP TABLE sales.csv
 
 # a table or a CTE can have the name of the file
 statement ok
-CREATE TABLE memory."sales.csv" AS SELECT 'table' AS name
+CREATE TABLE "sales.csv" AS SELECT 'table' AS name
 
 statement ok
 CREATE VIEW sales.beside_table AS FROM sales.csv
@@ -86,7 +86,7 @@ FROM sales.beside_table
 sales.csv
 
 statement ok
-DROP TABLE memory."sales.csv"
+DROP TABLE "sales.csv"
 
 statement ok
 CREATE VIEW sales.beside_cte AS WITH "sales.csv" AS (SELECT 'cte' AS name) FROM sales.csv
