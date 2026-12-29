@@ -2640,6 +2640,10 @@ void StringValueScanner::SetStart() {
 	// or throw.
 	result.last_position = {iterator.pos.buffer_idx, iterator.pos.buffer_pos, result.buffer_size};
 	start_pos = iterator.GetGlobalCurrentPos();
+	if (states.IsCarriageReturn() && !cur_buffer_handle->is_last_buffer) {
+		// the first row lies behind the line feed that the next buffer begins with
+		start_pos++;
+	}
 }
 
 void StringValueScanner::FinalizeChunkProcess() {
