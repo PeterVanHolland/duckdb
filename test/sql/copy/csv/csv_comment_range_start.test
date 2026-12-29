@@ -1,0 +1,232 @@
+# name: test/sql/copy/csv/csv_comment_range_start.test
+# description: A scan range that starts inside a comment is read from behind the comment or the read is refused
+# group: [csv]
+
+# aa;b\r\n three times
+# #";"5;6\r\n
+# 8;9\r\n
+statement ok
+COPY (SELECT (repeat('aa;b' || chr(13) || chr(10), 3) || '#";"5;6' || chr(13) || chr(10) || '8;9' || chr(13)
+      || chr(10))::BLOB)
+TO '{TEST_DIR}/comment_range_quotes.csv' (FORMAT BLOB);
+
+# the second buffer starts at every byte of the comment, whose quote opens no value
+foreach parallel true false
+
+loop buffer_size 19 28
+
+query II
+SELECT count(*), count(*) FILTER (a = '8' AND b = '9')
+FROM read_csv('{TEST_DIR}/comment_range_quotes.csv', auto_detect = false, delim = ';', quote = '"', escape = '"',
+              comment = '#', new_line = '\r\n', header = false, columns = {'a': 'VARCHAR', 'b': 'VARCHAR'},
+              buffer_size = {buffer_size}, parallel = {parallel});
+----
+4	1
+
+endloop
+
+endloop
+
+# the rest of the comment fills a whole buffer
+query II
+SELECT count(*), count(*) FILTER (a = '8' AND b = '9')
+FROM read_csv('{TEST_DIR}/comment_range_quotes.csv', auto_detect = false, delim = ';', quote = '"', escape = '"',
+              comment = '#', new_line = '\r\n', header = false, columns = {'a': 'VARCHAR', 'b': 'VARCHAR'},
+              buffer_size = 10);
+----
+4	1
+
+# where a quote may stay open the quote of the comment can open a value, the read is refused
+loop buffer_size 19 21
+
+statement error
+SELECT count(*)
+FROM read_csv('{TEST_DIR}/comment_range_quotes.csv', auto_detect = false, delim = ';', quote = '"', escape = '"',
+              comment = '#', new_line = '\r\n', header = false, columns = {'a': 'VARCHAR', 'b': 'VARCHAR'},
+              buffer_size = {buffer_size}, unterminated_quote = 'value');
+----
+The Parallel CSV Reader currently does not support a full read on this file
+
+endloop
+
+# the same file with \n line breaks
+statement ok
+COPY (SELECT (repeat('aa;b' || chr(10), 3) || '#";"5;6' || chr(10) || '8;9' || chr(10))::BLOB)
+TO '{TEST_DIR}/comment_range_quotes_lf.csv' (FORMAT BLOB);
+
+foreach parallel true false
+
+loop buffer_size 16 24
+
+query II
+SELECT count(*), count(*) FILTER (a = '8' AND b = '9')
+FROM read_csv('{TEST_DIR}/comment_range_quotes_lf.csv', auto_detect = false, delim = ';', quote = '"', escape = '"',
+              comment = '#', new_line = '\n', header = false, columns = {'a': 'VARCHAR', 'b': 'VARCHAR'},
+              buffer_size = {buffer_size}, parallel = {parallel});
+----
+4	1
+
+endloop
+
+endloop
+
+# a comment that ends in a line feed alone in a file with \r\n line breaks
+# ##x\n
+# x5;6\r\n
+# 8;9\r\n
+statement ok
+COPY (SELECT (repeat('aa;b' || chr(13) || chr(10), 3) || '##x' || chr(10) || 'x5;6' || chr(13) || chr(10)
+      || '8;9' || chr(13) || chr(10))::BLOB)
+TO '{TEST_DIR}/comment_range_line_feed.csv' (FORMAT BLOB);
+
+foreach parallel true false
+
+loop buffer_size 19 21
+
+query II
+SELECT count(*), count(*) FILTER (a IN ('x5', '8'))
+FROM read_csv('{TEST_DIR}/comment_range_line_feed.csv', auto_detect = false, delim = ';', quote = '', escape = '',
+              comment = '#', new_line = '\r\n', header = false, columns = {'a': 'VARCHAR', 'b': 'VARCHAR'},
+              buffer_size = {buffer_size}, parallel = {parallel});
+----
+5	2
+
+endloop
+
+endloop
+
+# the second scan range of one buffer starts inside that comment
+statement ok
+COPY (SELECT (repeat('1234;7' || chr(13) || chr(10), 12) || '##xyz' || chr(10) || 'x5;6' || chr(13) || chr(10)
+      || '8;9' || chr(13) || chr(10))::BLOB)
+TO '{TEST_DIR}/comment_range_inner.csv' (FORMAT BLOB);
+
+foreach parallel true false
+
+loop max_line_size 98 101
+
+query II
+SELECT count(*), count(*) FILTER (a IN ('x5', '8'))
+FROM read_csv('{TEST_DIR}/comment_range_inner.csv', auto_detect = false, delim = ';', quote = '', escape = '',
+              comment = '#', new_line = '\r\n', header = false, columns = {'a': 'VARCHAR', 'b': 'VARCHAR'},
+              max_line_size = {max_line_size}, buffer_size = 200, parallel = {parallel});
+----
+14	2
+
+endloop
+
+endloop
+
+# where a quote may stay open the comment can be a quoted value, the read is refused
+statement error
+SELECT count(*)
+FROM read_csv('{TEST_DIR}/comment_range_line_feed.csv', auto_detect = false, delim = ';', quote = '"', escape = '"',
+              comment = '#', new_line = '\r\n', header = false, columns = {'a': 'VARCHAR', 'b': 'VARCHAR'},
+              buffer_size = 20, unterminated_quote = 'value');
+----
+The Parallel CSV Reader currently does not support a full read on this file
+
+query II
+SELECT count(*), count(*) FILTER (a IN ('x5', '8'))
+FROM read_csv('{TEST_DIR}/comment_range_line_feed.csv', auto_detect = false, delim = ';', quote = '"', escape = '"',
+              comment = '#', new_line = '\r\n', header = false, columns = {'a': 'VARCHAR', 'b': 'VARCHAR'},
+              buffer_size = 20, unterminated_quote = 'value', parallel = false);
+----
+5	2
+
+# only a comment follows the comment, no row is left unread and the read goes through
+statement ok
+COPY (SELECT (repeat('aa;b' || chr(13) || chr(10), 3) || '##x' || chr(10) || '#y' || chr(13) || chr(10))::BLOB)
+TO '{TEST_DIR}/comment_range_tail.csv' (FORMAT BLOB);
+
+loop buffer_size 19 21
+
+query I
+SELECT count(*)
+FROM read_csv('{TEST_DIR}/comment_range_tail.csv', auto_detect = false, delim = ';', quote = '"', escape = '"',
+              comment = '#', new_line = '\r\n', header = false, columns = {'a': 'VARCHAR', 'b': 'VARCHAR'},
+              buffer_size = {buffer_size}, unterminated_quote = 'value');
+----
+3
+
+endloop
+
+# a range that starts inside a quoted value of a file without comments reads as before
+statement ok
+COPY (SELECT ('a' || chr(13) || chr(10) || 'a' || chr(13) || chr(10) || '"ab' || chr(10) || 'c')::BLOB)
+TO '{TEST_DIR}/comment_range_open_quote.csv' (FORMAT BLOB);
+
+statement ok
+COPY (SELECT ('a' || chr(13) || chr(10) || 'a' || chr(13) || chr(10) || '"ab' || chr(10) || '"')::BLOB)
+TO '{TEST_DIR}/comment_range_closed_quote.csv' (FORMAT BLOB);
+
+foreach parallel true false
+
+query II
+SELECT count(*), count(a)
+FROM read_csv('{TEST_DIR}/comment_range_open_quote.csv', auto_detect = false, delim = ';', quote = '"', escape = '"',
+              comment = '#', new_line = '\r\n', header = false, columns = {'a': 'VARCHAR'}, buffer_size = 8,
+              unterminated_quote = 'null_at_line_end', parallel = {parallel});
+----
+3	2
+
+query II
+SELECT count(*), count(a)
+FROM read_csv('{TEST_DIR}/comment_range_open_quote.csv', auto_detect = false, delim = ';', quote = '"', escape = '"',
+              comment = '#', new_line = '\r\n', header = false, columns = {'a': 'VARCHAR'}, buffer_size = 8,
+              unterminated_quote = 'value', parallel = {parallel});
+----
+3	3
+
+foreach unterminated_quote value null_at_line_end
+
+query II
+SELECT count(*), count(a)
+FROM read_csv('{TEST_DIR}/comment_range_closed_quote.csv', auto_detect = false, delim = ';', quote = '"', escape = '"',
+              comment = '#', new_line = '\r\n', header = false, columns = {'a': 'VARCHAR'}, buffer_size = 8,
+              unterminated_quote = '{unterminated_quote}', parallel = {parallel});
+----
+3	3
+
+endloop
+
+endloop
+
+# a row with an error behind the comment is not lost either, the read raises its error or is refused
+foreach error_row x5 x5;6;7
+
+statement ok
+COPY (SELECT (repeat('aa;b' || chr(13) || chr(10), 3) || '##x' || chr(10) || '{error_row}' || chr(13) || chr(10)
+      || '8;9' || chr(13) || chr(10))::BLOB)
+TO '{TEST_DIR}/comment_range_error_row.csv' (FORMAT BLOB);
+
+statement error
+SELECT count(*)
+FROM read_csv('{TEST_DIR}/comment_range_error_row.csv', auto_detect = false, delim = ';', quote = '"', escape = '"',
+              comment = '#', new_line = '\r\n', header = false, columns = {'a': 'VARCHAR', 'b': 'VARCHAR'},
+              buffer_size = 20);
+----
+Expected Number of Columns: 2 Found:
+
+statement error
+SELECT count(*)
+FROM read_csv('{TEST_DIR}/comment_range_error_row.csv', auto_detect = false, delim = ';', quote = '"', escape = '"',
+              comment = '#', new_line = '\r\n', header = false, columns = {'a': 'VARCHAR', 'b': 'VARCHAR'},
+              buffer_size = 20, unterminated_quote = 'value');
+----
+The Parallel CSV Reader currently does not support a full read on this file
+
+endloop
+
+# also as the last row of the file without a line break
+statement ok
+COPY (SELECT (repeat('aa;b' || chr(13) || chr(10), 3) || '##x' || chr(10) || 'x5;6;7')::BLOB)
+TO '{TEST_DIR}/comment_range_error_end.csv' (FORMAT BLOB);
+
+statement error
+SELECT count(*)
+FROM read_csv('{TEST_DIR}/comment_range_error_end.csv', auto_detect = false, delim = ';', quote = '"', escape = '"',
+              comment = '#', new_line = '\r\n', header = false, columns = {'a': 'VARCHAR', 'b': 'VARCHAR'},
+              buffer_size = 20, unterminated_quote = 'value');
+----
+The Parallel CSV Reader currently does not support a full read on this file

@@ -352,10 +352,14 @@ public:
 	}
 	//! Whether the file ended inside an open quote, also one the embedded quote toggle opened with its last byte
 	inline bool FileEndsInsideQuotes() const {
-		// an escape that is the last byte of the file was read inside quotes as well
-		return states.IsQuotedCurrent() || states.IsState(CSVState::ESCAPE) ||
-		       states.IsState(CSVState::ESCAPE_NO_FIELD) ||
-		       (embedded_quote_fields && states.IsState(CSVState::FIELD_QUOTE));
+		return EndsInsideQuotes(states);
+	}
+	//! Whether bytes that end in these states end inside an open quote
+	inline bool EndsInsideQuotes(const CSVStates &last_states) const {
+		// an escape that is the last byte was read inside quotes as well
+		return last_states.IsQuotedCurrent() || last_states.IsState(CSVState::ESCAPE) ||
+		       last_states.IsState(CSVState::ESCAPE_NO_FIELD) ||
+		       (embedded_quote_fields && last_states.IsState(CSVState::FIELD_QUOTE));
 	}
 	//! Reads the field a record end inside an open quote left in progress as NULL
 	void AddUnterminatedQuoteNull();
@@ -464,6 +468,10 @@ struct ValidRowInfo {
 	idx_t end_buffer_idx;
 	idx_t end_pos;
 	bool last_state_quote = false;
+	//! The position behind the row end that the search found, also when the row there is not valid
+	optional_idx row_start;
+	//! Whether a row follows there, also one with an error, false when only comments follow
+	bool has_row = false;
 };
 //! Our dialect scanner basically goes over the CSV and actually parses the values to a DuckDB vector of string_t
 class StringValueScanner : public BaseScanner {
@@ -559,12 +567,16 @@ private:
 	CSVState StartStateBehind(const CSVBufferEnd &before_start);
 	//! How the bytes before the start read on, false when that is not known
 	bool BytesBeforeStart(CSVBufferEnd &before_start) const;
+	//! Whether the scan has comments and raises its errors, so that a range without a row end can start in a comment
+	bool MayStartInComment() const;
+	//! Whether the range starts inside a comment because every other reading of it is an error
+	bool StartsInComment(CSVState unquoted_start) const;
 	//! From a given initial state, it skips until we reach the until_state, through a broken row when the initial
 	//! state is exact
 	bool SkipUntilState(CSVState initial_state, CSVState until_state, CSVIterator &current_iterator, bool &quoted,
 	                    bool exact = false) const;
 	//! If the current row we found is valid
-	bool IsRowValid(CSVIterator &current_iterator) const;
+	bool IsRowValid(CSVIterator &current_iterator, bool &has_row) const;
 	ValidRowInfo TryRow(CSVState state, idx_t start_pos, idx_t end_pos, bool exact = false) const;
 	bool FirstValueEndsOnQuote(CSVIterator iterator) const;
 
@@ -572,6 +584,8 @@ private:
 	vector<LogicalType> types;
 	//! True Position where this scanner started scanning(i.e., after figuring out where the first line starts)
 	idx_t start_pos;
+	//! The row behind the comment that the range may start in, set when another reading of the range is left
+	optional_idx row_behind_comment;
 	//! Pointer to the previous buffer handle, necessary for over-buffer values
 	shared_ptr<CSVBufferHandle> previous_buffer_handle;
 	//! Strict state machine is basically a state machine with rfc 4180 set to true, used to figure out a new line.

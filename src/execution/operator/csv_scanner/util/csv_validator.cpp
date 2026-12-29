@@ -25,11 +25,13 @@ void ThreadLines::Verify() const {
 			// First run, we just set the initialized to true
 			initialized = true;
 		} else {
-			if (line_info.second.start_pos == line_info.second.end_pos) {
+			const auto &row_behind_comment = line_info.second.row_behind_comment;
+			const bool row_unread = row_behind_comment.IsValid() && last_end_pos <= row_behind_comment.GetIndex();
+			if (!row_unread && line_info.second.start_pos == line_info.second.end_pos) {
 				last_end_pos = line_info.second.end_pos;
 				continue;
 			}
-			if (last_end_pos + error_margin < line_info.second.start_pos ||
+			if (row_unread || last_end_pos + error_margin < line_info.second.start_pos ||
 			    line_info.second.start_pos + error_margin < last_end_pos) {
 				std::ostringstream error;
 				error << "The Parallel CSV Reader currently does not support a full read on this file." << '\n';
