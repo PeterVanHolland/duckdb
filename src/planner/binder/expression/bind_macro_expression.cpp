@@ -80,6 +80,7 @@ void ExpressionBinder::ReplaceMacroParameters(unique_ptr<ParsedExpression> &expr
 		if (bind_macro_parameter) {
 			D_ASSERT(macro_binding->HasMatchingBinding(col_ref.GetColumnName()));
 			expr = macro_binding->ParamToArg(col_ref);
+			binder.RecordCopy(*expr);
 		}
 		return;
 	}
@@ -212,6 +213,7 @@ MacroFunction &ExpressionBinder::UnfoldMacroExpression(const FunctionExpression 
 	    MacroFunction::CreateDummyBinding(macro_def, macro_func.name, positional_arguments, named_arguments);
 
 	auto macro_body = macro_def.expression->Copy();
+	binder.RecordCopy(*macro_body);
 	// Select the aggregate from the original body. Qualification can move its owning slot.
 	vector<reference<FunctionExpression>> aggregate_exprs;
 	if (window) {
@@ -225,6 +227,9 @@ MacroFunction &ExpressionBinder::UnfoldMacroExpression(const FunctionExpression 
 	{
 		macro_binding = new_macro_binding.get();
 		auto dummy_binder = Binder::CreateBinder(context);
+		dummy_binder->entry_retriever.Inherit(binder.entry_retriever);
+		// the lookups of the qualification are no dependencies of the caller
+		dummy_binder->SetCatalogLookupCallback(nullptr);
 		// a method call in the body may name a WITH clause macro
 		dummy_binder->InheritScopedMacros(binder);
 		dummy_binder->macro_binding = new_macro_binding.get();
@@ -261,6 +266,7 @@ BindResult ExpressionBinder::BindMacro(const FunctionExpression &function, Scala
 	if (result.HasError()) {
 		return result;
 	}
+	binder.RecordBound(expr->GetQueryLocation(), *result.expression);
 	// enforce a declared RETURNS type by casting the member's result to it
 	if (member.return_type.id() != LogicalTypeId::UNKNOWN) {
 		result.expression =

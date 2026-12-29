@@ -19,6 +19,7 @@
 #include "duckdb/parser/constraints/list.hpp"
 #include "duckdb/parser/constraints/unique_constraint.hpp"
 #include "duckdb/common/string_util.hpp"
+#include "duckdb/parser/expression/cast_expression.hpp"
 #include "duckdb/parser/expression/columnref_expression.hpp"
 #include "duckdb/parser/expression/constant_expression.hpp"
 #include "duckdb/parser/expression/function_expression.hpp"
@@ -43,6 +44,7 @@
 #include "duckdb/planner/expression_binder/constant_binder.hpp"
 #include "duckdb/planner/expression_binder/index_binder.hpp"
 #include "duckdb/planner/expression_binder/select_binder.hpp"
+#include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/planner/operator/logical_create.hpp"
 #include "duckdb/planner/operator/logical_create_table.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
@@ -55,6 +57,7 @@
 #include "duckdb/function/table_macro_function.hpp"
 #include "duckdb/main/settings/catalog.hpp"
 #include "duckdb/parser/expression/type_expression.hpp"
+#include "duckdb/parser/expression/window_expression.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 
 namespace duckdb {
@@ -129,9 +132,17 @@ void Binder::BindSchemaOrCatalog(CatalogEntryRetriever &retriever, QualifiedName
 		return;
 	}
 	Identifier catalog;
-	Identifier schema = path[0];
-	BindSchemaOrCatalog(retriever, catalog, schema);
-	qualified_name = QualifiedName(std::move(catalog), std::move(schema), qualified_name.Name());
+	Identifier schema;
+	if (path[0] == qualified_name.ViewCatalog()) {
+		// the lookup of the entry also tries the schema with the name of the catalog
+		catalog = path[0];
+	} else {
+		schema = path[0];
+		BindSchemaOrCatalog(retriever, catalog, schema);
+	}
+	QualifiedName result(std::move(catalog), std::move(schema), qualified_name.Name());
+	result.SetViewCatalog(qualified_name.ViewCatalog());
+	qualified_name = std::move(result);
 }
 
 void Binder::BindSchemaOrCatalog(ClientContext &context, QualifiedName &qualified_name) {
@@ -227,11 +238,10 @@ QualifiedName Binder::ResolveCatalog(CatalogEntryRetriever &retriever, const Qua
 	Identifier catalog;
 	if (path.size() == 1) {
 		// a single qualifier ("x.name"): x may be a schema, or a catalog - and if it names both it is ambiguous
-		Identifier candidate;
-		Identifier first = path[0];
-		BindSchemaOrCatalog(retriever, candidate, first);
-		if (!candidate.empty()) {
-			catalog = std::move(candidate);
+		auto bound_name = name;
+		BindSchemaOrCatalog(retriever, bound_name);
+		if (!bound_name.Catalog().empty()) {
+			catalog = bound_name.Catalog();
 			path.erase(path.begin());
 		}
 	} else if (path.size() > 1) {
@@ -258,15 +268,22 @@ QualifiedName Binder::BindTableName(CatalogEntryRetriever &retriever, const Qual
 	if (path.size() < 2) {
 		throw InternalException("Binder::BindTableName called with an empty name");
 	}
+	auto &view_catalog = name.ViewCatalog();
 	vector<Identifier> schema_path(path.begin() + 1, path.end() - 1);
 	if (schema_path.size() <= 1) {
 		// unqualified, or qualified with a single schema level: keep the (catalog, schema, name) shape so that the
 		// regular search-path based lookup applies
-		return QualifiedName(path.front(), schema_path.empty() ? Identifier() : schema_path[0], resolved.Name());
+		QualifiedName result(path.front(), schema_path.empty() ? Identifier() : schema_path[0], resolved.Name());
+		result.SetViewCatalog(view_catalog);
+		return result;
 	}
 	// a nested schema path was given - resolve the catalog holding the outermost schema so that the resulting
 	// [catalog, schema path..., name] is fully qualified
 	auto catalog = path.front();
+	if (IsInvalidCatalog(catalog) && !view_catalog.empty()) {
+		// the schemas that a view names without a catalog are those of its own catalog
+		return QualifiedName::FromCatalogSchema(view_catalog, std::move(schema_path), resolved.Name());
+	}
 	if (IsInvalidCatalog(catalog)) {
 		EntryLookupInfo schema_lookup(CatalogType::SCHEMA_ENTRY, QualifiedName(schema_path[0]));
 		auto schema = Catalog::GetSchema(retriever, schema_lookup, OnEntryNotFound::RETURN_NULL);
@@ -278,7 +295,9 @@ QualifiedName Binder::BindTableName(CatalogEntryRetriever &retriever, const Qual
 			catalog = DatabaseManager::GetDefaultDatabase(retriever.GetContext());
 		}
 	}
-	return QualifiedName::FromCatalogSchema(std::move(catalog), std::move(schema_path), resolved.Name());
+	auto result = QualifiedName::FromCatalogSchema(std::move(catalog), std::move(schema_path), resolved.Name());
+	result.SetViewCatalog(view_catalog);
+	return result;
 }
 
 QualifiedName Binder::BindTableName(const QualifiedName &name) {
@@ -346,11 +365,87 @@ void Binder::SetCatalogLookupCallback(catalog_entry_callback_t callback) {
 	entry_retriever.SetCallback(std::move(callback));
 }
 
+static void MarkViewName(QualifiedName &name, const Identifier &view_catalog) {
+	if (name.Path().size() > 1) {
+		name.SetViewCatalog(view_catalog);
+	}
+}
+
+static void MarkViewNames(ParsedExpression &expr, const Identifier &view_catalog) {
+	switch (expr.GetExpressionClass()) {
+	case ExpressionClass::FUNCTION:
+		MarkViewName(expr.Cast<FunctionExpression>().GetQualifiedNameMutable(), view_catalog);
+		break;
+	case ExpressionClass::WINDOW:
+		MarkViewName(expr.Cast<WindowExpression>().GetQualifiedNameMutable(), view_catalog);
+		break;
+	case ExpressionClass::TYPE:
+		MarkViewName(expr.Cast<TypeExpression>().GetQualifiedNameMutable(), view_catalog);
+		break;
+	case ExpressionClass::CAST:
+		MarkViewNames(expr.Cast<CastExpression>().TargetTypeMutable(), view_catalog);
+		break;
+	case ExpressionClass::SUBQUERY:
+		Binder::MarkViewNames(*expr.Cast<SubqueryExpression>().SubqueryMutable()->node, view_catalog);
+		break;
+	default:
+		break;
+	}
+	ParsedExpressionIterator::EnumerateChildren(expr,
+	                                            [&](ParsedExpression &child) { MarkViewNames(child, view_catalog); });
+}
+
+static void MarkViewNames(LogicalType &type, const Identifier &view_catalog) {
+	if (type.id() == LogicalTypeId::UNBOUND) {
+		auto type_expr = UnboundType::GetTypeExpression(type)->Copy();
+		MarkViewNames(*type_expr, view_catalog);
+		type = LogicalType::UNBOUND(std::move(type_expr));
+	}
+}
+
+static void MarkViewNames(MacroFunction &macro, const Identifier &view_catalog) {
+	for (auto &type : macro.types) {
+		MarkViewNames(type, view_catalog);
+	}
+	MarkViewNames(macro.return_type, view_catalog);
+	for (auto &default_parameter : macro.default_parameters) {
+		MarkViewNames(*default_parameter.second, view_catalog);
+	}
+	if (macro.type == MacroType::SCALAR_MACRO) {
+		MarkViewNames(*macro.Cast<ScalarMacroFunction>().expression, view_catalog);
+	} else {
+		Binder::MarkViewNames(*macro.Cast<TableMacroFunction>().query_node, view_catalog);
+	}
+}
+
+void Binder::MarkViewNames(QueryNode &node, const Identifier &view_catalog) {
+	if (view_catalog == Identifier::TempCatalog() || view_catalog == Identifier::SystemCatalog()) {
+		// the catalog has one name only, a view in it names it
+		return;
+	}
+	ParsedExpressionIterator::EnumerateAllQueryNodeChildren(
+	    node, [&](unique_ptr<ParsedExpression> &child) { duckdb::MarkViewNames(*child, view_catalog); },
+	    [&](TableRef &ref) {
+		    if (ref.type == TableReferenceType::BASE_TABLE) {
+			    MarkViewName(ref.Cast<BaseTableRef>().GetQualifiedNameMutable(), view_catalog);
+		    }
+	    },
+	    [&](QueryNode &child) {
+		    for (auto &macro : child.cte_map.macros) {
+			    for (auto &function : macro.functions) {
+				    duckdb::MarkViewNames(*function, view_catalog);
+			    }
+		    }
+	    });
+}
+
 void Binder::BindView(ClientContext &context, const SelectStatement &stmt, const Identifier &catalog_name,
                       const vector<Identifier> &schema_path, optional_ptr<LogicalDependencyList> dependencies,
                       const vector<Identifier> &aliases, vector<LogicalType> &result_types,
-                      vector<Identifier> &result_names, optional_ptr<const StorageManager> stored_in) {
+                      vector<Identifier> &result_names, optional_ptr<const StorageManager> stored_in,
+                      optional_ptr<LeadingCatalogs> leading_catalogs) {
 	auto view_binder = Binder::CreateBinder(context);
+	view_binder->global_binder_state->leading_catalogs = leading_catalogs;
 	auto &catalog = Catalog::GetCatalog(context, catalog_name);
 
 	if (dependencies) {
@@ -368,6 +463,7 @@ void Binder::BindView(ClientContext &context, const SelectStatement &stmt, const
 	view_binder->entry_retriever.SetSearchPath(std::move(view_search_path));
 
 	auto copy = stmt.Copy();
+	MarkViewNames(*copy->Cast<SelectStatement>().node, catalog.GetName());
 	auto query_node = view_binder->Bind(*copy);
 	if (aliases.size() > query_node.names.size()) {
 		throw BinderException("More VIEW aliases than columns in query result");
@@ -379,13 +475,302 @@ void Binder::BindView(ClientContext &context, const SelectStatement &stmt, const
 	result_names = query_node.names;
 }
 
-void Binder::BindCreateViewInfo(Catalog &catalog, CreateViewInfo &base) {
+//! Collects the names of the CTEs of a query, of its subqueries and of the macros of its WITH clauses
+static void CollectCTENames(QueryNode &query, identifier_set_t &cte_names) {
+	std::function<void(QueryNode &)> collect = [&](QueryNode &node) {
+		for (auto &cte : node.cte_map.map) {
+			cte_names.insert(cte.first);
+		}
+		for (auto &macro : node.cte_map.macros) {
+			for (auto &function : macro.functions) {
+				for (auto &parameter : function->default_parameters) {
+					ParsedExpressionIterator::EnumerateQueryNodes(*parameter.second, collect);
+				}
+				if (function->type == MacroType::SCALAR_MACRO) {
+					auto &expression = *function->Cast<ScalarMacroFunction>().expression;
+					ParsedExpressionIterator::EnumerateQueryNodes(expression, collect);
+				} else if (function->type == MacroType::TABLE_MACRO) {
+					auto &query_node = *function->Cast<TableMacroFunction>().query_node;
+					ParsedExpressionIterator::EnumerateQueryNodes(query_node, collect);
+				}
+			}
+		}
+	};
+	ParsedExpressionIterator::EnumerateQueryNodes(query, collect);
+}
+
+//! Binds the query of a view while its candidates have a location of their own, returns whether it could be bound
+static bool BindCandidates(ClientContext &context, CreateViewInfo &base, LeadingCatalogs &leading_catalogs) {
+	auto &view_name = base.GetQualifiedName();
+	try {
+		vector<LogicalType> types;
+		vector<Identifier> names;
+		Binder::BindView(context, *base.query, view_name.Catalog(), view_name.SchemaPath(), nullptr, base.aliases,
+		                 types, names, nullptr, leading_catalogs);
+	} catch (std::exception &) {
+		// the bind of the stored query reports the error at the locations of the query
+		return false;
+	}
+	return true;
+}
+
+//! Collects the names in a bound expression, which are the names of the columns it reads
+static void CollectNames(const Expression &expr, vector<Identifier> &names) {
+	names.push_back(expr.GetAlias());
+	ExpressionIterator::EnumerateChildren(expr, [&](const Expression &child) { CollectNames(child, names); });
+}
+
+//! Whether two binds of the query replaced and bound a candidate in the same way
+static bool BoundToTheSame(const LeadingCatalogs::Candidate &before, const LeadingCatalogs::Candidate &after) {
+	if (before.originals != after.originals || before.shared != after.shared || !after.catalog ||
+	    before.resolved.size() != after.resolved.size() || before.qualified.size() != after.qualified.size()) {
+		return false;
+	}
+	for (idx_t i = 0; i < before.qualified.size(); i++) {
+		if (!before.qualified[i] || !ParsedExpression::Equals(before.qualified[i], after.qualified[i])) {
+			return false;
+		}
+	}
+	for (idx_t i = 0; i < before.resolved.size(); i++) {
+		auto &bound = before.resolved[i];
+		auto &bound_after = after.resolved[i];
+		if (!bound || !bound_after || !Expression::Equals(*bound, *bound_after)) {
+			return false;
+		}
+		// a column is a position among the columns that were asked for so far, so their names count as well
+		vector<Identifier> names;
+		vector<Identifier> names_after;
+		CollectNames(*bound, names);
+		CollectNames(*bound_after, names_after);
+		if (names != names_after) {
+			return false;
+		}
+	}
+	return true;
+}
+
+//! The candidate and the candidates it is computed with or consists of, each once
+static vector<idx_t> WithOriginals(const LeadingCatalogs &leading_catalogs, idx_t index) {
+	vector<idx_t> result {index};
+	for (idx_t i = 0; i < result.size(); i++) {
+		for (auto &original : leading_catalogs.candidates[result[i]].originals) {
+			if (std::find(result.begin(), result.end(), original) == result.end()) {
+				result.push_back(original);
+			}
+		}
+	}
+	return result;
+}
+
+//! Binds the query of the view and strips the candidates whose first name the binder took as the catalog
+static void StripBoundLeadingCatalogs(ClientContext &context, CreateViewInfo &base,
+                                      vector<reference<ParsedExpression>> &candidates,
+                                      const CatalogNameStripper::entry_name_t &entry_name) {
+	auto &view_name = base.GetQualifiedName();
+	LeadingCatalogs written;
+	vector<QueryLocation> locations;
+	for (auto &candidate : candidates) {
+		auto &expr = candidate.get();
+		locations.push_back(expr.GetQueryLocation());
+		expr.SetQueryLocation(LeadingCatalogs::Location(written.candidates.size()));
+		written.candidates.emplace_back(LeadingCatalogs::Name(expr));
+	}
+	bool bound = BindCandidates(context, base, written);
+	vector<idx_t> shortened;
+	vector<idx_t> functions;
+	for (idx_t i = 0; i < candidates.size(); i++) {
+		bool resolved = false;
+		bool catalog = true;
+		for (auto &index : WithOriginals(written, i)) {
+			// the records of an equal reference or of a copy count for this one as well
+			resolved = resolved || written.candidates[index].bound;
+			catalog = catalog && written.candidates[index].catalog;
+		}
+		// a column reference needs a record, a function only loses to a record of a call on a column
+		bool column = candidates[i].get().GetExpressionClass() == ExpressionClass::COLUMN_REF;
+		if (bound && (column ? resolved && catalog : !resolved || catalog)) {
+			(column ? shortened : functions).push_back(i);
+		}
+	}
+	// the stored query has to bind a column reference without its catalog to what the query as written bound it to
+	vector<Identifier> first_names;
+	for (auto &candidate : candidates) {
+		auto &expr = candidate.get();
+		first_names.push_back(expr.GetExpressionClass() == ExpressionClass::COLUMN_REF
+		                          ? expr.Cast<ColumnRefExpression>().ColumnNames()[0]
+		                          : Identifier());
+	}
+	for (auto &index : shortened) {
+		CatalogNameStripper::StripLeadingCatalog(candidates[index].get(), view_name.Catalog());
+	}
+	while (!shortened.empty()) {
+		LeadingCatalogs stored;
+		for (idx_t i = 0; i < candidates.size(); i++) {
+			stored.candidates.emplace_back(string());
+		}
+		bool bound_stored = BindCandidates(context, base, stored);
+		vector<idx_t> confirmed;
+		for (auto &index : shortened) {
+			// nothing is known about a reference without a record, and every copy of it needs one
+			bool same = bound_stored;
+			for (auto &part : WithOriginals(written, index)) {
+				auto &candidate = written.candidates[part];
+				bool known =
+				    !candidate.resolved.empty() || !candidate.qualified.empty() || !candidate.originals.empty();
+				same = same && known && part < stored.candidates.size() &&
+				       BoundToTheSame(candidate, stored.candidates[part]);
+			}
+			if (same) {
+				confirmed.push_back(index);
+				continue;
+			}
+			auto &names = candidates[index].get().Cast<ColumnRefExpression>().ColumnNamesMutable();
+			names.insert(names.begin(), first_names[index]);
+		}
+		if (confirmed.size() == shortened.size()) {
+			break;
+		}
+		// a reference that got its name back can have moved what the others were compared with
+		shortened = std::move(confirmed);
+	}
+	for (auto &index : functions) {
+		auto &function = candidates[index].get().Cast<FunctionExpression>();
+		function.SetQualifiedName(entry_name(CatalogType::SCALAR_FUNCTION_ENTRY, function.GetQualifiedName(), nullptr));
+	}
+	for (idx_t i = 0; i < candidates.size(); i++) {
+		candidates[i].get().SetQueryLocation(locations[i]);
+	}
+}
+
+QualifiedName Binder::StoredEntryName(const CreateViewInfo &base, bool is_stored, CatalogType type,
+                                      const QualifiedName &name, optional_ptr<AtClause> at_clause) {
+	if (name.Path().size() < 2) {
+		// a name alone is looked up on the search path each time
+		return name;
+	}
+	// a window function is looked up as a scalar one, not every catalog knows aggregate functions
+	bool is_window = type == CatalogType::AGGREGATE_FUNCTION_ENTRY;
+	bool is_deferred = base.binding_mode == CreateViewBindingMode::SKIP_BINDING;
+	auto find = [&](const QualifiedName &entry_name) -> optional_ptr<CatalogEntry> {
+		EntryLookupInfo lookup(is_window ? CatalogType::SCALAR_FUNCTION_ENTRY : type, entry_name);
+		optional_ptr<CatalogEntry> entry;
+		try {
+			auto version = BindAtClause(at_clause);
+			if (version) {
+				entry = entry_retriever.GetEntry(EntryLookupInfo(lookup, version), OnEntryNotFound::RETURN_NULL);
+			}
+		} catch (std::exception &) {
+			// the version can call a macro of the query, or belong to a remote whose catalog has no time travel
+			entry = nullptr;
+		}
+		try {
+			return entry ? entry : entry_retriever.GetEntry(lookup, OnEntryNotFound::RETURN_NULL);
+		} catch (const AutoloadException &) {
+			// only the bind of the view needs the extension of a function
+			return nullptr;
+		}
+	};
+	auto &view_name = base.GetQualifiedName();
+	auto stored_name = name;
+	CatalogNameStripper::Strip(stored_name, view_name.Catalog());
+	if (stored_name == name) {
+		if (is_stored || is_deferred) {
+			return name;
+		}
+		// a lone qualifier of a window function is a schema before it is a catalog
+		bool schema_first = is_window && name.Path().size() == 2;
+		auto find_written = [&](const QualifiedName &written) {
+			return find(schema_first ? written : BindTableName(entry_retriever, written));
+		};
+		// a schema alone stands for the catalog of the view, unless only another catalog has the entry
+		auto own_name = name;
+		own_name.SetViewCatalog(view_name.Catalog());
+		auto entry = find_written(own_name);
+		if (!entry || entry->ParentCatalog().IsSystemCatalog()) {
+			entry = find_written(name);
+			if (entry && !entry->ParentCatalog().IsSystemCatalog()) {
+				return entry->ParentSchema().GetQualifiedName(name.Name());
+			}
+		}
+		return name;
+	}
+	// an unquoted file name such as sales.csv parses as a table of the database sales
+	bool can_be_file = type == CatalogType::TABLE_ENTRY && !at_clause;
+	auto file_name = name;
+	auto is_file = [&]() {
+		if (!can_be_file || !HasReplacementScan(file_name)) {
+			return false;
+		}
+		identifier_set_t cte_names;
+		CollectCTENames(*base.query->node, cte_names);
+		bool can_be_cte =
+		    cte_names.count(file_name.Name()) > 0 || (name.Schema() == "recurring" && cte_names.count(name.Name()) > 0);
+		// a view that is not bound yet can also wait for a table
+		if (can_be_cte || is_stored || is_deferred || find(file_name)) {
+			file_name = name;
+		}
+		return true;
+	};
+	if (stored_name.Path().size() > 1) {
+		// the rest of the name of a missing entry can start like another database
+		bool leads_to_catalog = Catalog::GetCatalogEntry(entry_retriever, stored_name.Path().front()) != nullptr;
+		if ((!leads_to_catalog && !can_be_file) || find(name) || find(name.WithCatalog(Identifier::SystemCatalog()))) {
+			return stored_name;
+		}
+		return is_file() || leads_to_catalog ? file_name : stored_name;
+	}
+	auto entry = find(QualifiedName(view_name.Catalog(), Identifier(), name.Name()));
+	if (!entry && (type == CatalogType::SCALAR_FUNCTION_ENTRY ||
+	               find(QualifiedName(Identifier::SystemCatalog(), Identifier(), name.Name())))) {
+		// a built-in entry
+		return stored_name;
+	}
+	if (!entry && is_file()) {
+		return file_name;
+	}
+	if (!entry && is_deferred && type != CatalogType::TABLE_ENTRY) {
+		auto default_schema = Catalog::GetCatalog(context, view_name.Catalog()).GetDefaultSchema();
+		if (!default_schema || view_name.SchemaPath() != vector<Identifier> {*default_schema}) {
+			// it can still be created in the schema of the view or in the default schema
+			return stored_name;
+		}
+	}
+	// the name alone would lead to another catalog as soon as the catalog of the view loses the entry
+	stored_name = entry ? entry->ParentSchema().GetQualifiedName(name.Name()) : view_name.WithName(name.Name());
+	stored_name.StripCatalog();
+	identifier_set_t cte_names;
+	if (type == CatalogType::TABLE_ENTRY && stored_name.Schema() == "recurring") {
+		CollectCTENames(*base.query->node, cte_names);
+	}
+	auto &schema = stored_name.Path().front();
+	if (cte_names.count(name.Name()) > 0 || Catalog::GetCatalogEntry(entry_retriever, schema)) {
+		// read as the recurring table of a CTE or as a name of that database
+		return name;
+	}
+	return stored_name;
+}
+
+void Binder::BindCreateViewInfo(Catalog &catalog, CreateViewInfo &base, bool is_stored) {
 	LegacyCase::Normalize(catalog, base);
-	// references to the view's own catalog are resolved through the view's search path anyway - drop the qualifier so
-	// the view keeps working when the database is attached under a different alias
+	// the catalog of the view can be attached under another alias, so the view is stored without its name
 	auto &view_catalog = base.GetQualifiedName().Catalog();
-	if (base.query && !view_catalog.empty()) {
-		CatalogNameStripper::Strip(*base.query, view_catalog);
+	if (base.query && !view_catalog.empty() && !catalog.IsTemporaryCatalog()) {
+		auto view_binder = Binder::CreateBinder(context);
+		view_binder->entry_retriever.SetSearchPath(GetSearchPath(catalog, base.GetQualifiedName().SchemaPath(), true));
+		CatalogNameStripper::entry_name_t entry_name = [&](CatalogType type, const QualifiedName &name,
+		                                                   optional_ptr<AtClause> at_clause) {
+			return view_binder->StoredEntryName(base, is_stored, type, name, at_clause);
+		};
+		// the first name of a column or function stays as written until the binder took it as the catalog
+		vector<reference<ParsedExpression>> candidates;
+		CatalogNameStripper::leading_catalog_t as_written = [&](ParsedExpression &expr) {
+			candidates.push_back(expr);
+			return false;
+		};
+		CatalogNameStripper::Strip(*base.query->node, view_catalog, entry_name, as_written);
+		if (base.binding_mode != CreateViewBindingMode::SKIP_BINDING && !candidates.empty()) {
+			StripBoundLeadingCatalogs(context, base, candidates, entry_name);
+		}
 	}
 	if (base.binding_mode == CreateViewBindingMode::SKIP_BINDING) {
 		return;

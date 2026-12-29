@@ -65,6 +65,7 @@ set(TEST_API_OBJECTS
     test_results.cpp
     test_reset.cpp
     test_get_table_names.cpp
+    test_view_replacement_scan.cpp
     test_prepared_api.cpp
     test_table_info.cpp
     test_index_scan.cpp

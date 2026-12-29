@@ -213,6 +213,35 @@ private:
 	idx_t delim_index;
 };
 
+//! The column references and functions in the query of a view whose first name is spelled like its catalog
+struct LeadingCatalogs {
+	struct Candidate {
+		explicit Candidate(string name_p) : name(std::move(name_p)) {
+		}
+		//! The name as it is written
+		string name;
+		//! Whether the binder resolved the name, and took its first name as a catalog every time
+		bool bound = false;
+		bool catalog = true;
+		//! The candidates of the equal references that this one is computed with
+		vector<idx_t> originals;
+		//! The number of references that are no candidates and are computed with this one
+		idx_t shared = 0;
+		//! What the expression was bound to, each time it was
+		vector<unique_ptr<Expression>> resolved;
+		//! What the reference was replaced by before it was bound, which is all there is where it is only matched
+		vector<unique_ptr<ParsedExpression>> qualified;
+	};
+	//! The name of a column reference or of a function as it is written
+	static string Name(const ParsedExpression &expr);
+	//! The query location that stands for a candidate while the query is bound
+	static QueryLocation Location(idx_t candidate);
+	//! The candidate that a query location stands for
+	optional_idx Find(QueryLocation location) const;
+
+	vector<Candidate> candidates;
+};
+
 //! GlobalBinderState is state shared over the ENTIRE query, including subqueries, views, etc
 struct GlobalBinderState {
 	//! The count of bound_tables
@@ -248,6 +277,8 @@ struct GlobalBinderState {
 	Identifier trigger_creation_name;
 	//! Whether a STRUCT or UNION member was extracted by an empty name, which engines before v2.1.0 reject
 	bool extracts_empty_member_name = false;
+	//! Set while the query of a view is bound to find out which first names are its catalog
+	optional_ptr<LeadingCatalogs> leading_catalogs;
 };
 
 //! Bind the parsed query tree to the actual columns present in the catalog.
@@ -334,11 +365,15 @@ public:
 	BoundStatement BindAlterAddIndex(BoundStatement &result, CatalogEntry &entry, unique_ptr<AlterInfo> alter_info);
 
 	void SetCatalogLookupCallback(catalog_entry_callback_t callback);
-	void BindCreateViewInfo(Catalog &catalog, CreateViewInfo &base);
+	//! Tells the names in the query of a view, which are stored without its catalog, which catalog that is
+	static void MarkViewNames(QueryNode &node, const Identifier &view_catalog);
+	//! Binds the query of a view, a query that is stored already keeps the schemas that it names without a catalog
+	void BindCreateViewInfo(Catalog &catalog, CreateViewInfo &base, bool is_stored = false);
 	static void BindView(ClientContext &context, const SelectStatement &stmt, const Identifier &catalog_name,
 	                     const vector<Identifier> &schema_path, optional_ptr<LogicalDependencyList> dependencies,
 	                     const vector<Identifier> &aliases, vector<LogicalType> &result_types,
-	                     vector<Identifier> &result_names, optional_ptr<const StorageManager> stored_in = nullptr);
+	                     vector<Identifier> &result_names, optional_ptr<const StorageManager> stored_in = nullptr,
+	                     optional_ptr<LeadingCatalogs> leading_catalogs = nullptr);
 
 	void SearchSchema(CreateInfo &info);
 	//! Resolve the leading component of a (possibly qualified) name into a catalog: if it names an attached database it
@@ -400,6 +435,18 @@ public:
 	bool HasVisibleScopedMacros();
 	//! Let a binder without a parent see the macros visible to the given binder
 	void InheritScopedMacros(Binder &scope);
+	//! Notes for the query of a view whether the first name of the column reference or function is a catalog
+	void RecordLeadingCatalog(const ParsedExpression &expr, bool leading_catalog);
+	//! Notes for the query of a view that a reference is folded into an equal one
+	void RecordDuplicate(QueryLocation duplicate, QueryLocation original);
+	//! Notes for the query of a view what the expression at a location was bound to, with or without its name
+	void RecordBound(QueryLocation location, const Expression &expr, bool named = true);
+	//! Notes a group or a position of the select list for an expression and everything below it
+	void RecordBound(const ParsedExpression &expr, const Expression &bound);
+	//! Notes for the query of a view what a column reference was replaced by, which has its location
+	void RecordQualified(const ParsedExpression &qualified);
+	//! Makes the candidates in a copy, as of a macro argument, candidates of their own that the first ones consist of
+	void RecordCopy(ParsedExpression &copy);
 	//! Hide the macros of enclosing WITH clauses from this binder, e.g. when it binds SQL owned by the catalog
 	void HideEnclosingScopedMacros();
 	//! Mark the calls of an expression inlined from the catalog, so that they and the macros they expand to do not see
@@ -588,6 +635,8 @@ private:
 
 	//! Tries to bind the table name with replacement scans
 	BoundStatement BindWithReplacementScan(ClientContext &context, BaseTableRef &ref);
+	//! Whether a replacement scan takes the table name, which becomes one identifier when that means the same file
+	bool HasReplacementScan(QualifiedName &name);
 
 	BoundStatement Bind(SelectStatement &stmt);
 	//! The statement that executes a fully remote statement remotely, or nullptr if the statement is bound as is.
@@ -731,6 +780,9 @@ private:
 	void ExtractUnpivotColumnName(ParsedExpression &expr, vector<Identifier> &result);
 
 	unique_ptr<BoundAtClause> BindAtClause(optional_ptr<AtClause> at_clause);
+	//! Resolves the name that the stored query of a view keeps for an entry
+	QualifiedName StoredEntryName(const CreateViewInfo &base, bool is_stored, CatalogType type,
+	                              const QualifiedName &name, optional_ptr<AtClause> at_clause);
 
 	bool BindTableFunctionParameters(TableFunctionCatalogEntry &table_function, vector<FunctionArgument> &arguments,
 	                                 vector<unique_ptr<Expression>> &positional_arguments,

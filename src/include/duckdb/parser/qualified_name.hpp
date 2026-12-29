@@ -106,11 +106,9 @@ struct QualifiedName {
 
 	//! Return a copy of this name with the name replaced, keeping the (possibly nested) catalog/schema qualification
 	QualifiedName WithName(Identifier name) const {
-		vector<Identifier> qualification;
-		if (!path.empty()) {
-			qualification.insert(qualification.end(), path.begin(), path.end() - 1);
-		}
-		return QualifiedName(std::move(qualification), std::move(name));
+		auto result = Parent();
+		result.path.push_back(std::move(name));
+		return result;
 	}
 	//! Return a copy of this name with the catalog/schema qualification replaced by the given path, keeping the name
 	QualifiedName WithQualification(vector<Identifier> schema_path) const {
@@ -147,6 +145,14 @@ struct QualifiedName {
 		return QualifiedName(std::move(qualification), Name());
 	}
 
+	//! The catalog of the view that this name comes from, a view stores its names without it (not serialized)
+	const Identifier &ViewCatalog() const {
+		return view_catalog;
+	}
+	void SetViewCatalog(Identifier catalog) {
+		view_catalog = std::move(catalog);
+	}
+
 	//! Parse the (optional) schema and a name from a string in the format of e.g. "schema"."table"; if there is no dot
 	//! the schema will be set to INVALID_SCHEMA
 	static QualifiedName Parse(const string &input);
@@ -170,6 +176,8 @@ private:
 	vector<Identifier> path;
 	//! Always-unset identifier, returned by the accessors when a catalog/schema/name component is absent
 	Identifier empty;
+	//! Set while the query of a view is bound
+	Identifier view_catalog;
 };
 
 struct QualifiedColumnName {

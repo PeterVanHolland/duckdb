@@ -19,6 +19,9 @@ namespace {
 //! The query nodes pushed into the remote catalog
 vector<string> binding_pushed_nodes;
 
+//! Whether the time travel catalog finds the schema "past" at a version only
+bool hide_past_schema = false;
+
 //! A local catalog that accepts query node pushdown, rejects MAP values, and answers every pushed node with
 //! a single "pushed" row
 class BindingTestCatalog : public DuckCatalog {
@@ -81,6 +84,14 @@ public:
 
 	bool SupportsTimeTravel() const override {
 		return true;
+	}
+
+	optional_ptr<SchemaCatalogEntry> LookupSchema(CatalogTransaction transaction, const EntryLookupInfo &schema_lookup,
+	                                              OnEntryNotFound if_not_found) override {
+		if (hide_past_schema && !schema_lookup.GetAtClause() && schema_lookup.GetEntryName() == "past") {
+			return nullptr;
+		}
+		return DuckCatalog::LookupSchema(transaction, schema_lookup, if_not_found);
 	}
 };
 
@@ -657,4 +668,42 @@ TEST_CASE("Time travel scans cannot prove that a column has the current table's 
 	auto historical = TestExtractPlan(con, "SELECT k FROM tt.keys AT (VERSION => 1)");
 	REQUIRE(ColumnOriginHelper::GetTableColumnOrigin(*current, 0));
 	REQUIRE_FALSE(ColumnOriginHelper::GetTableColumnOrigin(*historical, 0));
+}
+
+TEST_CASE("A view names the schema that has the table at the version it reads", "[api][view]") {
+	DBConfig config;
+	StorageExtension::Register(config, "test_binding", make_shared_ptr<BindingTestStorageExtension>());
+	StorageExtension::Register(config, "test_time_travel", make_shared_ptr<TimeTravelTestStorageExtension>());
+	DuckDB db(nullptr, &config);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers = 'remote_pushdown'"));
+	REQUIRE_NO_FAIL(con.Query("ATTACH 'tt' AS tt (TYPE test_time_travel)"));
+	for (string schema : {"past", "now"}) {
+		REQUIRE_NO_FAIL(con.Query("CREATE SCHEMA tt." + schema));
+		REQUIRE_NO_FAIL(con.Query("CREATE TABLE tt." + schema + ".tbl AS SELECT '" + schema + "' AS s"));
+	}
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE tt.main.tbl2 AS SELECT 'main' AS s"));
+	REQUIRE_NO_FAIL(con.Query("CREATE MACRO tt.main.version() AS 1"));
+	REQUIRE_NO_FAIL(con.Query("SET search_path = 'tt.past,tt.now'"));
+	hide_past_schema = true;
+	REQUIRE_NO_FAIL(con.Query("CREATE VIEW tt.main.v_now AS SELECT s FROM tt.tbl"));
+	REQUIRE_NO_FAIL(con.Query("CREATE VIEW tt.main.v_past AS SELECT s FROM tt.tbl AT (VERSION => 1)"));
+	REQUIRE_NO_FAIL(con.Query("CREATE VIEW tt.main.v_macro AS SELECT s FROM tt.tbl AT (VERSION => version())"));
+	REQUIRE_NO_FAIL(con.Query("CREATE VIEW tt.main.v_with AS WITH MACRO one() AS 1 "
+	                          "SELECT s FROM tt.tbl2 AT (VERSION => one())"));
+	REQUIRE_NO_FAIL(con.Query("RESET search_path"));
+	auto result = con.Query("SELECT s FROM tt.v_now UNION ALL SELECT s FROM tt.v_past "
+	                        "UNION ALL SELECT s FROM tt.v_macro UNION ALL SELECT s FROM tt.v_with");
+	hide_past_schema = false;
+	REQUIRE(CHECK_COLUMN(result, 0, {"now", "past", "past", "main"}));
+
+	// a table that is in no schema at the version is not taken for a built-in one
+	result = con.Query("CREATE VIEW tt.main.v_none AS SELECT s FROM tt.missing AT (VERSION => 1)");
+	REQUIRE_THAT(result->GetError(), Catch::Contains("Table with name missing does not exist"));
+
+	// a remote without time travel gets the version with the pushed query
+	REQUIRE_NO_FAIL(con.Query("ATTACH 'test' AS s (TYPE test_binding)"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE s.tbl AS SELECT 1 AS i"));
+	REQUIRE_NO_FAIL(con.Query("RESET disabled_optimizers"));
+	REQUIRE_NO_FAIL(con.Query("CREATE VIEW s.v AS SELECT * FROM s.tbl AT (VERSION => 1)"));
 }
