@@ -171,6 +171,23 @@ FROM read_csv('{TEST_DIR}/comment_over_last_ranges.csv', auto_detect=false, deli
 
 endloop
 
+# the scanner in front read the line feed of a line break inside open quotes only, the last range stays unread
+statement ok
+COPY (SELECT encode('1234567;8' || chr(13) || chr(10) || '1234;8' || chr(13) || '"5' || chr(13) || chr(10) || ';9' ||
+    chr(13) || chr(10) || '6')) TO '{TEST_DIR}/open_quote_over_buffer_end.csv' (FORMAT BLOB)
+
+foreach options buffer_size=21 buffer_size=21,parallel=false
+
+query II
+SELECT count(*), count(*) FILTER (b = '8')
+FROM read_csv('{TEST_DIR}/open_quote_over_buffer_end.csv', auto_detect=false, delim=';', quote='"', escape='"',
+    new_line=['\r', '\r\n'], header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, ignore_errors=true,
+    max_line_size=10, {options})
+----
+2	2
+
+endloop
+
 # the scanner in front stops at the text behind a closing quote, the rest of that row is no row
 foreach rows_behind 0 1
 

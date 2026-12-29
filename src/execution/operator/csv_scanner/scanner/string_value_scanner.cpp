@@ -2576,8 +2576,7 @@ void StringValueScanner::SetStart() {
 bool StringValueScanner::StartBehind(const ValidatorLine &previous_scan) {
 	const idx_t buffer_start = iterator.buffer_size * iterator.pos.buffer_idx;
 	const idx_t range_end = ScanEndPos();
-	// A scan that read nothing lies inside a row of an earlier scan
-	if (previous_scan.start_pos == previous_scan.end_pos || previous_scan.end_pos < buffer_start) {
+	if (previous_scan.end_pos < buffer_start) {
 		return false;
 	}
 	idx_t position = previous_scan.end_pos - buffer_start;

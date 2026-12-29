@@ -110,21 +110,35 @@ bool CSVGlobalState::FinishClaim(CSVLocalState &lstate) {
 		FinishScanner(std::move(lstate.csv_reader));
 	}
 	while (auto waiting_scanner = TakeWaitingScanner(finished_idx + 1)) {
+		finished_idx = waiting_scanner->scanner_idx;
+		const idx_t first_idx = finished_idx - waiting_scanner->GetBoundaryIndex();
 		// The last scanner in front that read something tells where the scan starts
-		idx_t previous_idx = finished_idx;
-		auto previous_scan = file_scan->validator.GetLine(previous_idx);
-		while (previous_scan && previous_scan->start_pos == previous_scan->end_pos && previous_idx > 0) {
-			previous_scan = file_scan->validator.GetLine(--previous_idx);
+		optional_ptr<const ValidatorLine> previous_scan;
+		for (idx_t previous_idx = finished_idx; previous_idx > first_idx; previous_idx--) {
+			const auto scan = file_scan->validator.GetLine(previous_idx - 1);
+			if (!scan) {
+				waiting_scanners[previous_idx] = std::move(waiting_scanner);
+				return false;
+			}
+			if (scan->start_pos == scan->end_pos) {
+				// It lies inside a row of an earlier scan
+				continue;
+			}
+			if (!previous_scan) {
+				previous_scan = scan;
+				if (scan->end_pos == scan->start_pos + 1 && file_scan->state_machine->dialect_options.num_cols > 1) {
+					// It read a line break and no row, the scan before it tells whether that lies inside open quotes
+					continue;
+				}
+			} else if (scan->end_states.IsQuotedCurrent()) {
+				previous_scan = nullptr;
+			}
+			break;
 		}
-		if (!previous_scan) {
-			waiting_scanners[previous_idx + 1] = std::move(waiting_scanner);
-			return false;
-		}
-		if (waiting_scanner->StartBehind(*previous_scan)) {
+		if (previous_scan && waiting_scanner->StartBehind(*previous_scan)) {
 			lstate.csv_reader = std::move(waiting_scanner);
 			return true;
 		}
-		finished_idx = waiting_scanner->scanner_idx;
 		FinishScanner(std::move(waiting_scanner));
 	}
 	return false;
