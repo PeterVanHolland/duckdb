@@ -66,6 +66,18 @@ SELECT count(a) FROM read_csv('{TEST_DIR}/cast_line_feed.csv', auto_detect=false
 ----
 CSV Error on Line: 587
 
+# the last value is quoted and ends the file, a toggled quote opens and closes at any place of a value
+statement ok
+COPY (SELECT (repeat('1234;7' || getvariable('crlf'), 512) || '5;6' || getvariable('crlf') || 'x;9' ||
+    getvariable('crlf') || '8;"9"')::BLOB) TO '{TEST_DIR}/cast_quote_toggle.csv' (FORMAT BLOB)
+
+statement error
+SELECT count(a) FROM read_csv('{TEST_DIR}/cast_quote_toggle.csv', auto_detect=false, delim=';', quote='"', escape='',
+    new_line='\r\n', header=false, columns={'a': 'INTEGER', 'b': 'INTEGER'}, buffer_size=4096,
+    embedded_quotes='toggle', unescaped_quote='ignore')
+----
+CSV Error on Line: 514
+
 # invalid UTF-8 in the last row, the second buffer of 14 bytes starts with the line break of the second row
 statement ok
 COPY (SELECT ('1,ok,x' || getvariable('crlf') || '2,ok,z' || getvariable('crlf') || '3,')::BLOB || '\xFF'::BLOB ||
@@ -89,7 +101,7 @@ SELECT count(*), count(*) FILTER (WHERE b = '6789012') FROM read_csv('{TEST_DIR}
 ----
 512	1
 
-# a quote that is never closed in front of the last range is an error of a strict read
+# a quote that is never closed in front of the last range is an error
 statement ok
 COPY (SELECT (repeat('1234;7' || getvariable('crlf'), 511) || '5;"67890123' || getvariable('crlf') || 'x' ||
     getvariable('crlf'))::BLOB) TO '{TEST_DIR}/open_quote.csv' (FORMAT BLOB)
@@ -100,13 +112,13 @@ SELECT count(*) FROM read_csv('{TEST_DIR}/open_quote.csv', auto_detect=false, de
 ----
 CSV Error on Line: 512
 
-# a read that is not strict takes it as a value
+# the same quote starts a value that ends in front of the last line break
 query II
 SELECT count(*), max(length(b)) FROM read_csv('{TEST_DIR}/open_quote.csv', auto_detect=false, delim=';', quote='"',
-    escape='"', new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size=4096,
-    strict_mode=false)
+    escape='"', new_line=['\n', '\r', '\r\n'], header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size=4096,
+    escape_mode='anywhere', column_count_mismatch='truncate', unescaped_quote='ignore', unterminated_quote='value')
 ----
-512	12
+512	11
 
 # with ignore_errors the row of the open quote is skipped and the bytes behind its first line break are not read
 statement ok
