@@ -3,6 +3,12 @@
 # group: [nested_schema]
 
 statement ok
+ATTACH ':memory:' AS home;
+
+statement ok
+USE home;
+
+statement ok
 ATTACH ':memory:' AS lake;
 
 statement ok
@@ -50,7 +56,7 @@ statement ok
 CREATE VIEW lake.pv AS SELECT p.m() AS id;
 
 statement ok
-CREATE SCHEMA memory.p;
+CREATE SCHEMA home.p;
 
 query I
 SELECT id FROM lake.pv;
@@ -77,7 +83,7 @@ CREATE VIEW kv AS WITH RECURSIVE r(k, v) USING KEY (k, max(s.twice(v)) AS v) AS 
 SELECT v FROM r;
 
 statement ok
-USE memory;
+USE home;
 
 query I
 SELECT v FROM lake.kv;
