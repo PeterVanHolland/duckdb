@@ -19,12 +19,15 @@ namespace duckdb {
 
 //! Information used to validate
 struct ValidatorLine {
-	ValidatorLine(idx_t start_pos_p, idx_t end_pos_p, CSVStates end_states_p)
-	    : start_pos(start_pos_p), end_pos(end_pos_p), end_states(end_states_p) {
+	ValidatorLine(idx_t start_pos_p, idx_t end_pos_p, CSVStates end_states_p, bool started_behind_scan_p)
+	    : start_pos(start_pos_p), end_pos(end_pos_p), end_states(end_states_p),
+	      started_behind_scan(started_behind_scan_p) {
 	}
 	const idx_t start_pos;
 	const idx_t end_pos;
 	const CSVStates end_states;
+	//! Whether the scan started where the last scan in front of it that read something ended
+	const bool started_behind_scan;
 };
 
 struct ThreadLines {

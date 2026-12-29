@@ -2603,6 +2603,7 @@ bool StringValueScanner::StartBehind(const ValidatorLine &previous_scan) {
 	iterator.pos.buffer_pos = position;
 	iterator.done = false;
 	start_not_found = false;
+	started_behind_scan = true;
 	states = next_states;
 	lines_read += inside_row;
 	SetFirstLinePosition();
@@ -2709,7 +2710,7 @@ void StringValueScanner::ProcessRemainingBuffers() {
 }
 
 ValidatorLine StringValueScanner::GetValidationLine() {
-	return {start_pos, result.iterator.GetGlobalCurrentPos(), states};
+	return {start_pos, result.iterator.GetGlobalCurrentPos(), states, started_behind_scan};
 }
 
 } // namespace duckdb

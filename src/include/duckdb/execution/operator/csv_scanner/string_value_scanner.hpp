@@ -582,6 +582,8 @@ private:
 	idx_t start_pos;
 	//! Set when no try found a row to start with and one of them ran to the end of the file
 	bool start_not_found = false;
+	//! Set when the scan started where a scan in front of it ended
+	bool started_behind_scan = false;
 	//! Pointer to the previous buffer handle, necessary for over-buffer values
 	shared_ptr<CSVBufferHandle> previous_buffer_handle;
 	//! Strict state machine is basically a state machine with rfc 4180 set to true, used to figure out a new line.
