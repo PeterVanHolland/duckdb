@@ -1,3 +1,4 @@
+#include "duckdb/function/table_function_input.hpp"
 #include "catch.hpp"
 #include "test_helpers.hpp"
 #include "duckdb/common/multi_file/base_file_reader.hpp"
@@ -17,6 +18,7 @@
 #include "duckdb/common/value_operations/value_operations.hpp"
 #include "duckdb/function/scalar/nested_functions.hpp"
 #include "duckdb/function/scalar/struct_functions.hpp"
+#include "duckdb/function/table_function_input.hpp"
 
 using namespace duckdb;
 
