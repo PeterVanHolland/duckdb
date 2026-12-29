@@ -1,4 +1,5 @@
 #include "duckdb/parser/expression/type_expression.hpp"
+#include "duckdb/common/types/string_type.hpp"
 #include <bitset>
 #include "duckdb/common/types/geometry_crs.hpp"
 #include "duckdb/common/extension_type_info.hpp"
@@ -26,8 +27,16 @@ bool TypeExpression::IsSQLType(LogicalTypeId id) {
 	return admitted_ids.test(static_cast<uint8_t>(id));
 }
 
-bool TypeExpression::HasEmptyStructMemberName(const LogicalType &type) {
+bool TypeExpression::HasEmptyMemberName(const LogicalType &type) {
 	return TypeVisitor::Contains(type, [](const LogicalType &child) {
+		if (child.id() == LogicalTypeId::UNION && child.HasParameters()) {
+			for (idx_t member_idx = 0; member_idx < UnionType::GetMemberCount(child); member_idx++) {
+				if (UnionType::GetMemberName(child, member_idx).empty()) {
+					return true;
+				}
+			}
+			return false;
+		}
 		if (child.id() != LogicalTypeId::STRUCT || !child.HasParameters()) {
 			return false;
 		}
