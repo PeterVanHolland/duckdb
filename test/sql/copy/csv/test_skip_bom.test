@@ -26,3 +26,42 @@ Anna Andreadi	West
 Chuck Magee	East
 Kelly Williams	Central
 Cassandra Brandow	South
+
+# the first value is quoted and holds the delimiter
+statement ok
+COPY (SELECT unnest([chr(65279) || '"Smith, Ann",10', '"Low, Bob",20']))
+TO '{TEST_DIR}/bom_quoted_value.csv' (HEADER false, QUOTE '', DELIM '|');
+
+query II
+SELECT column0, column1 FROM read_csv('{TEST_DIR}/bom_quoted_value.csv');
+----
+Smith, Ann	10
+Low, Bob	20
+
+query II
+SELECT column0, column1 FROM read_csv('{TEST_DIR}/bom_quoted_value.csv', skip = 0);
+----
+Smith, Ann	10
+Low, Bob	20
+
+# the header is quoted and holds a line break
+statement ok
+COPY (SELECT unnest([chr(65279) || '"full', 'name","id"', '"Ann",10', '"Bob",20']))
+TO '{TEST_DIR}/bom_quoted_header.csv' (HEADER false, QUOTE '', DELIM '|');
+
+query II
+SELECT COLUMNS(*) FROM read_csv('{TEST_DIR}/bom_quoted_header.csv', auto_detect = false, delim = ',', quote = '"',
+	header = true, columns = {'name': 'VARCHAR', 'id': 'INTEGER'});
+----
+Ann	10
+Bob	20
+
+# the mark belongs to a comment line that is skipped
+statement ok
+COPY (SELECT unnest([chr(65279) || '# people', 'name,city', 'Ann,Rome', '# note']))
+TO '{TEST_DIR}/bom_skipped_comment.csv' (HEADER false, QUOTE '', DELIM '|');
+
+query II
+SELECT name, city FROM read_csv('{TEST_DIR}/bom_skipped_comment.csv', skip = 1);
+----
+Ann	Rome
