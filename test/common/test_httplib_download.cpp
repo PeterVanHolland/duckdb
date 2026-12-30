@@ -9,12 +9,23 @@
 #include "test_helpers.hpp"
 
 #include <atomic>
+#include <chrono>
 #include <stdexcept>
 #include <thread>
 
 namespace duckdb {
 
+static void CheckHTTPDownloads(idx_t response_length, bool large_body_only);
+
 TEST_CASE("Built-in HTTP client downloads responses", "[httplib]") {
+	CheckHTTPDownloads(256 * 1024 + 1, false);
+}
+
+TEST_CASE("Built-in HTTP client downloads 100 MiB responses", "[httplib][.]") {
+	CheckHTTPDownloads(100 * 1024 * 1024 + 1, true);
+}
+
+static void CheckHTTPDownloads(idx_t response_length, bool large_body_only) {
 	DBConfig config;
 	config.options.load_extensions = false;
 	DuckDB db(nullptr, &config);
@@ -31,7 +42,6 @@ TEST_CASE("Built-in HTTP client downloads responses", "[httplib]") {
 	Connection connection(db);
 	REQUIRE_NO_FAIL(connection.Query("CALL enable_logging('HTTP', storage = 'memory')"));
 
-	idx_t response_length = 100 * 1024 * 1024 + 1;
 	bool chunked = false;
 	bool truncated = false;
 	bool retry_truncated = false;
@@ -40,48 +50,65 @@ TEST_CASE("Built-in HTTP client downloads responses", "[httplib]") {
 	bool stream_content = false;
 	bool no_content = false;
 	bool not_found = false;
+	bool delay_callbacks = false;
+	bool delay_body = false;
+	optional<double> first_byte_seconds;
 	SECTION("Content-Length") {
 	}
 	SECTION("Chunked") {
 		chunked = true;
 	}
-	SECTION("Truncated Content-Length") {
-		response_length = 128;
-		truncated = true;
-		automatic_retries = GENERATE(false, true);
-	}
-	SECTION("Truncated Content-Length retries with a complete body") {
-		response_length = 128;
-		retry_truncated = true;
-		use_callbacks = GENERATE(false, true);
-		stream_content = use_callbacks;
-	}
-	SECTION("Completed HTTP error retains its reason in logs") {
-		response_length = 128;
-		not_found = true;
-	}
-	SECTION("Successful streaming delivers headers before content") {
-		response_length = 128;
-		use_callbacks = true;
-		stream_content = true;
-	}
-	SECTION("Content-only callback receives the body") {
-		response_length = 128;
-		stream_content = true;
-	}
-	SECTION("Response-only callback retains the buffered body") {
-		response_length = 128;
-		use_callbacks = true;
-	}
-	SECTION("204 delivers headers without a body") {
-		response_length = 0;
-		use_callbacks = true;
-		no_content = true;
-	}
-	SECTION("Content-only callback, 204 No Content") {
-		response_length = 0;
-		stream_content = true;
-		no_content = true;
+	if (!large_body_only) {
+		SECTION("Truncated Content-Length") {
+			response_length = 128;
+			truncated = true;
+			automatic_retries = GENERATE(false, true);
+		}
+		SECTION("Truncated Content-Length retries with a complete body") {
+			response_length = 128;
+			retry_truncated = true;
+			use_callbacks = GENERATE(false, true);
+			stream_content = use_callbacks;
+		}
+		SECTION("Completed HTTP error retains its reason in logs") {
+			response_length = 128;
+			not_found = true;
+		}
+		SECTION("Successful streaming delivers headers before content") {
+			response_length = 128;
+			use_callbacks = true;
+			stream_content = true;
+		}
+		SECTION("Duration includes header and body consumer delays but time to first byte excludes them") {
+			response_length = 128;
+			use_callbacks = true;
+			stream_content = true;
+			delay_callbacks = true;
+		}
+		SECTION("Delayed body does not change time to first byte") {
+			response_length = 128;
+			use_callbacks = true;
+			stream_content = true;
+			delay_body = true;
+		}
+		SECTION("Content-only callback receives the body") {
+			response_length = 128;
+			stream_content = true;
+		}
+		SECTION("Response-only callback retains the buffered body") {
+			response_length = 128;
+			use_callbacks = true;
+		}
+		SECTION("204 delivers headers without a body") {
+			response_length = 0;
+			use_callbacks = true;
+			no_content = true;
+		}
+		SECTION("Content-only callback, 204 No Content") {
+			response_length = 0;
+			stream_content = true;
+			no_content = true;
+		}
 	}
 
 	const string block(64 * 1024, 'x');
@@ -113,6 +140,9 @@ TEST_CASE("Built-in HTTP client downloads responses", "[httplib]") {
 			response.set_content_provider(
 			    response_length, "application/octet-stream",
 			    [&, truncate](idx_t offset, idx_t, duckdb_httplib::DataSink &sink) {
+				    if (delay_body && offset == 0) {
+					    std::this_thread::sleep_for(std::chrono::milliseconds(25));
+				    }
 				    if (truncate && offset > 0) {
 					    return false;
 				    }
@@ -164,12 +194,29 @@ TEST_CASE("Built-in HTTP client downloads responses", "[httplib]") {
 			}
 			CHECK(content.empty());
 			CHECK(response.body.empty());
+			REQUIRE(request.metrics.time_to_first_byte_seconds);
+			if (delay_callbacks || delay_body) {
+				first_byte_seconds = request.metrics.time_to_first_byte_seconds;
+			}
+			if (delay_callbacks) {
+				std::this_thread::sleep_for(std::chrono::milliseconds(25));
+				CHECK(request.metrics.time_to_first_byte_seconds == first_byte_seconds);
+			}
 			return HTTPResponseAction::CONTINUE;
 		};
 	}
 	if (stream_content) {
 		request.response_content_handler = [&](const_data_ptr_t data, idx_t size) {
 			content_calls++;
+			REQUIRE(request.metrics.time_to_first_byte_seconds);
+			if (delay_callbacks || delay_body) {
+				REQUIRE(first_byte_seconds);
+				CHECK(request.metrics.time_to_first_byte_seconds == first_byte_seconds);
+			}
+			if (delay_callbacks && content_calls == 1) {
+				std::this_thread::sleep_for(std::chrono::milliseconds(25));
+				CHECK(request.metrics.time_to_first_byte_seconds == first_byte_seconds);
+			}
 			CHECK(response_calls == (use_callbacks ? sends.load() : 0));
 			content.append(const_char_ptr_cast(data), size);
 			return HTTPResponseAction::CONTINUE;
@@ -180,6 +227,19 @@ TEST_CASE("Built-in HTTP client downloads responses", "[httplib]") {
 	auto response = http_util.Request(request, client);
 	REQUIRE(response);
 	CHECK_FALSE(response->stopped_by_callback);
+	REQUIRE(request.metrics.start_time);
+	REQUIRE(request.metrics.duration_us);
+	CHECK(*request.metrics.duration_us >= 0);
+	CHECK(request.metrics.response_body_bytes == (truncated ? 16 : response_length));
+	REQUIRE(request.metrics.time_to_first_byte_seconds);
+	CHECK(*request.metrics.time_to_first_byte_seconds >= 0);
+	if (delay_callbacks || delay_body) {
+		REQUIRE(first_byte_seconds);
+		CHECK(request.metrics.time_to_first_byte_seconds == first_byte_seconds);
+	}
+	if (delay_callbacks) {
+		CHECK(*request.metrics.duration_us >= static_cast<int64_t>(*first_byte_seconds * 1000000) + 50000);
+	}
 	auto logs = connection.Query("SELECT response.status, response.reason FROM duckdb_logs_parsed('HTTP')");
 	REQUIRE_NO_FAIL(*logs);
 	if (retry_truncated) {
@@ -356,14 +416,16 @@ TEST_CASE("Built-in HTTP delivery stops and exceptions do not retry and requests
 	};
 	idx_t header_calls = 0;
 	idx_t body_calls = 0;
+	idx_t body_bytes = 0;
 	request.response_headers_handler = [&](const HTTPResponse &response) {
 		header_calls++;
 		CHECK(response.status == HTTPStatusCode::ServiceUnavailable_503);
 		CHECK(response.url == url);
 		return stop_in_body ? HTTPResponseAction::CONTINUE : stop();
 	};
-	request.response_content_handler = [&](const_data_ptr_t, idx_t) {
+	request.response_content_handler = [&](const_data_ptr_t, idx_t size) {
 		body_calls++;
+		body_bytes += size;
 		CHECK(header_calls == 1);
 		return stop();
 	};
@@ -381,6 +443,12 @@ TEST_CASE("Built-in HTTP delivery stops and exceptions do not retry and requests
 	CHECK(sends.load() == 1);
 	CHECK(header_calls == 1);
 	CHECK(body_calls == (stop_in_body ? 1 : 0));
+	REQUIRE(request.metrics.start_time);
+	REQUIRE(request.metrics.duration_us);
+	CHECK(*request.metrics.duration_us >= 0);
+	CHECK(request.metrics.response_body_bytes == body_bytes);
+	CHECK((body_bytes > 0) == stop_in_body);
+	CHECK(request.metrics.time_to_first_byte_seconds.has_value());
 
 	request.response_headers_handler = nullptr;
 	request.response_content_handler = nullptr;
@@ -389,6 +457,8 @@ TEST_CASE("Built-in HTTP delivery stops and exceptions do not retry and requests
 	CHECK(response->Success());
 	CHECK_FALSE(response->stopped_by_callback);
 	CHECK(response->body == "response body");
+	CHECK(request.metrics.response_body_bytes == 13);
+	CHECK(request.metrics.time_to_first_byte_seconds.has_value());
 }
 
 TEST_CASE("Built-in HTTP direct requests reset response delivery on reuse", "[httplib]") {
@@ -419,12 +489,13 @@ TEST_CASE("Built-in HTTP direct requests reset response delivery on reuse", "[ht
 		action = HTTPResponseAction::BUFFER_BOUNDED;
 	}
 
+	const string first_body = action == HTTPResponseAction::BUFFER_BOUNDED ? string(65537, 'x') : "first body";
 	std::atomic<idx_t> sends {0};
 	duckdb_httplib::Server server;
 	server.Get("/", [&](const duckdb_httplib::Request &, duckdb_httplib::Response &response) {
 		const auto first_send = ++sends == 1;
 		response.status = 200;
-		response.set_content(first_send ? "first body" : "second body", "text/plain");
+		response.set_content(first_send ? first_body : "second body", "text/plain");
 	});
 	auto port = server.bind_to_any_port("127.0.0.1");
 	REQUIRE(port > 0);
@@ -454,9 +525,16 @@ TEST_CASE("Built-in HTTP direct requests reset response delivery on reuse", "[ht
 		CHECK(response->status == HTTPStatusCode::OK_200);
 		CHECK(response->Success());
 		CHECK(response->stopped_by_callback == (action == HTTPResponseAction::STOP));
-		CHECK(response->body == (action == HTTPResponseAction::STOP ? "" : "first body"));
+		CHECK(response->body == (action == HTTPResponseAction::STOP ? "" : first_body.substr(0, 65536)));
+		CHECK(response->body_truncated == (action == HTTPResponseAction::BUFFER_BOUNDED));
 	}
 	CHECK(sends.load() == 1);
+	REQUIRE(request.metrics.start_time);
+	REQUIRE(request.metrics.duration_us);
+	CHECK(*request.metrics.duration_us >= 0);
+	const bool received_body = !throw_in_callback && action != HTTPResponseAction::STOP;
+	CHECK(request.metrics.response_body_bytes == (received_body ? first_body.size() : 0));
+	CHECK(request.metrics.time_to_first_byte_seconds.has_value());
 
 	request.response_headers_handler = nullptr;
 	string content;
@@ -470,6 +548,22 @@ TEST_CASE("Built-in HTTP direct requests reset response delivery on reuse", "[ht
 	CHECK_FALSE(response->stopped_by_callback);
 	CHECK(content == "second body");
 	CHECK(response->body.empty());
+	CHECK(request.metrics.response_body_bytes == content.size());
+	CHECK(request.metrics.time_to_first_byte_seconds.has_value());
+	CHECK(request.metrics.start_time.has_value());
+	CHECK(request.metrics.duration_us.has_value());
+
+	server.stop();
+	listener.join();
+	cleanup.release();
+	response = client->Request(request);
+	CHECK(response->HasRequestError());
+	CHECK(response->status == HTTPStatusCode::INVALID);
+	CHECK_FALSE(request.metrics.time_to_first_byte_seconds);
+	CHECK_FALSE(request.metrics.response_body_bytes);
+	REQUIRE(request.metrics.start_time);
+	REQUIRE(request.metrics.duration_us);
+	CHECK(*request.metrics.duration_us >= 0);
 }
 
 } // namespace duckdb
