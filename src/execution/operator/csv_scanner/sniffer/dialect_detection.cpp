@@ -233,8 +233,8 @@ void CSVSniffer::AnalyzeDialectCandidate(unique_ptr<ColumnCountScanner> scanner,
                                          vector<unique_ptr<ColumnCountScanner>> &successful_candidates) {
 	// The sniffed_column_counts variable keeps track of the number of columns found for each row
 	auto &sniffed_column_counts = scanner->ParseChunk();
+	// The lines to skip in front of the first row, not counting comment lines
 	idx_t dirty_notes = 0;
-	idx_t dirty_notes_minus_comments = 0;
 	idx_t empty_lines = 0;
 	if (sniffed_column_counts.error) {
 		if (!scanner->error_handler->HasError(MAXIMUM_LINE_SIZE)) {
@@ -300,18 +300,16 @@ void CSVSniffer::AnalyzeDialectCandidate(unique_ptr<ColumnCountScanner> scanner,
 			padding_count = 0;
 			// we use the maximum number of num_cols that we find
 			num_cols = sniffed_column_counts[row].number_of_columns;
-			dirty_notes = row + sniffed_column_counts[row].empty_lines;
 			empty_lines = sniffed_column_counts[row].empty_lines;
-			dirty_notes_minus_comments = dirty_notes - comment_rows;
+			dirty_notes = row + empty_lines - comment_rows;
 			header_idx = row;
 			consistent_rows = 1;
 		} else if (sniffed_column_counts[row].number_of_columns == num_cols || (use_most_frequent_columns)) {
 			if (!first_valid) {
 				first_valid = true;
 				sniffed_column_counts.state_machine.dialect_options.rows_until_header = row;
-				dirty_notes = row + sniffed_column_counts[row].empty_lines;
 				empty_lines = sniffed_column_counts[row].empty_lines;
-				dirty_notes_minus_comments = dirty_notes - comment_rows;
+				dirty_notes = row + empty_lines - comment_rows;
 				num_cols = sniffed_column_counts[row].number_of_columns;
 			}
 			if (sniffed_column_counts[row].number_of_columns != num_cols) {
@@ -348,10 +346,9 @@ void CSVSniffer::AnalyzeDialectCandidate(unique_ptr<ColumnCountScanner> scanner,
 
 	// If the number of rows is consistent with the calculated value after accounting for skipped rows and the
 	// start row.
-	const bool rows_consistent = consistent_rows +
-	                                 (dirty_notes_minus_comments - options.dialect_options.skip_rows.GetValue()) +
-	                                 comment_rows - empty_lines ==
-	                             sniffed_column_counts.result_position - options.dialect_options.skip_rows.GetValue();
+	const bool rows_consistent =
+	    consistent_rows + (dirty_notes - options.dialect_options.skip_rows.GetValue()) + comment_rows - empty_lines ==
+	    sniffed_column_counts.result_position - options.dialect_options.skip_rows.GetValue();
 	// If there are more than one consistent row.
 	const bool more_than_one_row = consistent_rows > 1;
 
@@ -472,7 +469,7 @@ void CSVSniffer::AnalyzeDialectCandidate(unique_ptr<ColumnCountScanner> scanner,
 			}
 			sniffing_state_machine.dialect_options.skip_rows = options.dialect_options.skip_rows.GetValue();
 		} else if (!options.null_padding.GetValue()) {
-			sniffing_state_machine.dialect_options.skip_rows = dirty_notes_minus_comments;
+			sniffing_state_machine.dialect_options.skip_rows = dirty_notes;
 		}
 		successful_candidates.clear();
 		sniffing_state_machine.dialect_options.num_cols = num_cols;
@@ -551,6 +548,12 @@ void CSVSniffer::RefineCandidates() {
 			if (RefineCandidateNextChunk(*cur_candidate) && !cur_candidate->GetResult().error) {
 				successful_candidates.push_back(std::move(cur_candidate));
 			}
+		}
+		if (successful_candidates.empty() && !candidates.empty() && !set_columns.IsSet() &&
+		    candidates[0]->GetStateMachine().state_machine_options.comment != '\0') {
+			// No dialect with the comment fits every row, the scan names the first one that does not fit
+			candidates.resize(1);
+			return;
 		}
 		candidates = std::move(successful_candidates);
 		if (done) {

@@ -1,0 +1,114 @@
+# name: test/sql/copy/csv/csv_sniff_comment_lines.test
+# description: The sniffer finds the rows of a CSV file with comment lines like those of the file without them
+# group: [csv]
+
+# a comment line is no line to skip
+statement ok
+COPY (
+	SELECT l FROM (VALUES (1, '# note'), (2, 'a,b'), (3, 'pen,1'), (4, 'cup,2')) t(i, l) ORDER BY i
+) TO '{TEST_DIR}/comment_front.csv' (HEADER false, QUOTE '', DELIM '|');
+
+query II
+SELECT * FROM read_csv('{TEST_DIR}/comment_front.csv', header = false);
+----
+a	b
+pen	1
+cup	2
+
+# a title and an empty line between the comment lines are lines to skip
+statement ok
+COPY (
+	SELECT l FROM (
+		VALUES (1, '# note'), (2, 'title'), (3, ''), (4, '# note'), (5, 'a,b'), (6, 'pen,1')
+	) t(i, l) ORDER BY i
+) TO '{TEST_DIR}/comment_title.csv' (HEADER false, QUOTE '', DELIM '|');
+
+query II
+SELECT a, b FROM read_csv('{TEST_DIR}/comment_title.csv');
+----
+pen	1
+
+query IT
+SELECT SkipRows, Comment FROM sniff_csv('{TEST_DIR}/comment_title.csv', comment = '#');
+----
+2	#
+
+# a comment line behind the rows that the sniffer analyzes first
+statement ok
+COPY (
+	SELECT l FROM (
+		SELECT i, i || ',' || i AS l FROM range(3000) t(i)
+		UNION ALL VALUES (-1, '# note'), (2500, '# note')
+	) ORDER BY i
+) TO '{TEST_DIR}/comment_late.csv' (HEADER false, QUOTE '', DELIM '|');
+
+query II
+SELECT count(*), min(column0) FROM read_csv('{TEST_DIR}/comment_late.csv');
+----
+3000	0
+
+# the quotes of the values are found behind comment lines
+statement ok
+COPY (
+	SELECT l FROM (VALUES (1, '# note'), (2, '# note'), (3, 'a,b'), (4, '"pen","6"'), (5, '# note')) t(i, l) ORDER BY i
+) TO '{TEST_DIR}/comment_quoted.csv' (HEADER false, QUOTE '', DELIM '|');
+
+query II
+SELECT a, b + 1 FROM read_csv('{TEST_DIR}/comment_quoted.csv');
+----
+pen	7
+
+query II
+SELECT a, b + 1 FROM read_csv('{TEST_DIR}/comment_quoted.csv', comment = '#');
+----
+pen	7
+
+# the same behind a line that the user skips
+statement ok
+COPY (
+	SELECT l FROM (VALUES (1, 'title'), (2, '# note'), (3, 'a,b'), (4, '"pen","6"'), (5, '# note')) t(i, l) ORDER BY i
+) TO '{TEST_DIR}/comment_quoted_skip.csv' (HEADER false, QUOTE '', DELIM '|');
+
+query II
+SELECT a, b + 1 FROM read_csv('{TEST_DIR}/comment_quoted_skip.csv', skip = 1);
+----
+pen	7
+
+# an escaped quote behind the rows that the sniffer analyzes first
+statement ok
+COPY (
+	SELECT l FROM (
+		SELECT i, i || ',"' || if(i = 2500, 'x ""y""', 'x') || '"' AS l FROM range(3000) t(i)
+		UNION ALL VALUES (-2, 'title'), (-1, '# note')
+	) ORDER BY i
+) TO '{TEST_DIR}/comment_escape_skip.csv' (HEADER false, QUOTE '', DELIM '|');
+
+query II
+SELECT count(*), max(column1) FROM read_csv('{TEST_DIR}/comment_escape_skip.csv', skip = 1, comment = '#');
+----
+3000	x "y"
+
+# rows that end with a delimiter behind the rows that the sniffer analyzes first
+statement ok
+COPY (
+	SELECT l FROM (
+		SELECT i, i || ',' || i || ',' AS l FROM range(3000) t(i)
+		UNION ALL VALUES (-2, '# note'), (-1, 'a,b')
+	) ORDER BY i
+) TO '{TEST_DIR}/comment_delimiter.csv' (HEADER false, QUOTE '', DELIM '|');
+
+query II
+SELECT count(*), max(b) FROM read_csv('{TEST_DIR}/comment_delimiter.csv', comment = '#');
+----
+3000	2999
+
+# columns that the user gives keep the error that names them
+statement ok
+COPY (
+	SELECT i || if(i < 2048, ',x', ',x,y') FROM range(3000) t(i) ORDER BY i
+) TO '{TEST_DIR}/comment_columns.csv' (HEADER false, QUOTE '', DELIM '|');
+
+statement error
+SELECT * FROM read_csv('{TEST_DIR}/comment_columns.csv', columns = {'a': 'BIGINT', 'b': 'VARCHAR'}, comment = '#');
+----
+Columns are set as
