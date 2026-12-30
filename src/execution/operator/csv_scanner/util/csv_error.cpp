@@ -24,13 +24,17 @@ CSVErrorHandler::CSVErrorHandler(bool ignore_errors_p, bool store_ignored_errors
     : ignore_errors(ignore_errors_p), store_ignored_errors(store_ignored_errors_p) {
 }
 
-void CSVErrorHandler::ThrowError(const CSVError &csv_error) {
+static bool IsBeforeBoundary(const CSVError &error, optional_idx boundary_end) {
+	return !boundary_end.IsValid() || error.GetBoundaryIndex() < boundary_end.GetIndex();
+}
+
+void CSVErrorHandler::ThrowError(const CSVError &csv_error, optional_idx boundary_end) {
 	auto error_to_throw = csv_error;
 	idx_t error_to_throw_row = GetLineInternal(error_to_throw.error_info);
 	if (PrintLineNumber(error_to_throw) && !errors.empty()) {
 		// We stored a previous error here, we pick the one that happens the earliest to throw
 		for (const auto &error : errors) {
-			if (CanGetLine(error.GetBoundaryIndex())) {
+			if (IsBeforeBoundary(error, boundary_end) && CanGetLine(error.GetBoundaryIndex())) {
 				idx_t cur_error_to_throw = GetLineInternal(error.error_info);
 				if (cur_error_to_throw < error_to_throw_row) {
 					error_to_throw = error;
@@ -93,16 +97,21 @@ void CSVErrorHandler::ErrorIfNeeded() {
 	}
 }
 
-void CSVErrorHandler::ErrorIfAny() {
+void CSVErrorHandler::ErrorIfAny(optional_idx boundary_end) {
 	lock_guard<mutex> parallel_lock(main_mutex);
-	if (ignore_errors || errors.empty()) {
+	if (ignore_errors) {
 		// Nothing to error
 		return;
 	}
-	if (!CanGetLine(errors[0].error_info.boundary_idx)) {
-		throw InternalException("Failed to get error information for boundary index");
+	for (auto &error : errors) {
+		if (!IsBeforeBoundary(error, boundary_end)) {
+			continue;
+		}
+		if (!CanGetLine(error.GetBoundaryIndex())) {
+			throw InternalException("Failed to get error information for boundary index");
+		}
+		ThrowError(error, boundary_end);
 	}
-	ThrowError(errors[0]);
 }
 
 void CSVErrorHandler::ErrorIfTypeExists(CSVErrorType error_type) {

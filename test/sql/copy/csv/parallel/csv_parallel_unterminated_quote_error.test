@@ -1,0 +1,30 @@
+# name: test/sql/copy/csv/parallel/csv_parallel_unterminated_quote_error.test
+# description: The error of an unterminated quote is reported when the boundaries behind it do not line up
+# group: [parallel]
+
+statement ok
+SET threads=2
+
+# Three boundaries of 64KB. The 9362 rows of the first one make it likely that the unterminated quote in the
+# second one is found before they are read. The scan of the third one starts behind that quote
+statement ok
+COPY (
+    SELECT (repeat('[1],ok' || chr(10), 9362) || repeat('[1],' || repeat('s', 1019) || chr(10), 63) ||
+            '[1],"q' || chr(10) || repeat('[1],t' || chr(10), 400))::BLOB
+) TO '{TEST_DIR}/unterminated_quote.csv' (FORMAT BLOB);
+
+loop i 0 5
+
+statement error
+SELECT * FROM read_csv('{TEST_DIR}/unterminated_quote.csv', auto_detect=false, header=false,
+                       columns={'a': 'INTEGER[]', 'b': 'VARCHAR'}, buffer_size=65536, parallel=true);
+----
+Value with unterminated quote found.
+
+endloop
+
+statement error
+SELECT * FROM read_csv('{TEST_DIR}/unterminated_quote.csv', auto_detect=false, header=false,
+                       columns={'a': 'INTEGER[]', 'b': 'VARCHAR'}, buffer_size=65536, parallel=false);
+----
+Value with unterminated quote found.
