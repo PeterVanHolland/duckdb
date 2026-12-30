@@ -1,0 +1,18 @@
+# name: benchmark/micro/copy/to_parquet_partition_by_delayed_files.benchmark
+# description: Copy to Parquet with 256 small partitions when every file operation waits 6 ms, as remote storage does
+# group: [copy]
+
+name Copy to Parquet, 256 partitions, delayed files
+group copy
+
+require parquet
+
+load
+CREATE TABLE tbl AS SELECT (i % 256)::INT32 AS part_col, i::INT32 AS v FROM range(0, 5000) tbl(i);
+SET GLOBAL debug_local_file_system_delay_ms=6;
+
+run
+COPY tbl TO '${BENCHMARK_DIR}/partition_by_delayed' (FORMAT parquet, PARTITION_BY part_col, OVERWRITE_OR_IGNORE TRUE);
+
+result I
+5000

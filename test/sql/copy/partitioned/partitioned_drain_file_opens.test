@@ -1,0 +1,159 @@
+# name: test/sql/copy/partitioned/partitioned_drain_file_opens.test
+# description: The final drain of a partitioned COPY requests the files of the next partitions before it writes one
+# group: [partitioned]
+
+require parquet
+
+# the file system delay is not available on Windows
+require notwindows
+
+statement ok
+SET async_threads=64
+
+statement ok
+SET enable_logging=true
+
+statement ok
+SET logging_level='trace'
+
+statement ok
+CREATE TABLE small_partitions AS SELECT (i % 64)::INTEGER AS p, i::INTEGER AS v FROM range(640) tbl(i)
+
+statement ok
+SET GLOBAL debug_local_file_system_delay_ms=100
+
+statement ok
+COPY small_partitions TO '{TEST_DIR}/drain_file_opens' (FORMAT PARQUET, PARTITION_BY (p))
+
+statement ok
+SET GLOBAL debug_local_file_system_delay_ms=0
+
+statement ok
+SET enable_logging=false
+
+# the opens overlap, one file after the other opens no file before the file in front of it is written
+query I
+SELECT count(*) >= 8
+FROM (
+    SELECT opened, lag(written) OVER (ORDER BY opened) AS written_in_front
+    FROM (
+        SELECT regexp_extract(message, '"path":"([^"]*)"', 1) AS path,
+            min(timestamp) FILTER (message LIKE '%"op":"OPEN"%') AS opened,
+            min(timestamp) FILTER (message LIKE '%"op":"WRITE"%') AS written
+        FROM duckdb_logs
+        WHERE type = 'FileSystem' AND message LIKE '%drain_file_opens/p=%'
+        GROUP BY path))
+WHERE opened < written_in_front
+----
+true
+
+query III
+SELECT count(*), count(DISTINCT p), sum(v)
+FROM read_parquet('{TEST_DIR}/drain_file_opens/**/*.parquet', hive_partitioning = true)
+----
+640	64	204480
+
+query I
+SELECT count(*) FROM glob('{TEST_DIR}/drain_file_opens/**/*.parquet')
+----
+64
+
+# files that open fast are not requested ahead, so the COPY statements below keep a delay
+# a requested file keeps its lease until it is written, the open file limit closes no file without rows
+statement ok
+SET partitioned_write_max_open_files=2
+
+statement ok
+SET GLOBAL debug_local_file_system_delay_ms=2
+
+statement ok
+COPY small_partitions TO '{TEST_DIR}/drain_file_opens_limit' (FORMAT PARQUET, PARTITION_BY (p))
+
+statement ok
+SET GLOBAL debug_local_file_system_delay_ms=0
+
+query III
+SELECT count(*), count(DISTINCT p), sum(v)
+FROM read_parquet('{TEST_DIR}/drain_file_opens_limit/**/*.parquet', hive_partitioning = true)
+----
+640	64	204480
+
+query I
+SELECT count(*) FROM glob('{TEST_DIR}/drain_file_opens_limit/**/*.parquet')
+----
+64
+
+# sorted partitions are requested ahead as well
+statement ok
+RESET partitioned_write_max_open_files
+
+statement ok
+SET GLOBAL debug_local_file_system_delay_ms=2
+
+statement ok
+COPY small_partitions TO '{TEST_DIR}/drain_file_opens_sorted' (FORMAT PARQUET, PARTITION_BY (p), ORDER_BY (v DESC))
+
+statement ok
+SET GLOBAL debug_local_file_system_delay_ms=0
+
+query III
+SELECT count(*), count(DISTINCT p), sum(v)
+FROM read_parquet('{TEST_DIR}/drain_file_opens_sorted/**/*.parquet', hive_partitioning = true)
+----
+640	64	204480
+
+query I
+SELECT count(*) FROM glob('{TEST_DIR}/drain_file_opens_sorted/**/*.parquet')
+----
+64
+
+query I
+SELECT list(v) FROM read_parquet('{TEST_DIR}/drain_file_opens_sorted/p=7/*.parquet')
+----
+[583, 519, 455, 391, 327, 263, 199, 135, 71, 7]
+
+# several threads take their partitions from the requested ones
+statement ok
+SET threads=4
+
+statement ok
+CREATE TABLE many_rows AS SELECT (i % 64)::INTEGER AS p, i::INTEGER AS v FROM range(491520) tbl(i)
+
+statement ok
+SET GLOBAL debug_local_file_system_delay_ms=2
+
+statement ok
+COPY many_rows TO '{TEST_DIR}/drain_file_opens_threads' (FORMAT PARQUET, PARTITION_BY (p))
+
+statement ok
+SET GLOBAL debug_local_file_system_delay_ms=0
+
+query III
+SELECT count(*), count(DISTINCT p), sum(v)
+FROM read_parquet('{TEST_DIR}/drain_file_opens_threads/**/*.parquet', hive_partitioning = true)
+----
+491520	64	120795709440
+
+query I
+SELECT count(*) FROM glob('{TEST_DIR}/drain_file_opens_threads/**/*.parquet')
+----
+64
+
+# the rotated files of a partition stay in front of the requested file of the next partition
+statement ok
+SET threads=1
+
+statement ok
+CREATE TABLE rotated AS SELECT (i % 3)::INTEGER AS p, i::INTEGER AS v FROM range(24576) tbl(i)
+
+statement ok
+SET GLOBAL debug_local_file_system_delay_ms=2
+
+query II
+COPY rotated TO '{TEST_DIR}/drain_file_opens_rotated'
+(FORMAT PARQUET, PARTITION_BY (p), ROW_GROUP_SIZE 1024, ROW_GROUPS_PER_FILE 1, RETURN_FILES)
+----
+24576	<REGEX>:.*p=0.data_3[.]parquet.*p=1.data_0[.]parquet.*p=1.data_3[.]parquet.*p=2.data_0[.]parquet.*
+
+statement ok
+SET GLOBAL debug_local_file_system_delay_ms=0

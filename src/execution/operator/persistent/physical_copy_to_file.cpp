@@ -2,11 +2,13 @@
 #include "duckdb/execution/operator/persistent/physical_copy_to_file.hpp"
 
 #include "duckdb/execution/chunk_hasher.hpp"
+#include "duckdb/common/deque.hpp"
 #include "duckdb/common/file_system.hpp"
 #include "duckdb/common/path.hpp"
 #include "duckdb/common/optional.hpp"
 #include "duckdb/common/set.hpp"
 #include "duckdb/common/string_util.hpp"
+#include "duckdb/common/time_point.hpp"
 #include "duckdb/common/sorting/sort_strategy.hpp"
 #include "duckdb/common/types/row/integer_partitioned_tuple_data.hpp"
 #include "duckdb/common/types/row/tuple_data_iterator.hpp"
@@ -167,6 +169,8 @@ public:
 		return written_files;
 	}
 
+	void MoveLast(const CopyToFileInfo &file_info);
+
 private:
 	optional_ptr<CopyToFileInfo> AddFile(const string &file_name);
 
@@ -226,6 +230,10 @@ public:
 		return std::move(file_state);
 	}
 
+public:
+	//! The entry of the file among the written files, if the COPY returns them
+	optional_ptr<CopyToFileInfo> written_file_info;
+
 private:
 	unique_ptr<GlobalFileState> file_state;
 };
@@ -249,6 +257,9 @@ struct PartitionFileOpenRequest {
 	}
 
 	void Run(CopyToFileGlobalState &copy_gstate);
+
+	//! An open that takes this long costs more than passing it to an async thread
+	static constexpr int64_t SLOW_OPEN_MICROSECONDS = 1000;
 
 	PendingFileState pending_file_state;
 	shared_ptr<FileStateOpenJob> open_job;
@@ -499,6 +510,7 @@ public:
 	void AbandonFileState(FileStateHandle file_state) noexcept DUCKDB_EXCLUDES(lock);
 
 	FileStateHandle TryFinalizeOwnedFileStateLocked() DUCKDB_REQUIRES(lock);
+	void MoveWrittenFileLast(const FileStateHandle &file_state) DUCKDB_EXCLUDES(lock);
 	void TryFinalizeOwnedFileState() DUCKDB_EXCLUDES(lock);
 	void WaitForLifecycleTasks() DUCKDB_EXCLUDES(lock);
 	void MarkSuccessful() noexcept;
@@ -550,6 +562,9 @@ public:
 	//! Counters
 	atomic<idx_t> rows_copied;
 	atomic<idx_t> last_file_offset;
+	//! Whether a partition file was opened, and whether one opened fast
+	atomic<bool> opened_partition_file {false};
+	atomic<bool> opened_fast {false};
 };
 
 //===--------------------------------------------------------------------===//
@@ -1521,6 +1536,27 @@ public:
 
 enum class PartitionedCopyCombineType : uint8_t { DURING_SINK, DURING_PIPELINE_COMBINE };
 
+class DelayedPartitionFlushGuard;
+
+//! A delayed partition with a requested file
+class RequestedPartitionFlush {
+public:
+	explicit RequestedPartitionFlush(PartitionedCopy &partitioned_copy_p) : partitioned_copy(partitioned_copy_p) {
+	}
+
+	~RequestedPartitionFlush();
+	//! False when no delayed partition is left
+	bool Begin();
+	DelayedPartitionFlush Take(PartitionWriteLease &flush_lease);
+
+private:
+	PartitionedCopy &partitioned_copy;
+	DelayedPartitionFlush flush;
+	unique_ptr<DelayedPartitionFlushGuard> delayed_guard;
+	PartitionWriteLease write_lease;
+	bool requested_file = false;
+};
+
 //! Manages partitioned COPY
 class PartitionedCopy : public StateWithBlockableTasks {
 public:
@@ -1550,6 +1586,8 @@ public:
 	optional<DelayedPartitionFlush> TakeNextDelayedPartition();
 	optional<DelayedPartitionFlush> CompleteDelayedPartition(const vector<Value> &values, bool take_ready);
 	bool DrainDelayedPartitions(ExecutionContext &execution_context, InterruptState &interrupt_state);
+	//! How many delayed partitions wait with a requested file
+	idx_t MaxRequestedPartitions() const;
 	unique_ptr<ColumnDataCollection> SortPartitionCollection(ExecutionContext &execution_context,
 	                                                         InterruptState &interrupt_state,
 	                                                         unique_ptr<ColumnDataCollection> collection);
@@ -1564,8 +1602,9 @@ public:
 	void FlushPreparedPartitionBatch(const vector<Value> &values, PartitionWriteInfo &write_info,
 	                                 unique_ptr<PartitionedCopyBatch> batch);
 	void FlushPartitionCollection(ExecutionContext &execution_context, InterruptState &interrupt_state,
-	                              DelayedPartitionFlush flush);
-	void RequestPartitionFileState(FileStateHandle &file_state, const vector<Value> &values)
+	                              DelayedPartitionFlush flush, PartitionWriteLease write_lease = PartitionWriteLease());
+	//! Returns whether an open of a file was scheduled
+	bool RequestPartitionFileState(FileStateHandle &file_state, const vector<Value> &values)
 	    DUCKDB_EXCLUDES(copy_gstate.lock);
 	void TryFinalizePartitionWrite(const vector<Value> &values) DUCKDB_EXCLUDES(copy_gstate.lock);
 	void FinalizeActiveWrites() DUCKDB_EXCLUDES(copy_gstate.lock);
@@ -1632,6 +1671,9 @@ public:
 
 	//! Delayed below-threshold partitions
 	DelayedPartitionBuffers delayed_partition_buffers;
+	//! Delayed partitions with a requested file, in drain order
+	annotated_mutex drain_lock;
+	deque<unique_ptr<RequestedPartitionFlush>> requested_partitions DUCKDB_GUARDED_BY(drain_lock);
 };
 
 //===--------------------------------------------------------------------===//
@@ -1679,6 +1721,9 @@ public:
 
 	~DelayedPartitionFlushGuard();
 	optional<DelayedPartitionFlush> Complete();
+	void Dismiss() {
+		active = false;
+	}
 
 private:
 	PartitionedCopy &partitioned_copy;
@@ -2005,6 +2050,17 @@ optional_ptr<CopyToFileInfo> CopyOutputFileRegistry::AddFile(const string &file_
 	return result;
 }
 
+void CopyOutputFileRegistry::MoveLast(const CopyToFileInfo &file_info) {
+	// a requested file is among the last files
+	for (idx_t file_idx = written_files.size(); file_idx > 0; file_idx--) {
+		if (written_files[file_idx - 1].get() == &file_info) {
+			std::rotate(written_files.begin() + NumericCast<int64_t>(file_idx - 1),
+			            written_files.begin() + NumericCast<int64_t>(file_idx), written_files.end());
+			return;
+		}
+	}
+}
+
 static bool PhysicalCopyRotateNow(const PhysicalCopyToFile &op, GlobalFileState &global_state)
     DUCKDB_REQUIRES(global_state.lock);
 
@@ -2023,6 +2079,33 @@ optional<DelayedPartitionFlush> DelayedPartitionFlushGuard::Complete() {
 	}
 	active = false;
 	return partitioned_copy.CompleteDelayedPartition(values, true);
+}
+
+RequestedPartitionFlush::~RequestedPartitionFlush() = default;
+
+bool RequestedPartitionFlush::Begin() {
+	auto partition = partitioned_copy.TakeNextDelayedPartition();
+	if (!partition) {
+		return false;
+	}
+	flush = std::move(*partition);
+	delayed_guard = make_uniq<DelayedPartitionFlushGuard>(partitioned_copy, flush.values);
+	if (flush.data.Count() > 0) {
+		// leased until it is written, so the open file limit cannot close the file without rows
+		write_lease = partitioned_copy.partition_writes.Acquire(flush.values);
+		requested_file = partitioned_copy.RequestPartitionFileState(write_lease->file_state, flush.values);
+	}
+	return true;
+}
+
+DelayedPartitionFlush RequestedPartitionFlush::Take(PartitionWriteLease &flush_lease) {
+	if (requested_file) {
+		// the file takes its place among the written files as if it were requested now
+		partitioned_copy.copy_gstate.MoveWrittenFileLast(write_lease->file_state);
+	}
+	delayed_guard->Dismiss();
+	flush_lease = std::move(write_lease);
+	return std::move(flush);
 }
 
 //===--------------------------------------------------------------------===//
@@ -4151,13 +4234,58 @@ optional<DelayedPartitionFlush> PartitionedCopy::CompleteDelayedPartition(const 
 	return delayed_partition_buffers.Complete(values, flush_threshold, take_ready);
 }
 
+idx_t PartitionedCopy::MaxRequestedPartitions() const {
+	if (copy_gstate.opened_fast.load(std::memory_order_relaxed) || !copy_gstate.opened_partition_file) {
+		// fast opens gain nothing from a request ahead
+		return 0;
+	}
+	// the opens run on the async threads, and with a partition per draining thread the open file limit holds
+	const auto max_open_files = Settings::Get<PartitionedWriteMaxOpenFilesSetting>(context);
+	const auto async_threads = TaskScheduler::GetScheduler(context).NumberOfAsyncThreads();
+	const auto held_partitions = MinValue<idx_t>(async_threads, max_open_files);
+	const auto draining_threads = MaxValue<idx_t>(locals.load(std::memory_order_relaxed), 1);
+	return held_partitions > draining_threads ? held_partitions - draining_threads : 0;
+}
+
 bool PartitionedCopy::DrainDelayedPartitions(ExecutionContext &execution_context, InterruptState &interrupt_state) {
+	// opens that wait for the output directory run one inside the other, so it is ready before they are requested
+	copy_gstate.EnsureOutputDirectoryReady();
 	bool drained = false;
-	while (auto partition = TakeNextDelayedPartition()) {
+	while (true) {
+		// the file of a requested partition can be open already, then no wait checks for an interrupt
+		context.FastInterruptCheck();
+		const auto max_requested = MaxRequestedPartitions();
+		unique_ptr<RequestedPartitionFlush> request;
+		{
+			annotated_lock_guard<annotated_mutex> guard(drain_lock);
+			// one more than the limit, this thread takes the first
+			while (max_requested > 0 && requested_partitions.size() <= max_requested) {
+				auto next_request = make_uniq<RequestedPartitionFlush>(*this);
+				if (!next_request->Begin()) {
+					break;
+				}
+				requested_partitions.push_back(std::move(next_request));
+			}
+			if (!requested_partitions.empty()) {
+				request = std::move(requested_partitions.front());
+				requested_partitions.pop_front();
+			}
+		}
+		if (request) {
+			drained = true;
+			PartitionWriteLease write_lease;
+			auto flush = request->Take(write_lease);
+			FlushPartitionCollection(execution_context, interrupt_state, std::move(flush), std::move(write_lease));
+			continue;
+		}
+		// without room for requests every thread opens the file of the partition it writes
+		auto partition = TakeNextDelayedPartition();
+		if (!partition) {
+			return drained;
+		}
 		drained = true;
 		FlushPartitionCollection(execution_context, interrupt_state, std::move(*partition));
 	}
-	return drained;
 }
 
 //===--------------------------------------------------------------------===//
@@ -4370,7 +4498,7 @@ void PartitionedCopy::FlushDelayedPartitionRun(const vector<Value> &values, Part
 }
 
 void PartitionedCopy::FlushPartitionCollection(ExecutionContext &execution_context, InterruptState &interrupt_state,
-                                               DelayedPartitionFlush flush) {
+                                               DelayedPartitionFlush flush, PartitionWriteLease write_lease) {
 	while (true) {
 		DelayedPartitionFlushGuard delayed_guard(*this, flush.values);
 		if (flush.data.collection && flush.data.collection->Count() > 0) {
@@ -4382,10 +4510,12 @@ void PartitionedCopy::FlushPartitionCollection(ExecutionContext &execution_conte
 			}
 			D_ASSERT(flush.data.schema == PartitionedCopyCollectionSchema::WRITE_SCHEMA);
 
-			auto write_lease = partition_writes.Acquire(flush.values);
+			if (!write_lease) {
+				write_lease = partition_writes.Acquire(flush.values);
+			}
 			FlushDelayedPartitionRun(flush.values, *write_lease, *flush.data.collection);
-			write_lease.Reset();
 		}
+		write_lease.Reset();
 
 		auto next = delayed_guard.Complete();
 		if (!next) {
@@ -4396,7 +4526,7 @@ void PartitionedCopy::FlushPartitionCollection(ExecutionContext &execution_conte
 	}
 }
 
-void PartitionedCopy::RequestPartitionFileState(FileStateHandle &file_state, const vector<Value> &values) {
+bool PartitionedCopy::RequestPartitionFileState(FileStateHandle &file_state, const vector<Value> &values) {
 	PartitionFileRequestBuilder builder(*this, file_state, values);
 	optional<PartitionFileRequest> request;
 	try {
@@ -4410,7 +4540,7 @@ void PartitionedCopy::RequestPartitionFileState(FileStateHandle &file_state, con
 		std::rethrow_exception(error);
 	}
 	if (!request) {
-		return;
+		return false;
 	}
 
 	auto open_job = request->OpenJob();
@@ -4423,6 +4553,7 @@ void PartitionedCopy::RequestPartitionFileState(FileStateHandle &file_state, con
 		}
 		throw;
 	}
+	return true;
 }
 
 void PartitionedCopy::EnsureFreshPartitionFileForSortedRun(PartitionWriteInfo &write_info,
@@ -4634,6 +4765,13 @@ unique_ptr<GlobalFileState> CopyToFileGlobalState::InitializeFileState(PendingFi
 	return make_uniq<GlobalFileState>(std::move(data), pending_file_state.output_path);
 }
 
+void CopyToFileGlobalState::MoveWrittenFileLast(const FileStateHandle &file_state) {
+	annotated_lock_guard<annotated_mutex> guard(lock);
+	if (file_state.open_job && file_state.open_job->written_file_info) {
+		output_files.MoveLast(*file_state.open_job->written_file_info);
+	}
+}
+
 void CopyToFileGlobalState::RegisterPrepareGlobalStateLocked(GlobalFileState &file_state) {
 	if (!prepare_global_state.load(std::memory_order_acquire)) {
 		prepare_global_state.store(file_state, std::memory_order_release);
@@ -4663,6 +4801,7 @@ CopyToFileGlobalState::CreatePartitionFileStateOpenLocked(FileStateHandle &file_
 	result.pending_file_state =
 	    output_files.ReserveFile(context.GetContext(), std::move(output_path), partition_values);
 	result.open_job = make_shared_ptr<FileStateOpenJob>();
+	result.open_job->written_file_info = result.pending_file_state.written_file_info;
 	file_state.open_job = result.open_job;
 	return result;
 }
@@ -4701,6 +4840,7 @@ void CopyToFileGlobalState::SchedulePartitionFileStateOpen(PartitionFileOpenRequ
 
 void PartitionFileOpenRequest::Run(CopyToFileGlobalState &copy_gstate) {
 	copy_gstate.EnsureOutputDirectoryReady();
+	const auto open_start = TimePoint::Tick();
 	auto &fs = FileSystem::GetFileSystem(copy_gstate.context);
 	for (auto &dir : directory.directories) {
 		copy_gstate.EnsureDirectory(dir);
@@ -4726,7 +4866,12 @@ void PartitionFileOpenRequest::Run(CopyToFileGlobalState &copy_gstate) {
 		annotated_lock_guard<annotated_mutex> guard(copy_gstate.lock);
 		copy_gstate.RegisterPendingFileStatePathLocked(pending_file_state, std::move(output_path));
 	}
-	open_job->Complete(copy_gstate.InitializeFileState(std::move(pending_file_state)));
+	auto file_state = copy_gstate.InitializeFileState(std::move(pending_file_state));
+	if (open_start.ElapsedMicros() < SLOW_OPEN_MICROSECONDS) {
+		copy_gstate.opened_fast = true;
+	}
+	copy_gstate.opened_partition_file = true;
+	open_job->Complete(std::move(file_state));
 }
 
 void CopyToFileGlobalState::RequestFileState(FileStateHandle &file_state, string output_path,
