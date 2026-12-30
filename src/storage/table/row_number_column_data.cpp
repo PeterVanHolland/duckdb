@@ -62,7 +62,7 @@ idx_t RowNumberColumnData::ScanCount(ColumnScanState &state, Vector &result, idx
 }
 
 void RowNumberColumnData::Select(TransactionData transaction, idx_t vector_index, ColumnScanState &state,
-                                 Vector &result, SelectionVector &sel, idx_t count) {
+                                 Vector &result, idx_t target_count, SelectionVector &sel, idx_t count) {
 	auto base = GetRowNumberBase(state);
 	// row_number is a dense sequence - deleted/filtered rows don't get numbers
 	// 1-indexed

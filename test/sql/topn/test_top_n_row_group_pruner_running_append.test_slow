@@ -1,0 +1,27 @@
+# name: test/sql/topn/test_top_n_row_group_pruner_running_append.test_slow
+# description: Limit pruning does not trust the bounds of rows that a commit is still appending
+# group: [topn]
+
+require vector_size 2048
+
+statement ok
+CREATE TABLE t AS SELECT i AS a, i AS b, i AS c, i AS d FROM range(180000) r(i)
+
+concurrentloop threadid 0 5
+
+loop i 1 60
+
+# every INSERT fills the last row group and brings the smallest value
+onlyif threadid=0
+statement ok
+INSERT INTO t SELECT i, i, i, i FROM range(-{i} * 1000000, -{i} * 1000000 + 120000) r(i)
+
+onlyif threadid>0
+query I
+SELECT (SELECT min(a + b - c) FROM t) = (SELECT a FROM t ORDER BY a LIMIT 1)
+----
+true
+
+endloop
+
+endloop

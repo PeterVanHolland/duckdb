@@ -9,6 +9,8 @@ struct RowGroupSegmentNodeEntry {
 	unique_ptr<BaseStatistics> stats;
 	//! Whether the statistics describe exactly the rows visible to the transaction (no deletes/updates/invisible rows)
 	bool stats_reflect_visible_rows;
+	//! The rows before the end of the scan
+	idx_t scan_count;
 };
 
 struct RowGroupOffsetEntry {
@@ -29,7 +31,7 @@ idx_t GetMinimumQualifyingTupleCount(const RowGroupSegmentNodeEntry &entry, cons
 	auto &stats = *entry.stats;
 	if (!stats.CanHaveNull()) {
 		// every visible row is non-NULL and within the statistics bounds, so every visible row qualifies
-		return entry.row_group.get().GetNode().GetVisibleRowCount(transaction);
+		return entry.row_group.get().GetNode().GetVisibleRowCount(transaction, 0, entry.scan_count);
 	}
 
 	if (!entry.stats_reflect_visible_rows) {
@@ -269,11 +271,11 @@ RowGroupReorderer::RowGroupReorderer(const RowGroupOrderOptions &options_p, Tran
     : options(options_p), transaction(transaction_p), offset(0), initialized(false) {
 }
 
-idx_t RowGroupReorderer::ScanRowCount() const {
+idx_t RowGroupReorderer::ScanRowCount(idx_t scan_end) const {
 	D_ASSERT(initialized);
 	idx_t count = 0;
 	for (auto &row_group : ordered_row_groups) {
-		count += row_group.get().GetNode().count;
+		count += RowGroup::GetRowCountBefore(row_group.get(), scan_end);
 	}
 	return count;
 }
@@ -420,6 +422,7 @@ optional_ptr<SegmentNode<RowGroup>> RowGroupReorderer::GetRootSegment(RowGroupSe
 	multimap<Value, RowGroupSegmentNodeEntry> row_group_map;
 	// the proof that statistics bounds are attained by visible rows is only needed for limit pruning
 	const bool needs_qualifying_proof = options.row_limit.IsValid();
+	const auto scan_end = row_groups.GetScanEnd();
 	for (auto &row_group : row_groups.SegmentNodes()) {
 		auto stats = row_group.GetNode().GetStatistics(options.column_idx);
 		if (!stats) {
@@ -437,10 +440,11 @@ optional_ptr<SegmentNode<RowGroup>> RowGroupReorderer::GetRootSegment(RowGroupSe
 			ambiguous_groups.push_back(row_group);
 			continue;
 		}
+		const auto scan_count = RowGroup::GetRowCountBefore(row_group, scan_end);
 		const bool stats_reflect_visible_rows =
 		    needs_qualifying_proof &&
-		    row_group.GetNode().ColumnStatsReflectVisibleRows(options.column_idx, transaction);
-		auto entry = RowGroupSegmentNodeEntry {row_group, std::move(stats), stats_reflect_visible_rows};
+		    row_group.GetNode().ColumnStatsReflectVisibleRows(options.column_idx, transaction, scan_count);
+		auto entry = RowGroupSegmentNodeEntry {row_group, std::move(stats), stats_reflect_visible_rows, scan_count};
 		row_group_map.emplace(comparison_value, std::move(entry));
 	}
 

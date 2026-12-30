@@ -29,6 +29,19 @@ public:
 	//! The number of row groups, including the ones that are not loaded yet, without loading them
 	idx_t GetRowGroupCountWithoutLoading() const;
 
+	//! The row id at which scans end, the rows of a commit lie past it until the commit has succeeded
+	idx_t GetScanEnd() const {
+		return scan_end;
+	}
+	//! The number of rows before that end
+	idx_t GetScanRowCount() const {
+		return scan_row_count;
+	}
+	void SetScanEnd(idx_t row_id, idx_t row_count) {
+		scan_end = row_id;
+		scan_row_count = row_count;
+	}
+
 protected:
 	optional<LoadedSegment<RowGroup>> LoadSegment() const override;
 
@@ -37,6 +50,10 @@ protected:
 	mutable idx_t max_row_group;
 	mutable unique_ptr<MetadataReader> reader;
 	MetaBlockPointer root_pointer;
+
+private:
+	atomic<idx_t> scan_end;
+	atomic<idx_t> scan_row_count;
 };
 
 } // namespace duckdb
