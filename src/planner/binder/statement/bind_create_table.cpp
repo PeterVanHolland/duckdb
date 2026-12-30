@@ -1,4 +1,5 @@
 #include "duckdb/parser/constraints/list.hpp"
+#include "duckdb/common/enum_util.hpp"
 #include "duckdb/parser/expression/cast_expression.hpp"
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/planner/legacy_case.hpp"
@@ -95,7 +96,10 @@ vector<unique_ptr<BoundConstraint>> Binder::BindConstraints(ClientContext &conte
 }
 
 vector<unique_ptr<BoundConstraint>> Binder::BindConstraints(const TableCatalogEntry &table) {
-	return BindConstraints(table.GetConstraints(), table.name, table.GetColumns());
+	// the constraints are owned by the catalog, so they do not see the macros of the statement
+	auto constraint_binder = Binder::CreateBinder(context, this);
+	constraint_binder->HideEnclosingScopedMacros();
+	return constraint_binder->BindConstraints(table.GetConstraints(), table.name, table.GetColumns());
 }
 
 vector<unique_ptr<BoundConstraint>> Binder::BindConstraints(const vector<unique_ptr<Constraint>> &constraints,
@@ -161,8 +165,10 @@ unique_ptr<BoundConstraint> BindCheckConstraint(Binder &binder, const Constraint
 	auto bound_constraint = make_uniq<BoundCheckConstraint>();
 	auto &bound_check = bound_constraint->Cast<BoundCheckConstraint>();
 
-	// Bind the CHECK expression.
-	CheckBinder check_binder(binder, binder.context, table, columns, bound_check.bound_columns);
+	// Bind the CHECK expression in a binder of its own. It refers to the columns of the table only, and must not be
+	// qualified with the table bindings of the statement that binds the constraint (e.g. the receiver of "x.abs()").
+	auto constraint_binder = Binder::CreateBinder(binder.context, &binder);
+	CheckBinder check_binder(*constraint_binder, binder.context, table, columns, bound_check.bound_columns);
 	auto &check = constraint.Cast<CheckConstraint>();
 
 	bound_check.expression = check_binder.Bind(*check.expression);
@@ -389,19 +395,24 @@ void Binder::BindDefaultValue(const ColumnDefinition &column, vector<unique_ptr<
 
 void Binder::BindDefaultValues(const ColumnList &columns, vector<unique_ptr<Expression>> &bound_defaults,
                                const string &catalog_name, const vector<Identifier> &schema_p) {
-	vector<Identifier> schema_path = schema_p;
-	if (schema_p.empty()) {
-		schema_path.emplace_back(DEFAULT_SCHEMA);
-	}
-
-	auto default_binder = CreateBinderWithSearchPath(Identifier(catalog_name), schema_path);
-
+	shared_ptr<Binder> default_binder;
+	bound_defaults.reserve(bound_defaults.size() + columns.PhysicalColumnCount());
 	for (auto &column : columns.Physical()) {
 		unique_ptr<Expression> bound_default;
 		if (column.HasDefaultValue()) {
 			auto &default_value = column.DefaultValue();
 			if (default_value.HasParameter()) {
 				throw BinderException("DEFAULT values cannot contain parameters");
+			}
+			if (!default_binder) {
+				if (schema_p.empty()) {
+					default_binder =
+					    CreateBinderWithSearchPath(Identifier(catalog_name), {Identifier::DefaultSchema()});
+				} else {
+					default_binder = CreateBinderWithSearchPath(Identifier(catalog_name), schema_p);
+				}
+				// the default values are owned by the catalog, so they do not see the macros of the statement
+				default_binder->HideEnclosingScopedMacros();
 			}
 			ConstantBinder default_value_binder(*default_binder, context, "DEFAULT value");
 			default_value_binder.target_type = column.Type();
@@ -716,11 +727,6 @@ unique_ptr<BoundCreateTableInfo> Binder::BindCreateTableInfo(unique_ptr<CreateIn
 		SetCatalogLookupCallback([&dependencies, &schema](CatalogEntry &entry) {
 			if (&schema.ParentCatalog() != &entry.ParentCatalog()) {
 				// Don't register dependencies between catalogs
-				return;
-			}
-
-			if (entry.type == CatalogType::TYPE_ENTRY && entry.internal) {
-				// Don't register dependencies on internal types
 				return;
 			}
 

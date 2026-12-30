@@ -1,4 +1,5 @@
 #include "duckdb/optimizer/optimizer.hpp"
+#include "duckdb/common/enum_util.hpp"
 #include "duckdb/optimizer/duplicate_eliminated_domain_optimizer.hpp"
 
 #include "duckdb/common/enums/optimizer_type.hpp"
@@ -65,7 +66,8 @@
 #include "duckdb/planner/planner.hpp"
 #include "duckdb/planner/operator/logical_materialized_cte.hpp"
 #include "duckdb/planner/operator/logical_secure_view.hpp"
-#include "duckdb/main/settings.hpp"
+#include "duckdb/main/settings/debug.hpp"
+#include "duckdb/main/settings/optimizer.hpp"
 #include "duckdb/optimizer/disjunctive_join_rewriter.hpp"
 
 namespace duckdb {
@@ -411,7 +413,7 @@ void Optimizer::RunBuiltInOptimizers() {
 	// Pre-aggregate SUM/COUNT below joins when GROUP BY is on dimension columns
 	// and the fact side dominates cardinality — reduces probe-side work.
 	RunOptimizer(OptimizerType::PARTIAL_AGGREGATE_PUSHDOWN, [&]() {
-		PartialAggregatePushdown partial_aggregate_pushdown(*this);
+		PartialAggregatePushdown partial_aggregate_pushdown(*this, *plan);
 		partial_aggregate_pushdown.VisitOperator(plan);
 	});
 
@@ -496,10 +498,15 @@ void Optimizer::RunBuiltInOptimizers() {
 		plan = limit_pushdown.Optimize(std::move(plan));
 	});
 
-	RunOptimizer(OptimizerType::ROW_GROUP_PRUNER, [&]() {
-		RowGroupPruner row_group_pruner(context);
-		plan = row_group_pruner.Optimize(std::move(plan));
-	});
+	// order row groups by their statistics and prune them for ORDER BY + LIMIT/OFFSET
+	// Skip when the plan contains a DML CTE. The row groups to skip for the OFFSET are chosen from the
+	// row group statistics at plan time, which the DML CTE can invalidate before the scan runs.
+	if (!plan->CTEContainsDML()) {
+		RunOptimizer(OptimizerType::ROW_GROUP_PRUNER, [&]() {
+			RowGroupPruner row_group_pruner(context);
+			plan = row_group_pruner.Optimize(std::move(plan));
+		});
+	}
 
 	// perform sampling pushdown
 	RunOptimizer(OptimizerType::SAMPLING_PUSHDOWN, [&]() {
@@ -592,10 +599,13 @@ void Optimizer::RunBuiltInOptimizers() {
 	});
 
 	// split pipelines into partitions and union them back together
-	RunOptimizer(OptimizerType::PARTITIONED_EXECUTION, [&]() {
-		PartitionedExecution partitioned_execution(*this, plan);
-		partitioned_execution.Optimize(plan);
-	});
+	// DML CTEs can invalidate the table statistics captured during planning.
+	if (!plan->CTEContainsDML()) {
+		RunOptimizer(OptimizerType::PARTITIONED_EXECUTION, [&]() {
+			PartitionedExecution partitioned_execution(*this, plan);
+			partitioned_execution.Optimize(plan);
+		});
+	}
 
 	// Generate join filters before row-number and scan-expression rewrites.
 	RunOptimizer(OptimizerType::JOIN_FILTER_PUSHDOWN, [&]() {

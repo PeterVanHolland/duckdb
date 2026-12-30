@@ -105,10 +105,41 @@ public:
 		return CannotHaveNull();
 	}
 	inline bool CheckAllValid(idx_t count) const {
-		return CountValid(count) == count;
+		if (CannotHaveNull() || count == 0) {
+			return true;
+		}
+		const auto full_entries = count / BITS_PER_VALUE;
+		for (idx_t entry_idx = 0; entry_idx < full_entries; entry_idx++) {
+			if (!AllValid(validity_mask[entry_idx])) {
+				return false;
+			}
+		}
+		const auto ragged = count % BITS_PER_VALUE;
+		if (ragged != 0) {
+			const auto ragged_mask = EntryWithValidBits(ragged);
+			return (validity_mask[full_entries] & ragged_mask) == ragged_mask;
+		}
+		return true;
 	}
 	inline bool CheckAllInvalid(idx_t count) const {
-		return CountValid(count) == 0;
+		if (count == 0) {
+			return true;
+		}
+		if (CannotHaveNull()) {
+			return false;
+		}
+		const auto full_entries = count / BITS_PER_VALUE;
+		for (idx_t entry_idx = 0; entry_idx < full_entries; entry_idx++) {
+			if (!NoneValid(validity_mask[entry_idx])) {
+				return false;
+			}
+		}
+		const auto ragged = count % BITS_PER_VALUE;
+		if (ragged != 0) {
+			const auto ragged_mask = EntryWithValidBits(ragged);
+			return (validity_mask[full_entries] & ragged_mask) == 0;
+		}
+		return true;
 	}
 
 	inline bool CheckAllValid(idx_t to, idx_t from) const {
@@ -124,23 +155,9 @@ public:
 	}
 	//! Drops a mask that marks its whole capacity valid, so that readers take their no-NULL paths
 	inline void ResetIfAllValid() {
-		if (!validity_mask) {
-			return;
+		if (validity_mask && CheckAllValid(capacity)) {
+			Reset(capacity);
 		}
-		const auto full_entries = capacity / BITS_PER_VALUE;
-		for (idx_t entry_idx = 0; entry_idx < full_entries; entry_idx++) {
-			if (!AllValid(validity_mask[entry_idx])) {
-				return;
-			}
-		}
-		const auto ragged = capacity % BITS_PER_VALUE;
-		if (ragged != 0) {
-			const auto ragged_mask = EntryWithValidBits(ragged);
-			if ((validity_mask[full_entries] & ragged_mask) != ragged_mask) {
-				return;
-			}
-		}
-		Reset(capacity);
 	}
 
 	idx_t CountValid(const idx_t count) const {
@@ -437,6 +454,7 @@ public:
 	}
 	DUCKDB_API void Resize(idx_t new_size);
 	DUCKDB_API idx_t Capacity() const;
+	//! Copy a contiguous range. The caller must ensure the destination cannot overwrite unread source bits.
 	DUCKDB_API void SliceInPlace(const ValidityMask &other, idx_t target_offset, idx_t source_offset, idx_t count);
 	DUCKDB_API void Slice(const ValidityMask &other, idx_t source_offset, idx_t count);
 	DUCKDB_API void CopySel(const ValidityMask &other, const SelectionVector &sel, idx_t source_offset,
@@ -451,6 +469,9 @@ public:
 
 	void Write(WriteStream &writer, idx_t count);
 	void Read(ReadStream &reader, idx_t count);
+
+private:
+	bool CanCopyWordsFrom(const ValidityMask &other) const;
 };
 
 //===--------------------------------------------------------------------===//
@@ -536,36 +557,7 @@ struct ValidityArray {
 		SetValidUnsafe(row_idx);
 	}
 
-	inline void Pack(ValidityMask &mask, const idx_t count) const {
-		if (CannotHaveNull()) {
-			mask.Reset(count);
-			return;
-		}
-		mask.Initialize(count);
-
-		const auto entire_entries = count / ValidityMask::BITS_PER_VALUE;
-		const auto ragged = count % ValidityMask::BITS_PER_VALUE;
-		auto bits = mask.GetData();
-		idx_t row_idx = 0;
-		for (idx_t i = 0; i < entire_entries; ++i) {
-			validity_t entry = 0;
-			for (idx_t j = 0; j < ValidityMask::BITS_PER_VALUE; ++j) {
-				if (RowIsValidUnsafe(row_idx++)) {
-					entry |= validity_t(1) << j;
-				}
-			}
-			*bits++ = entry;
-		}
-		if (ragged) {
-			validity_t entry = 0;
-			for (idx_t j = 0; j < ragged; ++j) {
-				if (RowIsValidUnsafe(row_idx++)) {
-					entry |= validity_t(1) << j;
-				}
-			}
-			*bits++ = entry;
-		}
-	}
+	DUCKDB_API void Pack(ValidityMask &mask, idx_t count) const;
 
 private:
 	bool *validity_mask = nullptr;
