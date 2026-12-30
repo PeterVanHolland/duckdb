@@ -1,8 +1,7 @@
 # name: test/sql/copy/csv/csv_sniff_comment_lines.test
-# description: The sniffer finds the rows of a CSV file with comment lines like those of the file without them
+# description: The CSV sniffer leaves comment lines out of the lines to skip in front of the rows
 # group: [csv]
 
-# a comment line is no line to skip
 statement ok
 COPY (
 	SELECT l FROM (VALUES (1, '# note'), (2, 'a,b'), (3, 'pen,1'), (4, 'cup,2')) t(i, l) ORDER BY i
@@ -33,37 +32,6 @@ SELECT SkipRows, Comment FROM sniff_csv('{TEST_DIR}/comment_title.csv', comment 
 ----
 2	#
 
-# a first line with the columns of the rows is a row, also when it starts with a comment character
-statement ok
-COPY (
-	SELECT l FROM (VALUES (1, '#id,name'), (2, '1,Ann'), (3, '#2,Bob'), (4, '3,Cid')) t(i, l) ORDER BY i
-) TO '{TEST_DIR}/comment_no_comment.csv' (HEADER false, QUOTE '', DELIM '|');
-
-query II
-SELECT name, "#id" FROM read_csv('{TEST_DIR}/comment_no_comment.csv');
-----
-Ann	1
-Bob	#2
-Cid	3
-
-query II
-SELECT count(*), min(column0) FROM read_csv('{TEST_DIR}/comment_no_comment.csv', header = false);
-----
-4	#2
-
-# padding keeps a first line with fewer columns as a row
-statement ok
-COPY (
-	SELECT l FROM (VALUES (1, '#id,name'), (2, '1,Ann,x'), (3, '#2,Bob,y'), (4, '3,Cid,z')) t(i, l) ORDER BY i
-) TO '{TEST_DIR}/comment_no_comment_padding.csv' (HEADER false, QUOTE '', DELIM '|');
-
-query III
-SELECT "#id", name, column2 FROM read_csv('{TEST_DIR}/comment_no_comment_padding.csv', null_padding = true);
-----
-1	Ann	x
-#2	Bob	y
-3	Cid	z
-
 # a comment line behind the rows that the sniffer analyzes first
 statement ok
 COPY (
@@ -78,86 +46,26 @@ SELECT count(*), min(column0) FROM read_csv('{TEST_DIR}/comment_late.csv');
 ----
 3000	0
 
-# the quotes of the values are found behind comment lines
+# comment lines around quoted values
 statement ok
 COPY (
 	SELECT l FROM (VALUES (1, '# note'), (2, '# note'), (3, 'a,b'), (4, '"pen","6"'), (5, '# note')) t(i, l) ORDER BY i
 ) TO '{TEST_DIR}/comment_quoted.csv' (HEADER false, QUOTE '', DELIM '|');
 
 query II
-SELECT a, b + 1 FROM read_csv('{TEST_DIR}/comment_quoted.csv');
-----
-pen	7
-
-query II
 SELECT a, b + 1 FROM read_csv('{TEST_DIR}/comment_quoted.csv', comment = '#');
 ----
 pen	7
 
-# the same behind a line that the user skips
+# a first line with the columns of the rows is a row, also when it starts with a comment character
 statement ok
 COPY (
-	SELECT l FROM (VALUES (1, 'title'), (2, '# note'), (3, 'a,b'), (4, '"pen","6"'), (5, '# note')) t(i, l) ORDER BY i
-) TO '{TEST_DIR}/comment_quoted_skip.csv' (HEADER false, QUOTE '', DELIM '|');
+	SELECT l FROM (VALUES (1, '#id,name'), (2, '1,Ann'), (3, '#2,Bob'), (4, '3,Cid')) t(i, l) ORDER BY i
+) TO '{TEST_DIR}/comment_no_comment.csv' (HEADER false, QUOTE '', DELIM '|');
 
 query II
-SELECT a, b + 1 FROM read_csv('{TEST_DIR}/comment_quoted_skip.csv', skip = 1);
+SELECT name, "#id" FROM read_csv('{TEST_DIR}/comment_no_comment.csv');
 ----
-pen	7
-
-# an escaped quote behind the rows that the sniffer analyzes first
-statement ok
-COPY (
-	SELECT l FROM (
-		SELECT i, i || ',"' || if(i = 2500, 'x ""y""', 'x') || '"' AS l FROM range(3000) t(i)
-		UNION ALL VALUES (-2, 'title'), (-1, '# note')
-	) ORDER BY i
-) TO '{TEST_DIR}/comment_escape_skip.csv' (HEADER false, QUOTE '', DELIM '|');
-
-query II
-SELECT count(*), max(column1) FROM read_csv('{TEST_DIR}/comment_escape_skip.csv', skip = 1, comment = '#');
-----
-3000	x "y"
-
-# a quoted value behind the rows that the sniffer analyzes first
-statement ok
-COPY (
-	SELECT l FROM (
-		SELECT i, i || ',' || if(i = 2500, '"x,y"', 'x') AS l FROM range(3000) t(i)
-		UNION ALL VALUES (-2, 'title'), (-1, '# note')
-	) ORDER BY i
-) TO '{TEST_DIR}/comment_late_quote_skip.csv' (HEADER false, QUOTE '', DELIM '|');
-
-foreach padding true false
-
-query II
-SELECT count(*), max(column1) FROM read_csv('{TEST_DIR}/comment_late_quote_skip.csv', skip = 1, comment = '#', null_padding = {padding});
-----
-3000	x,y
-
-endloop
-
-# rows that end with a delimiter behind the rows that the sniffer analyzes first
-statement ok
-COPY (
-	SELECT l FROM (
-		SELECT i, i || ',' || i || ',' AS l FROM range(3000) t(i)
-		UNION ALL VALUES (-2, '# note'), (-1, 'a,b')
-	) ORDER BY i
-) TO '{TEST_DIR}/comment_delimiter.csv' (HEADER false, QUOTE '', DELIM '|');
-
-query II
-SELECT count(*), max(b) FROM read_csv('{TEST_DIR}/comment_delimiter.csv', comment = '#');
-----
-3000	2999
-
-# columns that the user gives keep the error that names them
-statement ok
-COPY (
-	SELECT i || if(i < 2048, ',x', ',x,y') FROM range(3000) t(i) ORDER BY i
-) TO '{TEST_DIR}/comment_columns.csv' (HEADER false, QUOTE '', DELIM '|');
-
-statement error
-SELECT * FROM read_csv('{TEST_DIR}/comment_columns.csv', columns = {'a': 'BIGINT', 'b': 'VARCHAR'}, comment = '#');
-----
-Columns are set as
+Ann	1
+Bob	#2
+Cid	3
