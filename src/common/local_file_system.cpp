@@ -68,6 +68,19 @@ extern "C" WINBASEAPI BOOL QueryFullProcessImageNameW(HANDLE, DWORD, LPWSTR, PDW
 
 namespace duckdb {
 
+//! Keeps a backslash in a listed name outside Windows
+static string JoinEntryName(BaseFileSystem &fs, const string &directory, const string &name) {
+#ifndef _WIN32
+	if (name.find('\\') != string::npos || directory.find('\\') != string::npos) {
+		if (directory.empty() || directory == ".") {
+			return name;
+		}
+		return directory.back() == '/' ? directory + name : directory + "/" + name;
+	}
+#endif
+	return fs.JoinPath(directory, name);
+}
+
 #ifndef _WIN32
 bool LocalFileSystem::FileExists(Context &context, const string &filename) {
 	if (!filename.empty()) {
@@ -822,7 +835,7 @@ bool LocalFileSystem::ListFilesExtended(Context &context, const string &director
 			continue;
 		}
 		// now stat the file to figure out if it is a regular file or directory
-		string full_path = JoinPath(normalized_dir, name);
+		string full_path = JoinEntryName(*this, normalized_dir, name);
 		struct stat status;
 		auto res = stat(full_path.c_str(), &status);
 		if (res != 0) {
@@ -2261,30 +2274,36 @@ static bool HasMultipleCrawl(const vector<PathSplit> &splits) {
 }
 
 struct ExpandDirectory {
-	ExpandDirectory(string path_p, idx_t split_index, bool is_empty = false)
-	    : path(std::move(path_p)), split_index(split_index), is_empty(is_empty) {
+	ExpandDirectory(string path_p, idx_t split_index, bool is_empty = false, bool listed = false)
+	    : path(std::move(path_p)), split_index(split_index), is_empty(is_empty), listed(listed) {
 	}
 
 	string path;
 	idx_t split_index;
 	bool is_empty = false;
+	//! Whether a listing returned the path, a typed path is still parsed
+	bool listed = false;
 
 	bool operator<(const ExpandDirectory &other) const {
 		return path > other.path;
 	}
 };
 
+static string JoinComponent(LocalFileSystem &fs, const string &directory, const string &component, bool listed) {
+	return listed ? JoinEntryName(fs, directory, component) : fs.JoinPath(directory, component);
+}
+
 static void CrawlDirectoryLevel(Context &context, LocalFileSystem &fs, const string &path,
                                 optional_ptr<vector<OpenFileInfo>> files,
                                 std::priority_queue<ExpandDirectory> &directories, idx_t split_index) {
 	fs.ListFiles(context, path, [&](OpenFileInfo &info) {
-		info.path = fs.JoinPath(path, info.path);
+		info.path = JoinEntryName(fs, path, info.path);
 		if (IsSymbolicLink(info.path)) {
 			return;
 		}
 		bool is_directory = FileSystem::IsDirectory(info);
 		if (is_directory) {
-			directories.emplace(std::move(info.path), split_index);
+			directories.emplace(std::move(info.path), split_index, false, true);
 		} else if (files) {
 			files->push_back(std::move(info));
 		}
@@ -2299,7 +2318,7 @@ static void GlobFilesInternal(Context &context, LocalFileSystem &fs, const strin
 			return;
 		}
 		if (Glob(info.path.c_str(), info.path.size(), glob.c_str(), glob.size())) {
-			info.path = fs.JoinPath(path, info.path);
+			info.path = JoinEntryName(fs, path, info.path);
 			result.push_back(std::move(info));
 		}
 	});
@@ -2407,6 +2426,7 @@ bool LocalGlobResult::ExpandNextPath() const {
 
 	auto next_dir = expand_directories.top();
 	auto is_empty = next_dir.is_empty;
+	auto listed = next_dir.listed;
 	auto split_index = next_dir.split_index;
 	auto &current_path = next_dir.path;
 	expand_directories.pop();
@@ -2428,13 +2448,14 @@ bool LocalGlobResult::ExpandNextPath() const {
 		} else {
 			if (is_last_component) {
 				// last component - we are emitting a result here
-				auto filename = fs.JoinPath(current_path, next_component);
+				auto filename = JoinComponent(fs, current_path, next_component, listed);
 				if (fs.FileExists(context, filename) || fs.DirectoryExists(context, filename)) {
 					expanded_files.emplace_back(std::move(filename));
 				}
 			} else {
 				// not the last component - add the next directory as "to-be-expanded"
-				expand_directories.emplace(fs.JoinPath(current_path, next_component), split_index + 1);
+				expand_directories.emplace(JoinComponent(fs, current_path, next_component, listed), split_index + 1,
+				                           false, listed);
 			}
 		}
 	} else {
@@ -2447,7 +2468,7 @@ bool LocalGlobResult::ExpandNextPath() const {
 			} else {
 				// not the last crawl
 				// ** also matches the current directory (i.e. dir/**/file.parquet also matches dir/file.parquet)
-				expand_directories.emplace(current_path, split_index + 1);
+				expand_directories.emplace(current_path, split_index + 1, false, listed);
 				// now crawl the contents of this directory - but don't add any files we find
 				CrawlDirectoryLevel(context, fs, current_path, nullptr, expand_directories, split_index);
 			}
@@ -2461,7 +2482,7 @@ bool LocalGlobResult::ExpandNextPath() const {
 				vector<OpenFileInfo> child_directories;
 				GlobFilesInternal(context, fs, current_path, next_component, true, child_directories);
 				for (auto &file : child_directories) {
-					expand_directories.emplace(std::move(file.path), split_index + 1);
+					expand_directories.emplace(std::move(file.path), split_index + 1, false, true);
 				}
 			}
 		}

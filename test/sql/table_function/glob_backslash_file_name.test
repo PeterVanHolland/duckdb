@@ -1,0 +1,35 @@
+# name: test/sql/table_function/glob_backslash_file_name.test
+# description: Outside Windows a backslash is part of a file name, glob lists such files
+# group: [table_function]
+
+require notwindows
+
+# the partitioned copy makes a directory for the files of this test
+statement ok
+COPY (SELECT 1 AS i, 1 AS p) TO '{TEST_DIR}/glob_backslash' (FORMAT csv, PARTITION_BY (p), OVERWRITE_OR_IGNORE);
+
+statement ok
+COPY (SELECT 2 AS i) TO '{TEST_DIR}/glob_backslash/p=1/a\b.csv';
+
+statement ok
+COPY (SELECT 3 AS i) TO '{TEST_DIR}/glob_backslash/p=1/\c.csv';
+
+query I
+SELECT count(*) FROM glob('{TEST_DIR}/glob_backslash/p=1/*.csv');
+----
+3
+
+query I
+SELECT count(*) FROM glob('{TEST_DIR}/glob_backslash/**');
+----
+3
+
+query I
+SELECT count(*) FROM glob('{TEST_DIR}/glob_backslash/p=1/*c.csv') WHERE ends_with(file, '/\c.csv');
+----
+1
+
+query I
+SELECT sum(i) FROM read_csv('{TEST_DIR}/glob_backslash/p=1/*.csv');
+----
+6
