@@ -40,7 +40,7 @@ struct CandidateStats {
 	idx_t prev_padding_count = 0;
 	//! Min number of ignored rows
 	idx_t min_ignored_rows = 0;
-	//! The position of the first row of the best candidate, counting the comment lines in front of it
+	//! The last position at which another candidate can start, counting the comment lines in front of it
 	idx_t best_start_row = 0;
 };
 

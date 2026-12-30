@@ -51,6 +51,19 @@ SELECT count(*), min(column0) FROM read_csv('{TEST_DIR}/comment_no_comment.csv',
 ----
 4	#2
 
+# padding keeps a first line with fewer columns as a row
+statement ok
+COPY (
+	SELECT l FROM (VALUES (1, '#id,name'), (2, '1,Ann,x'), (3, '#2,Bob,y'), (4, '3,Cid,z')) t(i, l) ORDER BY i
+) TO '{TEST_DIR}/comment_no_comment_padding.csv' (HEADER false, QUOTE '', DELIM '|');
+
+query III
+SELECT "#id", name, column2 FROM read_csv('{TEST_DIR}/comment_no_comment_padding.csv', null_padding = true);
+----
+1	Ann	x
+#2	Bob	y
+3	Cid	z
+
 # a comment line behind the rows that the sniffer analyzes first
 statement ok
 COPY (
@@ -105,6 +118,24 @@ query II
 SELECT count(*), max(column1) FROM read_csv('{TEST_DIR}/comment_escape_skip.csv', skip = 1, comment = '#');
 ----
 3000	x "y"
+
+# a quoted value behind the rows that the sniffer analyzes first
+statement ok
+COPY (
+	SELECT l FROM (
+		SELECT i, i || ',' || if(i = 2500, '"x,y"', 'x') AS l FROM range(3000) t(i)
+		UNION ALL VALUES (-2, 'title'), (-1, '# note')
+	) ORDER BY i
+) TO '{TEST_DIR}/comment_late_quote_skip.csv' (HEADER false, QUOTE '', DELIM '|');
+
+foreach padding true false
+
+query II
+SELECT count(*), max(column1) FROM read_csv('{TEST_DIR}/comment_late_quote_skip.csv', skip = 1, comment = '#', null_padding = {padding});
+----
+3000	x,y
+
+endloop
 
 # rows that end with a delimiter behind the rows that the sniffer analyzes first
 statement ok

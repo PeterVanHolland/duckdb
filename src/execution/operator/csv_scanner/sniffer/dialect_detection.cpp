@@ -476,7 +476,8 @@ void CSVSniffer::AnalyzeDialectCandidate(unique_ptr<ColumnCountScanner> scanner,
 			sniffing_state_machine.dialect_options.skip_rows = dirty_notes;
 		}
 		successful_candidates.clear();
-		stats.best_start_row = start_row;
+		// padding keeps the lines in front of the header as rows
+		stats.best_start_row = allow_padding ? sniffing_state_machine.dialect_options.skip_rows.GetValue() : start_row;
 		sniffing_state_machine.dialect_options.num_cols = num_cols;
 		lines_sniffed = sniffed_column_counts.result_position;
 		successful_candidates.emplace_back(std::move(scanner));
