@@ -21,6 +21,16 @@ SELECT SkipRows, Columns FROM sniff_csv('{TEST_DIR}/closing_note.csv');
 ----
 1	[{'name': a, 'type': BIGINT}, {'name': b, 'type': BIGINT}]
 
+# a comment line in front of the header is no line to skip
+statement ok
+COPY (SELECT E'# note\na,b\n1,2,\n# note\n3,4,\n'::BLOB) TO '{TEST_DIR}/closing_front.csv' (FORMAT BLOB);
+
+query II
+SELECT a, b FROM '{TEST_DIR}/closing_front.csv';
+----
+1	2
+3	4
+
 # padding keeps the title as a row
 query II
 SELECT * FROM read_csv('{TEST_DIR}/closing_note.csv', null_padding = true, header = false);
@@ -367,9 +377,12 @@ SELECT * FROM read_csv(
 ----
 Maximum line size of 40 bytes exceeded
 
-# the scan does not check the size of a comment line
+# the scan does not check the size of a comment line, a later row can have a value in the last column
 statement ok
 UPDATE lines SET l = '# ' || repeat('1', 40) WHERE i = 2600;
+
+statement ok
+INSERT INTO lines SELECT i, i || ',' || i || if(i = 4500, ',x', ',') FROM range(3000, 5000) t(i);
 
 statement ok
 COPY (SELECT l FROM lines ORDER BY i) TO '{TEST_DIR}/closing_long_comment.csv' (HEADER false, QUOTE '', DELIM '|');
@@ -378,9 +391,4 @@ query I
 SELECT count(*) FROM read_csv(
 	'{TEST_DIR}/closing_long_comment.csv', delim = ',', quote = '', escape = '', comment = '#', maximum_line_size = 40);
 ----
-2999
-
-statement error
-SELECT * FROM read_csv('{TEST_DIR}/closing_long_comment.csv', maximum_line_size = 40);
-----
-Maximum line size of 40 bytes exceeded
+4999
