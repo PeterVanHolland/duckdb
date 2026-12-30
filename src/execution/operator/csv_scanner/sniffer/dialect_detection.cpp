@@ -289,11 +289,19 @@ void CSVSniffer::AnalyzeDialectCandidate(unique_ptr<ColumnCountScanner> scanner,
 			// we allow for the first row to miss one column IF last_value_always_empty is true
 			// This is so we can sniff files that have an extra delimiter on the data part.
 			// e.g., C1|C2\n1|2|\n3|4|
+			sniffed_column_counts.header_cols = 0;
 			consistent_rows++;
 		} else if (num_cols < sniffed_column_counts[row].number_of_columns &&
 		           (!options.dialect_options.skip_rows.IsSetByUser() || comment_rows > 0) &&
 		           (!set_columns.IsSet() || options.null_padding.GetValue()) &&
 		           (!first_valid || (!use_most_frequent_columns))) {
+			// The header can lack a delimiter that ends all rows, it is added when the dialect is chosen
+			const bool closing_rows =
+			    first_valid && !options.dialect_options.skip_rows.IsSetByUser() &&
+			    sniffed_column_counts.header_cols == 0 && row >= sniffed_column_counts.closing_start &&
+			    sniffed_column_counts[row].number_of_columns == num_cols + 1 && (allow_padding || padding_count == 0);
+			sniffed_column_counts.header_cols = closing_rows ? num_cols : 0;
+			sniffed_column_counts.header_dirty_notes = dirty_notes;
 			// all rows up to this point will need padding
 			if (!first_valid) {
 				first_valid = true;
@@ -514,6 +522,11 @@ bool CSVSniffer::RefineCandidateNextChunk(ColumnCountScanner &candidate) const {
 			    sniffed_column_counts[i].number_of_columns, options.null_padding.GetValue(),
 			    options.ignore_errors.GetValue(), sniffed_column_counts[i].last_value_always_empty);
 		}
+		if (i >= sniffed_column_counts.closing_start &&
+		    sniffed_column_counts[i].number_of_columns == max_columns_found + 1) {
+			// the rows can end with a delimiter that the header lacks
+			continue;
+		}
 		if (max_columns_found != sniffed_column_counts[i].number_of_columns &&
 		    (!options.null_padding.GetValue() && !options.ignore_errors.GetValue() &&
 		     !sniffed_column_counts[i].is_comment)) {
@@ -529,6 +542,21 @@ void CSVSniffer::RefineCandidates() {
 	if (candidates.empty()) {
 		// No candidates to refine
 		return;
+	}
+	if (candidates.size() == 1) {
+		// A header that lacks the delimiter is only right when the rest of the sample ends with it as well
+		auto &candidate = *candidates[0];
+		auto &result = candidate.GetResult();
+		for (idx_t i = 1; i < options.sample_size_chunks && !candidate.FinishedFile(); i++) {
+			if (result.header_cols == 0 || result.error) {
+				break;
+			}
+			candidate.ParseChunk();
+		}
+		if (result.error) {
+			// These rows are only read for the header, their errors belong to the scan
+			candidate.error_handler = make_shared_ptr<CSVErrorHandler>(true);
+		}
 	}
 	if (candidates.size() == 1 || candidates[0]->FinishedFile()) {
 		// Only one candidate nothing to refine, or all candidates already checked

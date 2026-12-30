@@ -184,6 +184,9 @@ SnifferResult CSVSniffer::SniffCSV(const bool force_match) {
 	}
 	// 2. Type Detection
 	DetectTypes();
+	if (RestoreHeader()) {
+		DetectTypes();
+	}
 	// 3. Type Refinement
 	RefineTypes();
 	// 4. Header Detection

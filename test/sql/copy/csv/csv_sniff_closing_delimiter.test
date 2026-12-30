@@ -1,0 +1,386 @@
+# name: test/sql/copy/csv/csv_sniff_closing_delimiter.test
+# description: The sniffer finds a header that lacks the delimiter that ends the rows
+# group: [csv]
+
+# a comment line between the rows
+statement ok
+COPY (SELECT E'title\na,b\n1,2,\n# note\n3,4,\n'::BLOB) TO '{TEST_DIR}/closing_note.csv' (FORMAT BLOB);
+
+foreach option auto_detect=true comment='#' header=true delim=',',quote='',escape='',comment='#'
+
+query II
+SELECT a, b FROM read_csv('{TEST_DIR}/closing_note.csv', {option});
+----
+1	2
+3	4
+
+endloop
+
+query II
+SELECT SkipRows, Columns FROM sniff_csv('{TEST_DIR}/closing_note.csv');
+----
+1	[{'name': a, 'type': BIGINT}, {'name': b, 'type': BIGINT}]
+
+# padding keeps the title as a row
+query II
+SELECT * FROM read_csv('{TEST_DIR}/closing_note.csv', null_padding = true, header = false);
+----
+title	NULL
+a	b
+1	2
+3	4
+
+# given names or types can count the column that the header lacks
+foreach option names=['x','y','z'] types=['INT','INT','INT']
+
+query III
+SELECT * FROM read_csv('{TEST_DIR}/closing_note.csv', {option});
+----
+1	2	NULL
+3	4	NULL
+
+endloop
+
+query II
+SELECT * FROM read_csv('{TEST_DIR}/closing_note.csv', names = ['x', 'y'], types = ['INT', 'INT']);
+----
+1	2
+3	4
+
+# types by name can belong to another file
+statement ok
+COPY (SELECT 5 AS a, 6 AS b, 7 AS c) TO '{TEST_DIR}/closing_other.csv';
+
+query III
+SELECT * FROM read_csv(['{TEST_DIR}/closing_note.csv', '{TEST_DIR}/closing_other.csv'], union_by_name = true,
+	types = {'a': 'INT', 'b': 'INT', 'c': 'INT'}) ORDER BY a;
+----
+1	2	NULL
+3	4	NULL
+5	6	7
+
+# the first row of values can change the date format
+statement ok
+COPY (SELECT E'a,b\ntrue,01/02/2024,\n12/31/2024,03/04/2024,\n# note\n'::BLOB)
+TO '{TEST_DIR}/closing_date.csv' (FORMAT BLOB);
+
+query II
+SELECT * FROM '{TEST_DIR}/closing_date.csv';
+----
+true	2024-02-01
+12/31/2024	2024-04-03
+
+statement ok
+COPY (SELECT E'a,b\ntrue,-0044-03-15,\n12/31/2024,-0043-03-15,\n# note\n'::BLOB)
+TO '{TEST_DIR}/closing_year.csv' (FORMAT BLOB);
+
+query I
+SELECT b FROM '{TEST_DIR}/closing_year.csv';
+----
+0045-03-15 (BC)
+0044-03-15 (BC)
+
+# without an empty null string the scan does not drop the empty value
+query III
+SELECT * FROM read_csv('{TEST_DIR}/closing_note.csv', nullstr = 'NA');
+----
+1	2	(empty)
+3	4	(empty)
+
+query II
+SELECT a, b FROM read_csv('{TEST_DIR}/closing_note.csv', nullstr = 'NA', column_count_mismatch = 'truncate');
+----
+1	2
+3	4
+
+# a comment line with as many values as the rows
+statement ok
+COPY (SELECT E'a,b\n1,2,\n# x,y,z\n3,4,\n'::BLOB) TO '{TEST_DIR}/closing_wide.csv' (FORMAT BLOB);
+
+query II
+SELECT a, b FROM '{TEST_DIR}/closing_wide.csv';
+----
+1	2
+3	4
+
+# a comment behind the last delimiter or a last value
+statement ok
+COPY (SELECT E'a,b\n1,2,# late\n3,4,\n'::BLOB) TO '{TEST_DIR}/closing_late.csv' (FORMAT BLOB);
+
+query II
+SELECT a, b FROM read_csv('{TEST_DIR}/closing_late.csv', comment = '#');
+----
+1	2
+3	4
+
+statement ok
+COPY (SELECT E'a,b\n1,2,x# late\n3,4,\n'::BLOB) TO '{TEST_DIR}/closing_late_value.csv' (FORMAT BLOB);
+
+query III
+SELECT * FROM read_csv('{TEST_DIR}/closing_late_value.csv', comment = '#', header = false);
+----
+1	2	x
+3	4	NULL
+
+# the last line has a quoted value and no line break
+statement ok
+COPY (SELECT E'a,b\n"1","2",\n"3","4",'::BLOB) TO '{TEST_DIR}/closing_quoted.csv' (FORMAT BLOB);
+
+foreach option auto_detect=true skip=0 ignore_errors=true columns={'a':'VARCHAR','b':'VARCHAR'}
+
+query II
+SELECT a, b FROM read_csv('{TEST_DIR}/closing_quoted.csv', {option});
+----
+1	2
+3	4
+
+endloop
+
+# the same behind a comment line and with a longer delimiter
+statement ok
+COPY (SELECT E'a||b\n1||2||\n# note\n3||4||'::BLOB) TO '{TEST_DIR}/closing_two_bytes.csv' (FORMAT BLOB);
+
+query II
+SELECT a, b FROM read_csv('{TEST_DIR}/closing_two_bytes.csv', delim = '||');
+----
+1	2
+3	4
+
+# without an empty null string the value behind the last delimiter is kept
+query III
+SELECT * FROM read_csv('{TEST_DIR}/closing_quoted.csv', nullstr = 'NA', null_padding = true);
+----
+1	2	(empty)
+3	4	(empty)
+
+# a first row without the last delimiter
+statement ok
+COPY (SELECT E'a,b\n1,2\n3,4,\n# note\n5,6,\n'::BLOB) TO '{TEST_DIR}/closing_later.csv' (FORMAT BLOB);
+
+query II
+SELECT a, b FROM '{TEST_DIR}/closing_later.csv';
+----
+1	2
+3	4
+5	6
+
+# a line that starts with the comment character can be a row
+statement ok
+COPY (SELECT E'a,b\nx,1,\n#y,2,3\nz,4,\n'::BLOB) TO '{TEST_DIR}/closing_row.csv' (FORMAT BLOB);
+
+query III
+SELECT * FROM '{TEST_DIR}/closing_row.csv';
+----
+x	1	NULL
+#y	2	3
+z	4	NULL
+
+# another delimiter reads the rows better than the one that ends them
+statement ok
+COPY (SELECT E'id,name\n1,Ann;\n# note\n2,Bob;\n'::BLOB) TO '{TEST_DIR}/closing_other.csv' (FORMAT BLOB);
+
+query II
+SELECT id, name FROM '{TEST_DIR}/closing_other.csv';
+----
+1	Ann;
+2	Bob;
+
+# a comment line in front is no header
+statement ok
+COPY (SELECT E'# note\n1,\n# note\n2,\n'::BLOB) TO '{TEST_DIR}/closing_no_header.csv' (FORMAT BLOB);
+
+query II
+SELECT * FROM '{TEST_DIR}/closing_no_header.csv';
+----
+1	NULL
+2	NULL
+
+# a comment behind a value can cross the end of a buffer
+statement ok
+COPY (SELECT E'a,b\n1,2,\n3,4,x# note\n5,6,\n'::BLOB) TO '{TEST_DIR}/closing_buffer.csv' (FORMAT BLOB);
+
+query III
+SELECT * FROM read_csv('{TEST_DIR}/closing_buffer.csv', comment = '#', buffer_size = 16, parallel = false);
+----
+1	2	NULL
+3	4	x
+5	6	NULL
+
+# a line that lacks more than the last delimiter is no header
+statement ok
+COPY (SELECT E'title\n1,2,\n# note\n3,4,\n'::BLOB) TO '{TEST_DIR}/closing_title.csv' (FORMAT BLOB);
+
+query III
+SELECT * FROM '{TEST_DIR}/closing_title.csv';
+----
+1	2	NULL
+3	4	NULL
+
+# a row that needs padding behind the header
+statement ok
+COPY (SELECT E'a,b\n1\n2,3,\n# note\n4,5,\n'::BLOB) TO '{TEST_DIR}/closing_padding.csv' (FORMAT BLOB);
+
+query III
+SELECT * FROM '{TEST_DIR}/closing_padding.csv';
+----
+2	3	NULL
+4	5	NULL
+
+query II
+SELECT * FROM read_csv('{TEST_DIR}/closing_padding.csv', null_padding = true);
+----
+1	NULL
+2	3
+4	5
+
+# wider rows behind the first row
+statement ok
+COPY (SELECT E'a\n1,\n# note\n2,3,\n4,5,\n'::BLOB) TO '{TEST_DIR}/closing_wider.csv' (FORMAT BLOB);
+
+query II
+SELECT * FROM read_csv('{TEST_DIR}/closing_wider.csv', header = false);
+----
+1	NULL
+2	3
+4	5
+
+# a first row that ends with the delimiter itself
+statement ok
+COPY (SELECT E'a,\n2,3,\n# note\n4,5,\n'::BLOB) TO '{TEST_DIR}/closing_first.csv' (FORMAT BLOB);
+
+query II
+SELECT * FROM read_csv('{TEST_DIR}/closing_first.csv', header = false);
+----
+a	NULL
+2	3
+4	5
+
+# rows that get wider a second time
+statement ok
+COPY (SELECT E'a\n1,\n2,3,\n4,5,\n# note\n'::BLOB) TO '{TEST_DIR}/closing_twice.csv' (FORMAT BLOB);
+
+query III
+SELECT * FROM '{TEST_DIR}/closing_twice.csv';
+----
+2	3	NULL
+4	5	NULL
+
+# a given skip counts no comment lines, so it can skip the header
+statement ok
+COPY (SELECT E'# note\n# note\na\nx,\ny,\n# note\n'::BLOB) TO '{TEST_DIR}/closing_skip.csv' (FORMAT BLOB);
+
+query II
+SELECT * FROM read_csv('{TEST_DIR}/closing_skip.csv', skip = 1);
+----
+x	NULL
+y	NULL
+
+# a dialect with an error in the sample
+statement ok
+COPY (SELECT E'"a";"b"#\n"x";y,z;# late\n#\n"v";"w,x";#\n'::BLOB) TO '{TEST_DIR}/closing_error.csv' (FORMAT BLOB);
+
+query I
+SELECT count(*) FROM '{TEST_DIR}/closing_error.csv';
+----
+2
+
+# more rows than the sniffer analyzes first
+statement ok
+COPY (
+	SELECT l FROM (SELECT i, i || ',' || i || ',' AS l FROM range(3000) t(i) UNION ALL VALUES (-1, 'a,b')) ORDER BY i
+) TO '{TEST_DIR}/closing_long.csv' (HEADER false, QUOTE '', DELIM '|');
+
+foreach option auto_detect=true sample_size=-1 columns={'a':'BIGINT','b':'BIGINT'}
+
+query III
+SELECT count(*), max(a), max(b) FROM read_csv('{TEST_DIR}/closing_long.csv', {option});
+----
+3000	2999	2999
+
+endloop
+
+# comment lines, and a value in the column without a name
+statement ok
+CREATE TABLE lines AS
+SELECT i, i || ',' || i || ',' AS l FROM range(3000) t(i) UNION ALL VALUES (-1, 'a,b'), (5, '# note'), (2500, '# note');
+
+statement ok
+COPY (SELECT l FROM lines ORDER BY i) TO '{TEST_DIR}/closing_long_note.csv' (HEADER false, QUOTE '', DELIM '|');
+
+statement ok
+UPDATE lines SET l = l || 'x' WHERE i = 2600;
+
+statement ok
+COPY (SELECT l FROM lines ORDER BY i) TO '{TEST_DIR}/closing_long_value.csv' (HEADER false, QUOTE '', DELIM '|');
+
+foreach option auto_detect=true delim=',',quote='',escape='',comment='#'
+
+query III
+SELECT count(*), max(a), max(b) FROM read_csv('{TEST_DIR}/closing_long_note.csv', {option});
+----
+3000	2999	2999
+
+query III
+SELECT count(*), max(column1), max(column2) FROM read_csv('{TEST_DIR}/closing_long_value.csv', {option});
+----
+3000	2999	x
+
+endloop
+
+statement ok
+COPY (
+	SELECT l FROM lines WHERE l NOT LIKE '#%' ORDER BY i
+) TO '{TEST_DIR}/closing_long_error.csv' (HEADER false, QUOTE '', DELIM '|');
+
+statement error
+SELECT * FROM '{TEST_DIR}/closing_long_error.csv';
+----
+Error when sniffing file
+
+# a value in front of the last delimiter of a row in the rest of the sample
+statement ok
+UPDATE lines SET l = l || ',' WHERE i = 2600;
+
+statement ok
+COPY (SELECT l FROM lines ORDER BY i) TO '{TEST_DIR}/closing_long_wide.csv' (HEADER false, QUOTE '', DELIM '|');
+
+foreach option auto_detect=true delim=',',quote='',escape='',comment='#'
+
+query III
+SELECT count(*), max(column1), max(column2) FROM read_csv('{TEST_DIR}/closing_long_wide.csv', {option});
+----
+3000	2999	x
+
+endloop
+
+# a line that is too long in the rest of the sample
+statement ok
+UPDATE lines SET l = repeat('1', 40) || ',1,' WHERE i = 2600;
+
+statement ok
+COPY (SELECT l FROM lines ORDER BY i) TO '{TEST_DIR}/closing_long_line.csv' (HEADER false, QUOTE '', DELIM '|');
+
+statement error
+SELECT * FROM read_csv(
+	'{TEST_DIR}/closing_long_line.csv', delim = ',', quote = '', escape = '', comment = '#', sample_size = -1,
+	maximum_line_size = 40);
+----
+Maximum line size of 40 bytes exceeded
+
+# the scan does not check the size of a comment line
+statement ok
+UPDATE lines SET l = '# ' || repeat('1', 40) WHERE i = 2600;
+
+statement ok
+COPY (SELECT l FROM lines ORDER BY i) TO '{TEST_DIR}/closing_long_comment.csv' (HEADER false, QUOTE '', DELIM '|');
+
+query I
+SELECT count(*) FROM read_csv(
+	'{TEST_DIR}/closing_long_comment.csv', delim = ',', quote = '', escape = '', comment = '#', maximum_line_size = 40);
+----
+2999
+
+statement error
+SELECT * FROM read_csv('{TEST_DIR}/closing_long_comment.csv', maximum_line_size = 40);
+----
+Maximum line size of 40 bytes exceeded
