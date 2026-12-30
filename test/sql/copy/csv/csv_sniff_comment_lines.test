@@ -33,6 +33,24 @@ SELECT SkipRows, Comment FROM sniff_csv('{TEST_DIR}/comment_title.csv', comment 
 ----
 2	#
 
+# a first line with the columns of the rows is a row, also when it starts with a comment character
+statement ok
+COPY (
+	SELECT l FROM (VALUES (1, '#id,name'), (2, '1,Ann'), (3, '#2,Bob'), (4, '3,Cid')) t(i, l) ORDER BY i
+) TO '{TEST_DIR}/comment_no_comment.csv' (HEADER false, QUOTE '', DELIM '|');
+
+query II
+SELECT name, "#id" FROM read_csv('{TEST_DIR}/comment_no_comment.csv');
+----
+Ann	1
+Bob	#2
+Cid	3
+
+query II
+SELECT count(*), min(column0) FROM read_csv('{TEST_DIR}/comment_no_comment.csv', header = false);
+----
+4	#2
+
 # a comment line behind the rows that the sniffer analyzes first
 statement ok
 COPY (

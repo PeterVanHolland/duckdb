@@ -40,6 +40,8 @@ struct CandidateStats {
 	idx_t prev_padding_count = 0;
 	//! Min number of ignored rows
 	idx_t min_ignored_rows = 0;
+	//! The position of the first row of the best candidate, counting the comment lines in front of it
+	idx_t best_start_row = 0;
 };
 
 //! All the options that will be used to sniff the dialect of the CSV file

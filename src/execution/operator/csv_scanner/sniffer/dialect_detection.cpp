@@ -235,6 +235,8 @@ void CSVSniffer::AnalyzeDialectCandidate(unique_ptr<ColumnCountScanner> scanner,
 	auto &sniffed_column_counts = scanner->ParseChunk();
 	// The lines to skip in front of the first row, not counting comment lines
 	idx_t dirty_notes = 0;
+	// The position of the first row, counting the comment lines in front of it
+	idx_t start_row = 0;
 	idx_t empty_lines = 0;
 	if (sniffed_column_counts.error) {
 		if (!scanner->error_handler->HasError(MAXIMUM_LINE_SIZE)) {
@@ -301,7 +303,8 @@ void CSVSniffer::AnalyzeDialectCandidate(unique_ptr<ColumnCountScanner> scanner,
 			// we use the maximum number of num_cols that we find
 			num_cols = sniffed_column_counts[row].number_of_columns;
 			empty_lines = sniffed_column_counts[row].empty_lines;
-			dirty_notes = row + empty_lines - comment_rows;
+			start_row = row + empty_lines;
+			dirty_notes = start_row - comment_rows;
 			header_idx = row;
 			consistent_rows = 1;
 		} else if (sniffed_column_counts[row].number_of_columns == num_cols || (use_most_frequent_columns)) {
@@ -309,7 +312,8 @@ void CSVSniffer::AnalyzeDialectCandidate(unique_ptr<ColumnCountScanner> scanner,
 				first_valid = true;
 				sniffed_column_counts.state_machine.dialect_options.rows_until_header = row;
 				empty_lines = sniffed_column_counts[row].empty_lines;
-				dirty_notes = row + empty_lines - comment_rows;
+				start_row = row + empty_lines;
+				dirty_notes = start_row - comment_rows;
 				num_cols = sniffed_column_counts[row].number_of_columns;
 			}
 			if (sniffed_column_counts[row].number_of_columns != num_cols) {
@@ -355,9 +359,9 @@ void CSVSniffer::AnalyzeDialectCandidate(unique_ptr<ColumnCountScanner> scanner,
 	// If there are more than one column.
 	const bool more_than_one_column = num_cols > 1;
 
-	// If the start position is valid.
+	// If the start position is valid, no row of the best candidate is a line to skip or a comment line in front.
 	const bool start_good =
-	    !successful_candidates.empty() &&
+	    !successful_candidates.empty() && start_row <= stats.best_start_row &&
 	    dirty_notes <= successful_candidates.front()->GetStateMachine().dialect_options.skip_rows.GetValue();
 
 	// If padding happened but it is not allowed.
@@ -472,6 +476,7 @@ void CSVSniffer::AnalyzeDialectCandidate(unique_ptr<ColumnCountScanner> scanner,
 			sniffing_state_machine.dialect_options.skip_rows = dirty_notes;
 		}
 		successful_candidates.clear();
+		stats.best_start_row = start_row;
 		sniffing_state_machine.dialect_options.num_cols = num_cols;
 		lines_sniffed = sniffed_column_counts.result_position;
 		successful_candidates.emplace_back(std::move(scanner));
