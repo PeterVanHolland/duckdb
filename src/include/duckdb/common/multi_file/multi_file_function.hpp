@@ -1159,7 +1159,7 @@ public:
 		}
 		lstate.job = unique_ptr_cast<ScanReadAheadJob, MultiFileScanJob>(std::move(claimed));
 		lstate.job_state = acquired == ScanReadAheadAcquire::PARKED
-		                       ? (affinity ? MultiFileJobState::NONE : MultiFileJobState::WAIT_IO)
+		                       ? (affinity || !lstate.job ? MultiFileJobState::NONE : MultiFileJobState::WAIT_IO)
 		                       : MultiFileJobState::DECODE;
 		return acquired;
 	}

@@ -187,7 +187,8 @@ enum class ScanReadAheadAcquire : uint8_t {
 enum class ScanReadAheadPolicy : uint8_t { ORDERED, AFFINITY };
 
 //! Shares the I/O executor, budget and cancellation lifecycle between ordered and affinity scans.
-//! Ordered consumers claim jobs before I/O completes and may park on the job's completion.
+//! Ordered consumers claim jobs before I/O completes and may park on the job's completion, or on scan progress
+//! when they find no job.
 //! Affinity completions own unfinished jobs; consumers claim only ready jobs and park on scan progress.
 class ScanReadAhead {
 public:
@@ -214,7 +215,8 @@ public:
 	//! Settle the claimed job's scheduled I/O, blocking until it completed, and release its budget charge
 	void WaitForJob(ScanReadAheadJob &job);
 	//! Acquire the next job, producing and claiming as needed; on ACQUIRED the job's I/O has been settled.
-	//! On PARKED the caller retains a job to settle with WaitForJob after resumption.
+	//! On PARKED the caller retains a job to settle with WaitForJob after resumption, or no job when the task waits
+	//! for another thread and retries after resumption.
 	ScanReadAheadAcquire AcquireJob(ClientContext &context, TableFunctionInput &data_p,
 	                                const ProduceJobCallback &claim_and_schedule, unique_ptr<ScanReadAheadJob> &job);
 	//! Acquire ready work by locality, reserving estimated reader-state memory before producing jobs.
@@ -290,6 +292,7 @@ private:
 	void RetireJob(idx_t budget_charge);
 	friend class ReadAheadJobCompletion;
 	friend class ReadAheadIOTask;
+	friend class RunningRead;
 	//! Check if scan is done, i.e., no more jobs to do
 	bool IsDone() const;
 	//! Whether any thread holds a reserved slot it has not pushed a job for yet
@@ -370,7 +373,7 @@ private:
 	//! Registered task and thread waiters, only these need a notification
 	atomic<idx_t> waiting_threads {0};
 	vector<InterruptState> parked_scans;
-	//! An executing read guarantees another progress signal even if the worker pools stop.
+	//! An executing read or file open guarantees another progress signal even if the worker pools stop.
 	atomic<idx_t> running_reads {0};
 	condition_variable progress;
 	//! Async I/O executor (async pool)
