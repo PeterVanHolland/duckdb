@@ -134,18 +134,8 @@ bool RemotePushdownOptimizer::ResolveQualification(const QualifiedName &name, Id
 optional_ptr<CatalogEntry> RemotePushdownOptimizer::LookupEntry(const Identifier &catalog_name,
                                                                 const EntryLookupInfo &lookup,
                                                                 const vector<Identifier> &schema_path) {
-	vector<Identifier> qualification;
-	if (!catalog_name.empty()) {
-		qualification.push_back(catalog_name);
-	}
-	if (schema_path.empty()) {
-		qualification.emplace_back(DEFAULT_SCHEMA);
-	} else {
-		qualification.insert(qualification.end(), schema_path.begin(), schema_path.end());
-	}
-	return Catalog::GetEntry(
-	    binder.context, EntryLookupInfo(lookup, QualifiedName(std::move(qualification), lookup.GetEntryIdentifier())),
-	    OnEntryNotFound::RETURN_NULL);
+	auto name = QualifiedName::FromCatalogSchema(catalog_name, schema_path, lookup.GetEntryIdentifier());
+	return Catalog::GetEntry(binder.context, EntryLookupInfo(lookup, std::move(name)), OnEntryNotFound::RETURN_NULL);
 }
 
 bool RemotePushdownOptimizer::EntryExistsInLocalCatalog(const EntryLookupInfo &lookup,
@@ -1013,6 +1003,22 @@ bool RemotePushdownOptimizer::RefersToCTE(const Identifier &cte_name, CatalogPus
 	return false;
 }
 
+//! Whether the remote catalog of the entry finds it by the name that is pushed, which has no catalog
+static bool RemoteResolvesAlike(optional_ptr<CatalogEntry> entry, const BaseTableRef &ref,
+                                const vector<Identifier> &schema_path) {
+	if (!entry || entry->name != ref.Table()) {
+		// not found, or the default table of a catalog that is referenced by the name of the catalog
+		return false;
+	}
+	if (!schema_path.empty()) {
+		return true;
+	}
+	// the remote catalog resolves a name without a schema in its default schema
+	auto &schema = entry->ParentSchema();
+	auto default_schema = schema.ParentCatalog().GetDefaultSchema();
+	return default_schema && schema.name == *default_schema && !schema.GetParentSchema();
+}
+
 CatalogPushdownResult RemotePushdownOptimizer::Rewrite(BaseTableRef &ref) {
 	// Resolve the schema-as-catalog ambiguity using the binder's own resolution logic. This keeps the whole
 	// (possibly nested) schema path, so a reference like s1.child.t is not mistaken for catalog "s1"
@@ -1043,7 +1049,7 @@ CatalogPushdownResult RemotePushdownOptimizer::Rewrite(BaseTableRef &ref) {
 		// verify the table actually exists in the remote catalog - if it does not, fall back
 		// to the binder so it can report a proper error message
 		if (result.reference_type == CatalogReferenceType::SINGLE_REMOTE_CATALOG &&
-		    LookupEntry(result.catalog->GetName(), table_lookup, schema_path)) {
+		    RemoteResolvesAlike(LookupEntry(result.catalog->GetName(), table_lookup, schema_path), ref, schema_path)) {
 			return result;
 		}
 		// A local table always blocks pushdown of any query that contains it.
@@ -1056,21 +1062,22 @@ CatalogPushdownResult RemotePushdownOptimizer::Rewrite(BaseTableRef &ref) {
 	// Case 2: no explicit catalog - lazily populate search path catalogs on first use
 	FindRemoteCatalogsInSearchPath();
 
-	if (pushdown_state.remote_catalogs_in_search_path.size() != 1 ||
-	    EntryExistsInLocalCatalog(table_lookup, schema_path)) {
-		// Same as Case 1: a local table → UNKNOWN to prevent Merge from treating it as neutral.
+	// push to the single remote catalog in the search path, but only if the binder finds the table there
+	// (a local table is UNKNOWN, which prevents Merge from treating it as neutral)
+	optional_ptr<CatalogEntry> entry;
+	if (pushdown_state.remote_catalogs_in_search_path.size() == 1) {
+		try {
+			entry = LookupEntry(Identifier(), table_lookup, schema_path);
+		} catch (CatalogException &) {
+			// the binder reports an ambiguous name if it binds the reference
+		}
+	}
+	if (!RemoteResolvesAlike(entry, ref, schema_path) ||
+	    &entry->ParentCatalog() != &pushdown_state.remote_catalogs_in_search_path.front().get()) {
 		TrackLocalTable(ref);
 		return CatalogPushdownResult::Unknown();
 	}
-
-	// Not found in any local catalog - push to the single remote catalog in the search path,
-	// but only if the table actually exists there (otherwise fall back to the binder for a proper error)
-	auto &remote_catalog = pushdown_state.remote_catalogs_in_search_path.front().get();
-	if (!LookupEntry(remote_catalog.GetName(), table_lookup, schema_path)) {
-		TrackLocalTable(ref);
-		return CatalogPushdownResult::Unknown();
-	}
-	return CatalogPushdownResult::RemoteReference(remote_catalog);
+	return CatalogPushdownResult::RemoteReference(entry->ParentCatalog());
 }
 
 bool RemotePushdownOptimizer::RefersToLocalTable(const ColumnRefExpression &col_ref) const {
