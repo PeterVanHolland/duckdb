@@ -27,6 +27,8 @@ struct ColumnCount {
 	bool is_comment = false;
 	//! If this row is potentially a mid-line comment
 	bool is_mid_comment = false;
+	//! If the comment of this row starts where a value starts
+	bool comment_starts_value = false;
 	//! Number of empty lines before this value
 	idx_t empty_lines = 0;
 };
@@ -43,6 +45,8 @@ public:
 
 	vector<ColumnCount> column_counts;
 	idx_t current_column_count = 0;
+	//! Where the current value starts in the current buffer, invalid if it has text in an earlier one
+	idx_t value_start = 0;
 	bool error = false;
 	idx_t result_position = 0;
 
@@ -62,6 +66,8 @@ public:
 	//! The columns of a header in front of these rows that lacks the delimiter, and the lines to skip in front of it
 	idx_t header_cols = 0;
 	idx_t header_dirty_notes = 0;
+	//! If the comment of the current line starts where a value starts
+	bool comment_starts_value = false;
 	//! Adds a Value to the result
 	static inline void AddValue(ColumnCountResult &result, idx_t buffer_pos);
 	//! Adds a Row to the result
@@ -76,6 +82,10 @@ public:
 	static inline bool UnsetComment(ColumnCountResult &result, idx_t buffer_pos);
 
 	static inline void SetComment(ColumnCountResult &result, idx_t buffer_pos);
+	//! Returns true if the current value has only spaces up to this position
+	bool IsBlankValue(idx_t buffer_pos) const;
+	//! Returns true if a comment starts where a value starts, in the rows from this one on
+	bool AnyCommentStartsValue(idx_t first_row) const;
 
 	//! Returns the column count
 	idx_t GetMostFrequentColumnCount() const;
