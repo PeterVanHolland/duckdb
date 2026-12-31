@@ -5,7 +5,9 @@ namespace duckdb {
 ColumnCountResult::ColumnCountResult(CSVStates &states, CSVStateMachine &state_machine, idx_t result_size,
                                      CSVErrorHandler &error_handler)
     : ScannerResult(states, state_machine, result_size), error_handler(error_handler) {
-	column_counts.resize(result_size);
+	column_counts.reserve(result_size);
+	// the first entry is read even when there are no rows
+	column_counts.resize(1);
 }
 
 void ColumnCountResult::AddValue(ColumnCountResult &result, idx_t buffer_pos) {
@@ -13,6 +15,9 @@ void ColumnCountResult::AddValue(ColumnCountResult &result, idx_t buffer_pos) {
 }
 
 inline void ColumnCountResult::InternalAddRow() {
+	if (result_position == column_counts.size()) {
+		column_counts.emplace_back();
+	}
 	const idx_t column_count = current_column_count + 1;
 	column_counts[result_position].number_of_columns = column_count;
 	column_counts[result_position].empty_lines = empty_lines;
