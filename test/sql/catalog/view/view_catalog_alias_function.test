@@ -1,0 +1,285 @@
+# name: test/sql/catalog/view/view_catalog_alias_function.test
+# description: Test that a view calls a function of its own catalog that a WITH macro or a lambda parameter could take
+# group: [view]
+
+statement ok
+ATTACH '{TEST_DIR}/view_catalog_alias_function.db' AS db1 (STORAGE_VERSION 'v2.1.0');
+
+statement ok
+CREATE MACRO db1.m(x) AS x + 100;
+
+statement ok
+CREATE MACRO db1.tm(x) AS TABLE SELECT x + 100 AS i;
+
+statement ok
+CREATE MACRO db1.ws(x) AS sum(x) + 100;
+
+statement ok
+CREATE TABLE db1.x AS SELECT range::INTEGER AS i FROM range(1, 104);
+
+# the macro beside a WITH macro of its name, as a scalar, a table and a window function
+statement ok
+CREATE VIEW db1.v AS WITH MACRO m(x) AS x + 1 SELECT db1.m(1) + m(1) AS r;
+
+statement ok
+CREATE VIEW db1.v_table AS WITH MACRO tm(x) AS TABLE SELECT x + 1 AS i SELECT i AS r FROM db1.tm(1);
+
+statement ok
+CREATE VIEW db1.v_window AS
+WITH MACRO ws(x) AS max(x) + 1000 SELECT db1.ws(i) OVER () AS r FROM db1.x WHERE i < 3 LIMIT 1;
+
+# in a subquery, in a CTE that is not read and in the body of a table macro
+statement ok
+CREATE VIEW db1.v_subquery AS WITH MACRO m(x) AS x + 1 SELECT (SELECT db1.m(1) + m(1)) AS r;
+
+statement ok
+CREATE VIEW db1.v_unread AS WITH MACRO m(x) AS x + 1, c AS (SELECT db1.m(1) AS r) SELECT m(1) AS r;
+
+statement ok
+CREATE VIEW db1.v_body AS
+WITH MACRO m(y) AS y + 1, MACRO n(x) AS TABLE (SELECT db1.m(x) AS r) SELECT r FROM n(1);
+
+statement ok
+CREATE VIEW db1.v_body_table AS
+WITH MACRO tm(x) AS TABLE (SELECT x + 1 AS i), MACRO n(x) AS TABLE (SELECT i AS r FROM db1.tm(x)) SELECT r FROM n(1);
+
+# a call that no overload of the WITH macro takes
+statement ok
+CREATE VIEW db1.v_overload AS WITH MACRO m(x, y) AS x + y SELECT db1.m(1) AS r;
+
+# a table macro takes no scalar call and a scalar macro no table call
+statement ok
+CREATE VIEW db1.v_kinds AS
+WITH MACRO tm(x) AS x + 1, MACRO m(x) AS TABLE (SELECT x AS i) SELECT db1.m(i) AS r FROM db1.tm(1);
+
+# a call with the schema and a WITH macro of another name
+statement ok
+CREATE VIEW db1.v_schema AS WITH MACRO m(x) AS x + 1 SELECT db1.main.m(1) + m(1) AS r;
+
+statement ok
+CREATE VIEW db1.v_other AS WITH MACRO other(x) AS x + 1 SELECT db1.m(1) + other(1) AS r;
+
+# a macro that does not exist
+statement error
+CREATE VIEW db1.v_missing AS WITH MACRO missing(x) AS x + 1 SELECT db1.missing(1) AS r;
+----
+Scalar Function with name missing does not exist
+
+# a view that is not bound, with a macro that exists and with one that does not exist yet
+statement ok
+CREATE VIEW db1.v_defer WITH (DEFER_BINDING) AS
+WITH MACRO tm(x) AS TABLE SELECT x + 1 AS i SELECT i AS r FROM db1.tm(1);
+
+statement ok
+CREATE VIEW db1.v_later WITH (DEFER_BINDING) AS WITH MACRO later(x) AS x + 1 SELECT db1.later(1) AS r;
+
+statement ok
+CREATE MACRO db1.later(x) AS x + 100;
+
+# a macro of a schema that reads as a database, of another schema and of a nested schema
+statement ok
+ATTACH ':memory:' AS s1;
+
+statement ok
+CREATE SCHEMA db1.s1;
+
+statement ok
+CREATE SCHEMA db1.recurring;
+
+statement ok
+CREATE SCHEMA db1.p;
+
+statement ok
+CREATE SCHEMA db1.p.s;
+
+foreach schema s1 recurring p.s
+
+statement ok
+CREATE MACRO db1.{schema}.m(x) AS x + 200;
+
+statement ok
+CREATE VIEW db1.{schema}.v AS WITH MACRO m(x) AS x + 1 SELECT db1.m(1) + m(1) AS r;
+
+query I
+SELECT * FROM db1.{schema}.v;
+----
+203
+
+endloop
+
+# a call that names its schema keeps that schema
+statement ok
+CREATE VIEW db1.v_path AS WITH MACRO m(x) AS x + 1 SELECT db1.p.s.m(1) + db1.recurring.m(1) + m(1) AS r;
+
+# a lambda parameter with the name of the schema of the function
+statement ok
+CREATE SCHEMA db1.fmt;
+
+statement ok
+CREATE MACRO db1.fmt.abs() AS 99;
+
+statement ok
+CREATE MACRO db1.fmt.round(x) AS x + 1000;
+
+statement ok
+CREATE MACRO db1.fmt.own() AS 98;
+
+statement ok
+CREATE VIEW db1.l_abs AS SELECT list_transform([-2], lambda fmt: db1.fmt.abs()) AS r;
+
+statement ok
+CREATE VIEW db1.l_round AS SELECT list_transform([3], lambda fmt: db1.fmt.round(1)) AS r;
+
+statement ok
+CREATE VIEW db1.l_filter AS SELECT list_filter([1, 2], lambda fmt: db1.fmt.abs() = 99) AS r;
+
+statement ok
+CREATE VIEW db1.l_nested AS
+SELECT list_transform([[-2]], lambda fmt: list_transform(fmt, lambda y: db1.fmt.abs() + y)) AS r;
+
+# the parameter cannot take the call, so the catalog goes
+statement ok
+CREATE VIEW db1.l_other AS SELECT list_transform([-2], lambda x: db1.fmt.abs()) AS r;
+
+statement ok
+CREATE VIEW db1.l_own AS SELECT list_transform([-2], lambda fmt: db1.fmt.own()) AS r;
+
+statement ok
+CREATE VIEW db1.l_outside AS SELECT list_transform([-2], lambda fmt: fmt + db1.m(1)) AS r, db1.fmt.abs() AS a;
+
+# a call on the parameter stays one
+statement ok
+CREATE VIEW db1.l_dot AS SELECT list_transform([-2], lambda fmt: fmt.abs()) AS r;
+
+# a parameter with the name of the schema that stands in for the catalog
+statement ok
+CREATE VIEW db1.l_schema AS WITH MACRO m(x) AS x + 1 SELECT list_transform([1], lambda main: db1.m(main)) AS r;
+
+# a call on a parameter with the name of the catalog stays one
+statement ok
+CREATE MACRO db1.zero() AS 99;
+
+statement ok
+CREATE VIEW db1.l_catalog AS WITH MACRO zero(x) AS x + 1 SELECT list_transform([1], lambda db1: db1.zero()) AS r;
+
+# the schema stands in for the catalog, and a call that reads otherwise without the catalog keeps it
+query III
+SELECT schema_name, view_name, regexp_extract_all(sql, '([a-z0-9_.]+)\(', 1)
+FROM duckdb_views() WHERE database_name='db1' ORDER BY ALL;
+----
+main	l_abs	[list_transform, list_value, db1.fmt.abs]
+main	l_catalog	[zero, list_transform, list_value, db1.zero]
+main	l_dot	[list_transform, list_value, fmt.abs]
+main	l_filter	[list_filter, list_value, db1.fmt.abs]
+main	l_nested	[list_transform, list_value, list_value, list_transform, db1.fmt.abs]
+main	l_other	[list_transform, list_value, fmt.abs]
+main	l_outside	[list_transform, list_value, m, fmt.abs]
+main	l_own	[list_transform, list_value, fmt.own]
+main	l_round	[list_transform, list_value, db1.fmt.round]
+main	l_schema	[m, list_transform, list_value, db1.m]
+main	v	[m, main.m, m]
+main	v_body	[m, n, main.m, n]
+main	v_body_table	[tm, n, main.tm, n]
+main	v_defer	[tm, main.tm]
+main	v_kinds	[tm, m, m, tm]
+main	v_later	[later, db1.later]
+main	v_other	[other, m, other]
+main	v_overload	[m, main.m]
+main	v_path	[m, p.s.m, recurring.m, m]
+main	v_schema	[m, main.m, m]
+main	v_subquery	[m, main.m, m]
+main	v_table	[tm, main.tm]
+main	v_unread	[m, main.m, m]
+main	v_window	[ws, max, main.ws]
+recurring	v	[m, recurring.m, m]
+s	v	[m, p.s.m, m]
+s1	v	[m, db1.m, m]
+
+query I
+SELECT r FROM db1.v UNION ALL SELECT r FROM db1.v_table UNION ALL SELECT r FROM db1.v_window
+UNION ALL SELECT r FROM db1.v_subquery UNION ALL SELECT r FROM db1.v_unread UNION ALL SELECT r FROM db1.v_body
+UNION ALL SELECT r FROM db1.v_body_table UNION ALL SELECT r FROM db1.v_overload UNION ALL SELECT r FROM db1.v_schema
+UNION ALL SELECT r FROM db1.v_other UNION ALL SELECT r FROM db1.v_defer UNION ALL SELECT r FROM db1.v_later
+UNION ALL SELECT r FROM db1.v_path UNION ALL SELECT r FROM db1.v_kinds;
+----
+103
+101
+103
+103
+2
+101
+101
+101
+103
+103
+101
+101
+404
+201
+
+query I
+SELECT r FROM db1.l_abs UNION ALL SELECT r FROM db1.l_round UNION ALL SELECT r FROM db1.l_filter
+UNION ALL SELECT r FROM db1.l_other UNION ALL SELECT r FROM db1.l_own UNION ALL SELECT r FROM db1.l_outside
+UNION ALL SELECT r FROM db1.l_dot UNION ALL SELECT r FROM db1.l_schema UNION ALL SELECT r FROM db1.l_catalog;
+----
+[99]
+[1001]
+[1, 2]
+[99]
+[98]
+[99]
+[2]
+[101]
+[2]
+
+query II
+SELECT r, (SELECT a FROM db1.l_outside) FROM db1.l_nested;
+----
+[[97]]	99
+
+# a statement through the view acts on the rows of the function of the catalog
+statement ok
+DELETE FROM db1.x WHERE i IN (SELECT r FROM db1.v);
+
+query III
+SELECT count(*), min(i), max(i) FROM db1.x;
+----
+102	1	102
+
+statement ok
+DETACH db1;
+
+statement ok
+ATTACH '{TEST_DIR}/view_catalog_alias_function.db' AS db2;
+
+query I
+SELECT r FROM db2.v UNION ALL SELECT r FROM db2.v_table UNION ALL SELECT r FROM db2.v_window
+UNION ALL SELECT r FROM db2.v_subquery UNION ALL SELECT r FROM db2.v_unread UNION ALL SELECT r FROM db2.v_body
+UNION ALL SELECT r FROM db2.v_body_table UNION ALL SELECT r FROM db2.v_overload UNION ALL SELECT r FROM db2.v_schema
+UNION ALL SELECT r FROM db2.v_other UNION ALL SELECT r FROM db2.v_defer UNION ALL SELECT r FROM db2.v_path
+UNION ALL SELECT r FROM db2.recurring.v UNION ALL SELECT r FROM db2.p.s.v;
+----
+103
+101
+103
+103
+2
+101
+101
+101
+103
+103
+101
+404
+203
+203
+
+query I
+SELECT r FROM db2.l_other UNION ALL SELECT r FROM db2.l_own UNION ALL SELECT r FROM db2.l_outside
+UNION ALL SELECT r FROM db2.l_dot UNION ALL SELECT r FROM db2.l_catalog;
+----
+[99]
+[98]
+[99]
+[2]
+[2]

@@ -26,8 +26,9 @@ public:
 
 	//! Returns the STRUCT_EXTRACT operator expression
 	unique_ptr<ParsedExpression> CreateStructExtract(unique_ptr<ParsedExpression> base, const Identifier &field_name);
-	//! Returns a STRUCT_PACK function expression
-	unique_ptr<ParsedExpression> CreateStructPack(const ColumnRefExpression &col_ref);
+	//! Returns a STRUCT_PACK function expression, leading_catalog tells whether the first name is a catalog
+	unique_ptr<ParsedExpression> CreateStructPack(const ColumnRefExpression &col_ref,
+	                                              optional_ptr<bool> leading_catalog = nullptr);
 
 	//! Returns a qualified column reference from a column name
 	unique_ptr<ParsedExpression> QualifyColumnName(const ParsedExpression &expr, const Identifier &column_name,
@@ -56,6 +57,8 @@ public:
 		QualifiedName name;
 		//! The receiver of a dot-call, prepended to the arguments
 		unique_ptr<ParsedExpression> receiver;
+		//! Whether the call resolves the same way with the name a view stores without the catalog
+		bool leading_catalog = true;
 	};
 
 private:
@@ -68,13 +71,16 @@ private:
 
 private:
 	unique_ptr<ParsedExpression> QualifyColumnNameWithManyDotsInternal(const ColumnRefExpression &col_ref,
-	                                                                   ErrorData &error, idx_t &struct_extract_start);
+	                                                                   ErrorData &error, idx_t &struct_extract_start,
+	                                                                   bool &leading_catalog);
 	//! Whether the given (possibly nested) table qualification matches a binding in the current bind context
 	bool TableBindingExists(const BindingAlias &alias);
 	//! Whether any binding in the current bind context has the given table name (ignoring catalog/schema)
 	bool TableNameExists(const Identifier &table_name);
 	//! Whether the name is a lambda parameter of an enclosing lambda (while qualifying or binding its body)
 	bool IsActiveLambdaParameter(const Identifier &name);
+	//! The function that a lone qualifier naming a lambda parameter calls on that parameter
+	optional_ptr<CatalogEntry> FindLambdaDotCall(const QualifiedName &name, const EntryLookupInfo &function_lookup);
 	optional_ptr<CatalogEntry> ResolveFunction(const FunctionExpression &function, FunctionQualification &result);
 
 	unique_ptr<ParsedExpression> QualifyColumnNameInternal(const ColumnRefExpression &col_ref, ErrorData &error);

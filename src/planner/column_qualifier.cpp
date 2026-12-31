@@ -102,7 +102,8 @@ static BindingAlias MakeTableQualification(const vector<Identifier> &names, idx_
 	return BindingAlias::FromPath(has_catalog ? names[0] : Identifier(), std::move(path));
 }
 
-unique_ptr<ParsedExpression> ColumnQualifier::CreateStructPack(const ColumnRefExpression &col_ref) {
+unique_ptr<ParsedExpression> ColumnQualifier::CreateStructPack(const ColumnRefExpression &col_ref,
+                                                               optional_ptr<bool> leading_catalog) {
 	D_ASSERT(!col_ref.ColumnNames().empty());
 
 	// the whole reference names a table - try to interpret it as "[catalog.][schema path.]table"
@@ -118,6 +119,9 @@ unique_ptr<ParsedExpression> ColumnQualifier::CreateStructPack(const ColumnRefEx
 		auto alias = MakeTableQualification(names, table_index, table_index >= 1 && candidate_idx == 0);
 		binding = binder.bind_context.GetBinding(alias, error);
 		if (binding) {
+			if (leading_catalog) {
+				*leading_catalog = table_index >= 1 && candidate_idx == 0;
+			}
 			break;
 		}
 	}
@@ -269,6 +273,15 @@ bool ColumnQualifier::IsActiveLambdaParameter(const Identifier &name) {
 	return LambdaRefExpression::FindMatchingBinding(lambda_bindings, name) != nullptr;
 }
 
+optional_ptr<CatalogEntry> ColumnQualifier::FindLambdaDotCall(const QualifiedName &name,
+                                                              const EntryLookupInfo &function_lookup) {
+	if (!name.Catalog().empty() || name.Schema().empty() || !IsActiveLambdaParameter(name.Schema())) {
+		return nullptr;
+	}
+	return binder.GetCatalogEntry(Identifier::InvalidCatalog(), Identifier::InvalidSchema(), function_lookup,
+	                              OnEntryNotFound::RETURN_NULL);
+}
+
 optional_ptr<CatalogEntry> ColumnQualifier::ResolveFunction(const FunctionExpression &function,
                                                             FunctionQualification &result) {
 	D_ASSERT(!ExpressionBinder::IsUnnestFunction(function.FunctionName()));
@@ -278,18 +291,13 @@ optional_ptr<CatalogEntry> ColumnQualifier::ResolveFunction(const FunctionExpres
 	                                error_context);
 
 	// a lone qualifier that names a lambda parameter and a search-path function is a dot call on that parameter
-	if (function.GetQualifiedName().Catalog().empty() && !function.GetQualifiedName().Schema().empty() &&
-	    IsActiveLambdaParameter(function.GetQualifiedName().Schema())) {
-		auto func = binder.GetCatalogEntry(Identifier::InvalidCatalog(), Identifier::InvalidSchema(), function_lookup,
-		                                   OnEntryNotFound::RETURN_NULL);
-		if (func) {
-			// leave the parameter as an unqualified column reference - the lambda binding resolves it
-			result.rewritten = true;
-			result.name = QualifiedName(function.GetQualifiedName().Name());
-			result.receiver = make_uniq<ColumnRefExpression>(function.GetQualifiedName().Schema());
-			return func;
-		}
-		// the function is not on the search path - fall through to the catalog and schema interpretation
+	auto dot_call = FindLambdaDotCall(function.GetQualifiedName(), function_lookup);
+	if (dot_call) {
+		// leave the parameter as an unqualified column reference - the lambda binding resolves it
+		result.rewritten = true;
+		result.name = QualifiedName(function.GetQualifiedName().Name());
+		result.receiver = make_uniq<ColumnRefExpression>(function.GetQualifiedName().Schema());
+		return dot_call;
 	}
 
 	// promote a lone qualifier that names an attached database to a catalog, so that "db.f()" is not mistaken for a
@@ -308,6 +316,11 @@ optional_ptr<CatalogEntry> ColumnQualifier::ResolveFunction(const FunctionExpres
 	auto func = binder.GetCatalogEntry(EntryLookupInfo(function_lookup, bound_name), OnEntryNotFound::RETURN_NULL);
 	if (func) {
 		// found the function - we are done
+		QualifiedName stored;
+		if (binder.StoredFunctionName(function, function.GetQualifiedName(), stored)) {
+			// the name that a view stores without the catalog must not read as such a dot call
+			result.leading_catalog = !FindLambdaDotCall(stored, function_lookup);
+		}
 		return func;
 	}
 	// not a table function - check if the schema is set
@@ -357,6 +370,9 @@ optional_ptr<CatalogEntry> ColumnQualifier::QualifyFunction(const FunctionExpres
                                                             unique_ptr<FunctionExpression> &qualified) {
 	FunctionQualification qualification;
 	auto func = ResolveFunction(function, qualification);
+	if (func) {
+		binder.RecordLeadingCatalog(function, !qualification.receiver && qualification.leading_catalog);
+	}
 	if (qualification.rewritten) {
 		qualified = unique_ptr_cast<ParsedExpression, FunctionExpression>(function.Copy());
 		ApplyFunctionQualification(*qualified, qualification);
@@ -367,6 +383,9 @@ optional_ptr<CatalogEntry> ColumnQualifier::QualifyFunction(const FunctionExpres
 optional_ptr<CatalogEntry> ColumnQualifier::QualifyFunction(FunctionExpression &function) {
 	FunctionQualification qualification;
 	auto func = ResolveFunction(function, qualification);
+	if (func) {
+		binder.RecordLeadingCatalog(function, !qualification.receiver && qualification.leading_catalog);
+	}
 	if (qualification.rewritten) {
 		ApplyFunctionQualification(function, qualification);
 	}
@@ -425,7 +444,8 @@ void ColumnQualifier::QualifyColumnNamesInLambda(FunctionExpression &function,
 
 unique_ptr<ParsedExpression> ColumnQualifier::QualifyColumnNameWithManyDotsInternal(const ColumnRefExpression &col_ref,
                                                                                     ErrorData &error,
-                                                                                    idx_t &struct_extract_start) {
+                                                                                    idx_t &struct_extract_start,
+                                                                                    bool &leading_catalog) {
 	// two or more dots (i.e. "part1.part2.part3.part4...")
 	// the reference can be qualified with an arbitrarily deep catalog/schema path, e.g.:
 	// -> catalog.schema1.schema2...table.column.field...
@@ -455,6 +475,7 @@ unique_ptr<ParsedExpression> ColumnQualifier::QualifyColumnNameWithManyDotsInter
 				auto binding = binder.GetMatchingBinding(alias, column_name, attempt_error);
 				if (binding) {
 					struct_extract_start = table_index + 2;
+					leading_catalog = table_index >= 1 && candidate_idx == 0;
 					return binder.bind_context.CreateColumnReference(*binding, column_name);
 				}
 				idx_t priority = 0;
@@ -484,7 +505,7 @@ unique_ptr<ParsedExpression> ColumnQualifier::QualifyColumnNameWithManyDotsInter
 		struct_extract_start = 1;
 		return result_expr;
 	}
-	auto struct_pack = CreateStructPack(col_ref);
+	auto struct_pack = CreateStructPack(col_ref, leading_catalog);
 	if (struct_pack) {
 		return struct_pack;
 	}
@@ -516,10 +537,12 @@ bool ColumnQualifier::TableBindingExists(const BindingAlias &alias) {
 unique_ptr<ParsedExpression> ColumnQualifier::QualifyColumnNameWithManyDots(const ColumnRefExpression &col_ref,
                                                                             ErrorData &error) {
 	idx_t struct_extract_start = col_ref.ColumnNames().size();
-	auto result_expr = QualifyColumnNameWithManyDotsInternal(col_ref, error, struct_extract_start);
+	bool leading_catalog = false;
+	auto result_expr = QualifyColumnNameWithManyDotsInternal(col_ref, error, struct_extract_start, leading_catalog);
 	if (!result_expr) {
 		return nullptr;
 	}
+	binder.RecordLeadingCatalog(col_ref, leading_catalog);
 
 	// create a struct extract with all remaining column names
 	for (idx_t i = struct_extract_start; i < col_ref.ColumnNames().size(); i++) {
