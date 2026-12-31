@@ -18,20 +18,22 @@ struct QualifiedName;
 class MacroFunction;
 
 //! Drops the qualifier of a catalog from every name in a parse tree, so that the tree can be shipped to that catalog.
-//! A two-part name (e.g. "db1.t") parses as schema.name, so the catalog can sit in either slot
+//! A two-part name (e.g. "db1.t") parses as schema.name, so the catalog can sit in either slot.
+//! With show_default_catalog the catalog in a target of SHOW TABLES FROM becomes the name of the default catalog
 class CatalogNameStripper {
 public:
-	static void Strip(SQLStatement &statement, const Identifier &catalog_name);
-	static void Strip(QueryNode &node, const Identifier &catalog_name);
+	static void Strip(SQLStatement &statement, const Identifier &catalog_name, bool show_default_catalog = false);
+	static void Strip(QueryNode &node, const Identifier &catalog_name, bool show_default_catalog = false);
 	static void Strip(TableRef &ref, const Identifier &catalog_name);
 	static void Strip(CreateInfo &info, const Identifier &catalog_name);
 	static void Strip(AlterInfo &info, const Identifier &catalog_name);
 	//! Strip the catalog prefix from the column references, functions, types and subqueries in an expression tree
-	static void Strip(ParsedExpression &expr, const Identifier &catalog_name);
+	static void Strip(ParsedExpression &expr, const Identifier &catalog_name, bool show_default_catalog = false);
 	//! Strip the catalog from a single (table) name
 	static void Strip(QualifiedName &name, const Identifier &catalog_name);
 	//! Strip the catalog prefix from the body, default values and unbound types of a macro
-	static void StripMacroFunction(MacroFunction &macro, const Identifier &catalog_name);
+	static void StripMacroFunction(MacroFunction &macro, const Identifier &catalog_name,
+	                               bool show_default_catalog = false);
 };
 
 } // namespace duckdb

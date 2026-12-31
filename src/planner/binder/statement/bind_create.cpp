@@ -35,6 +35,7 @@
 #include "duckdb/parser/query_node/insert_query_node.hpp"
 #include "duckdb/parser/query_node/select_node.hpp"
 #include "duckdb/parser/tableref/basetableref.hpp"
+#include "duckdb/parser/tableref/showref.hpp"
 #include "duckdb/parser/tableref/table_function_ref.hpp"
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/planner/legacy_case.hpp"
@@ -303,6 +304,9 @@ void Binder::BindCreateSchema(CreateSchemaInfo &info) {
 	// the qualified name carries the dotted path with the new schema as the last component; resolve its leading
 	// component into a catalog (prepending the default catalog when it is a schema)
 	info.SetQualifiedName(ResolveCatalog(context, info.GetQualifiedName()));
+	if (info.SchemaName() == ShowRef::DEFAULT_CATALOG) {
+		throw BinderException("Schema name %s cannot be used because it is a reserved name", info.SchemaName());
+	}
 
 	auto &resolved_catalog = Catalog::GetCatalog(context, info.SchemaCatalog());
 	resolved_catalog.CheckNestedSchemaSupport(info.GetQualifiedName(), CatalogType::SCHEMA_ENTRY);
@@ -382,11 +386,20 @@ void Binder::BindView(ClientContext &context, const SelectStatement &stmt, const
 
 void Binder::BindCreateViewInfo(Catalog &catalog, CreateViewInfo &base) {
 	LegacyCase::Normalize(catalog, base);
+	// the query of the view is stored, the reading engine binds it again
+	optional_ptr<const StorageManager> stored_in;
+	auto &attached = catalog.GetAttached();
+	if (!base.temporary && !attached.IsTemporary() && attached.HasStorageManager()) {
+		stored_in = attached.GetStorageManager();
+	}
 	// references to the view's own catalog are resolved through the view's search path anyway - drop the qualifier so
 	// the view keeps working when the database is attached under a different alias
 	auto &view_catalog = base.GetQualifiedName().Catalog();
 	if (base.query && !view_catalog.empty()) {
-		CatalogNameStripper::Strip(*base.query, view_catalog);
+		// an engine that reads an older storage version takes the name of the default catalog for a database
+		bool show_default_catalog =
+		    stored_in && stored_in->GetStorageVersion() >= StorageManager::SHOW_DEFAULT_CATALOG_VERSION_ADDED;
+		CatalogNameStripper::Strip(*base.query, view_catalog, show_default_catalog);
 	}
 	if (base.binding_mode == CreateViewBindingMode::SKIP_BINDING) {
 		return;
@@ -410,12 +423,6 @@ void Binder::BindCreateViewInfo(Catalog &catalog, CreateViewInfo &base) {
 	optional_ptr<LogicalDependencyList> dependencies;
 	if (Settings::Get<EnableViewDependenciesSetting>(context)) {
 		dependencies = base.dependencies;
-	}
-	// the query of the view is stored, the reading engine binds it again
-	optional_ptr<const StorageManager> stored_in;
-	auto &attached = catalog.GetAttached();
-	if (!base.temporary && !attached.IsTemporary() && attached.HasStorageManager()) {
-		stored_in = attached.GetStorageManager();
 	}
 	BindView(context, *base.query, base.GetQualifiedName().Catalog(), base.GetQualifiedName().SchemaPath(),
 	         dependencies, base.aliases, base.types, base.names, stored_in);

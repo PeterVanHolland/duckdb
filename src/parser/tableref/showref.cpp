@@ -3,6 +3,8 @@
 
 namespace duckdb {
 
+constexpr const char *ShowRef::DEFAULT_CATALOG;
+
 ShowRef::ShowRef() : TableRef(TableReferenceType::SHOW_REF), show_type(ShowType::DESCRIBE) {
 }
 
