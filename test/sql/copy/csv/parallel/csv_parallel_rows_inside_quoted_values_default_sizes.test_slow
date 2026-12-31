@@ -1,0 +1,47 @@
+# name: test/sql/copy/csv/parallel/csv_parallel_rows_inside_quoted_values_default_sizes.test_slow
+# description: Read back, load and import a file of several ranges whose quoted values hold lines that read as rows
+# group: [parallel]
+
+statement ok
+SET threads=4
+
+# 20 MB, every range start lies inside a text
+statement ok
+CREATE TABLE t AS
+SELECT i::INTEGER AS id, repeat('7,bolt' || chr(10), 70) || 'x' AS txt FROM range(40000) r(i)
+
+statement ok
+COPY t TO '{TEST_DIR}/rows_inside_large.csv'
+
+query III
+SELECT count(*), sum(id), sum(length(txt)) FROM read_csv('{TEST_DIR}/rows_inside_large.csv')
+----
+40000	799980000	19640000
+
+statement ok
+CREATE TABLE u (id INTEGER, txt VARCHAR)
+
+statement ok
+COPY u FROM '{TEST_DIR}/rows_inside_large.csv'
+
+query III
+SELECT count(*), sum(id), sum(length(txt)) FROM u
+----
+40000	799980000	19640000
+
+statement ok
+DROP TABLE u
+
+statement ok
+EXPORT DATABASE '{TEST_DIR}/rows_inside_export'
+
+statement ok
+DROP TABLE t
+
+statement ok
+IMPORT DATABASE '{TEST_DIR}/rows_inside_export'
+
+query III
+SELECT count(*), sum(id), sum(length(txt)) FROM t
+----
+40000	799980000	19640000

@@ -93,6 +93,9 @@ void CSVBufferManager::ReadBufferEnds(shared_ptr<CSVStateMachine> state_machine,
 	if (HasPredictableBufferRanges()) {
 		// parts are handed out before the file is read, so the ends cannot be read ahead of the decode; the rules
 		// that need exact ends read such files single threaded instead
+		lock_guard<mutex> parallel_lock(main_mutex);
+		scan_start_buffer = scan_start_buffer_p;
+		scan_start_pos = scan_start_pos_p;
 		return;
 	}
 	{
@@ -120,6 +123,11 @@ idx_t CSVBufferManager::ScanStartIn(idx_t buffer_idx) {
 	return buffer_idx == scan_start_buffer ? scan_start_pos : DConstants::INVALID_INDEX;
 }
 
+bool CSVBufferManager::HasExactEnds() {
+	lock_guard<mutex> parallel_lock(main_mutex);
+	return buffer_end_state_machine && exact_ends;
+}
+
 bool CSVBufferManager::ReadsExactEnds(const CSVStateMachineOptions &options) {
 	const char escape = options.escape.GetValue();
 	return options.UnquotedEscapes() && escape != '\0' && escape != options.quote.GetValue();
@@ -134,6 +142,7 @@ void CSVBufferManager::RememberBufferEnd(idx_t buffer_idx, const CSVBufferHandle
 	shared_ptr<CSVStateMachine> state_machine;
 	CSVBufferEnd previous;
 	bool stored;
+	bool read_on;
 	idx_t range_size_p;
 	idx_t range_count;
 	idx_t scan_start;
@@ -158,14 +167,15 @@ void CSVBufferManager::RememberBufferEnd(idx_t buffer_idx, const CSVBufferHandle
 			previous = buffer_ends[buffer_idx - 1];
 		}
 		stored = end.read;
-		if (stored && !previous.exact) {
+		read_on = exact_ends && previous.exact;
+		if (stored && !read_on) {
 			// an end without a line start of its own waits for an exact end before it
 			return;
 		}
 		end.reading = true;
 		state_machine = buffer_end_state_machine;
 		range_size_p = range_size;
-		range_count = RangeStatesPerBuffer();
+		range_count = exact_ends ? RangeStatesPerBuffer() : 0;
 		scan_start = buffer_idx == scan_start_buffer ? scan_start_pos : DConstants::INVALID_INDEX;
 	}
 	// a buffer without a line start of its own is read on from the end of the buffer before, once that one is exact
@@ -176,7 +186,7 @@ void CSVBufferManager::RememberBufferEnd(idx_t buffer_idx, const CSVBufferHandle
 			buffer_end =
 			    ScanBufferEnd(handle.Ptr(), handle.actual_size, scan_start, *state_machine, range_size_p, states);
 		}
-		if (!buffer_end.exact && previous.exact) {
+		if (!buffer_end.exact && read_on) {
 			buffer_end = ReadBufferEnd(handle.Ptr(), 0, handle.actual_size, previous.state, *state_machine,
 			                           range_size_p, states);
 		}
@@ -321,9 +331,81 @@ CSVBufferEnd CSVBufferManager::ScanBufferEnd(const char *bytes, const idx_t size
 	return ScanBufferEnd(bytes, size, scan_start, state_machine, 0, range_states);
 }
 
+//! Checks whether three bytes determine one valid state
+static bool SettlesState(const StateMachine &transitions, const char *bytes, CSVState &settled) {
+	bool found = false;
+	for (uint32_t i = 0; i < StateMachine::NUM_STATES; i++) {
+		if (!transitions.reachable[i]) {
+			continue;
+		}
+		auto state = static_cast<CSVState>(i);
+		for (idx_t offset = 0; offset < 3 && state != CSVState::INVALID; offset++) {
+			state = transitions[static_cast<uint8_t>(bytes[offset])][static_cast<uint8_t>(state)];
+		}
+		if (state == CSVState::INVALID) {
+			continue;
+		}
+		if (found && state != settled) {
+			return false;
+		}
+		settled = state;
+		found = true;
+	}
+	return found;
+}
+
+//! Finds the last quote behind the scan start whose surrounding bytes determine the state
+static bool SettledBehindQuote(const char *bytes, const idx_t size, const idx_t scan_start,
+                               const CSVStateMachine &state_machine, idx_t &pos, CSVState &state) {
+	// bounds the search in files whose quotes settle nothing
+	static constexpr idx_t SEARCH_BYTES = 65536;
+	static constexpr idx_t SEARCH_QUOTES = 16;
+	const auto &options = state_machine.state_machine_options;
+	const char quote = options.quote.GetValue();
+	if (quote == '\0' || CSVBufferManager::ReadsExactEnds(options) || state_machine.options.ignore_errors.GetValue()) {
+		// exact ends are read in file order, a read that ignores errors goes on behind an invalid state
+		return false;
+	}
+	idx_t floor = 0;
+	if (scan_start != DConstants::INVALID_INDEX) {
+		// excludes skipped rows and the byte order mark
+		floor = MinValue<idx_t>(scan_start, size);
+		StringUtil::SkipBOM(bytes, size, floor);
+	}
+	if (size < floor + 3) {
+		return false;
+	}
+	const uint64_t quotes = SwarWord::Repeat(static_cast<uint8_t>(quote));
+	const idx_t first = MaxValue<idx_t>(floor + 1, size > SEARCH_BYTES ? size - SEARCH_BYTES : 0);
+	idx_t tried = 0;
+	idx_t at = size - 1;
+	while (at > first && tried < SEARCH_QUOTES) {
+		if (at - first >= SwarWord::SIZE &&
+		    !SwarWord::ZeroBytes(Load<uint64_t>(const_data_ptr_cast(bytes + at - SwarWord::SIZE)) ^ quotes)) {
+			at -= SwarWord::SIZE;
+			continue;
+		}
+		at--;
+		if (bytes[at] != quote) {
+			continue;
+		}
+		tried++;
+		if (SettlesState(state_machine.transition_array, bytes + at - 1, state)) {
+			pos = at + 2;
+			return true;
+		}
+	}
+	return false;
+}
+
 CSVBufferEnd CSVBufferManager::ScanBufferEnd(const char *bytes, const idx_t size, const idx_t scan_start,
                                              const CSVStateMachine &state_machine, const idx_t range_size,
                                              vector<CSVState> &range_states) {
+	idx_t settled_pos;
+	CSVState settled_state;
+	if (SettledBehindQuote(bytes, size, scan_start, state_machine, settled_pos, settled_state)) {
+		return ReadBufferEnd(bytes, settled_pos, size, settled_state, state_machine);
+	}
 	const auto &options = state_machine.state_machine_options;
 	const char escape = options.escape.GetValue();
 	const char quote = options.quote.GetValue();
