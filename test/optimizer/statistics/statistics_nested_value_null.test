@@ -1,0 +1,131 @@
+# name: test/optimizer/statistics/statistics_nested_value_null.test
+# description: A filter on an element or a field with one value in the statistics removes the NULL elements and fields
+# group: [statistics]
+
+statement ok
+CREATE TABLE lists AS FROM (VALUES (1, [true]), (2, []), (3, [NULL]), (4, NULL)) t(id, b);
+
+# selecting the whole value keeps the filter on its column
+foreach filter b[1] b[-1] array_extract(b,1) list_extract(b,1) b[1]=true NOT(NOT(b[1])) b[1]::INTEGER=1
+
+query II
+SELECT id, b FROM lists WHERE {filter};
+----
+1	[true]
+
+endloop
+
+query II
+SELECT id, b FROM lists WHERE b[1] OR b[2];
+----
+1	[true]
+
+query II
+SELECT id, b FROM lists WHERE b[1] AND b[-1];
+----
+1	[true]
+
+statement ok
+CREATE TABLE structs AS
+FROM (VALUES (1, {'y': 'a', 'i': 1, 'b': true}), (2, {'y': NULL, 'i': NULL, 'b': NULL}), (3, NULL)) t(id, s);
+
+foreach filter s.b s['b'] struct_extract(s,'b') struct_extract_at(s,3) array_extract(s,'b') s.i=1 s.i<5 starts_with(s.y,'a')
+
+query II
+SELECT id, s FROM structs WHERE {filter};
+----
+1	{'y': a, 'i': 1, 'b': true}
+
+endloop
+
+query II
+SELECT id, s FROM structs WHERE s.y IN ('a', 'b');
+----
+1	{'y': a, 'i': 1, 'b': true}
+
+query II
+SELECT id, s FROM structs WHERE s.y LIKE 'a%' OR s.b;
+----
+1	{'y': a, 'i': 1, 'b': true}
+
+query I
+UPDATE lists SET id = 7 WHERE b[1];
+----
+1
+
+query I
+DELETE FROM structs WHERE s.b;
+----
+1
+
+query I
+SELECT id FROM lists UNION ALL SELECT id FROM structs ORDER BY ALL;
+----
+2
+2
+3
+3
+4
+7
+
+# the statistics of a table with several row groups
+statement ok
+ATTACH '{TEST_DIR}/statistics_nested_value_null.db' AS disk;
+
+statement ok
+CREATE TABLE disk.big AS
+SELECT i AS id, [if(i % 10 = 0, NULL, true)] AS b, {'flag': if(i % 10 = 0, NULL, true)} AS s FROM range(300000) r(i);
+
+statement ok
+CHECKPOINT disk;
+
+foreach filter b[1] s.flag
+
+query II
+SELECT count(b), count(s) FROM disk.big WHERE {filter};
+----
+270000	270000
+
+statement ok
+BEGIN;
+
+query I
+DELETE FROM disk.big WHERE {filter};
+----
+270000
+
+query I
+SELECT count(*) FROM disk.big;
+----
+30000
+
+statement ok
+ROLLBACK;
+
+endloop
+
+# a filter that is true for every value of its column is a NULL check of the column
+statement ok
+CREATE TABLE plain AS FROM (VALUES (1, 'a', 1, true, false), (2, NULL, NULL, NULL, NULL)) t(id, y, i, b, c);
+
+statement ok
+SET explain_output = 'OPTIMIZED_ONLY';
+
+foreach filter contains(y,'a') suffix(y,'a') i>0 b NOT(c) contains(y,'a')OR(suffix(y,'a'))
+
+query I
+SELECT id FROM plain WHERE {filter};
+----
+1
+
+query II
+EXPLAIN SELECT id FROM plain WHERE {filter};
+----
+logical_opt	<REGEX>:.*IS NOT NULL.*
+
+endloop
+
+query I
+SELECT id FROM plain WHERE b OR NOT(c);
+----
+1
