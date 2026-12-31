@@ -1,0 +1,12 @@
+# name: test/sql/catalog/test_extension_suggestion_copy_function.test
+# description: The error message for the copy function of an extension that is not loaded names the extension
+# group: [catalog]
+
+require skip_reload
+
+require no_extension_autoloading "EXPECTED: This tests what happens when extension is not there"
+
+statement error
+COPY (SELECT 42 AS i) TO '{TEST_DIR}/extension_suggestion.bin' (FORMAT postgres_binary)
+----
+Copy Function with name "postgres_binary" is not in the catalog, but it exists in the postgres_scanner extension
