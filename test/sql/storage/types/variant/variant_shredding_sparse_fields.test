@@ -1,0 +1,67 @@
+# name: test/sql/storage/types/variant/variant_shredding_sparse_fields.test
+# description: VARIANT objects with many keys that few of them hold are stored with only the frequent keys shredded
+# group: [variant]
+
+require json
+
+load {TEST_DIR}/variant_shredding_sparse_fields.db readwrite v1.5.0
+
+statement ok
+SET variant_minimum_shredding_size = 0;
+
+# every object has the key common and one of 200 other keys
+statement ok
+CREATE TABLE sparse AS
+SELECT ('{"common": ' || i || ', "k' || (i % 200) || '": ' || (i % 7) || '}')::JSON::VARIANT AS v FROM range(2000) t(i)
+
+# a key that one in a hundred objects hold, next to a dense one
+statement ok
+CREATE TABLE one_sparse AS
+SELECT (CASE WHEN i % 100 = 0 THEN '{"common": ' || i || ', "rare": 1}'
+        ELSE '{"common": ' || i || '}' END)::JSON::VARIANT AS v
+FROM range(2000) t(i)
+
+# two hundred keys of which every two differ only in their case
+statement ok
+CREATE TABLE mixed_case AS
+SELECT ('{"common": ' || i || ', "' || (CASE WHEN (i // 100) % 2 = 0 THEN 'k' ELSE 'K' END) || (i % 100) || '": '
+        || (i % 7) || '}')::JSON::VARIANT AS v
+FROM range(2000) t(i)
+
+statement ok
+CHECKPOINT
+
+# the 200 keys have no columns of their own, the sparse key next to the dense one has
+query II
+SELECT
+	(SELECT count(DISTINCT column_path) FROM pragma_storage_info('sparse') WHERE column_path LIKE '[0, 2%')
+	BETWEEN 1 AND 19,
+	(SELECT count(DISTINCT column_path) FROM pragma_storage_info('one_sparse') WHERE column_path LIKE '[0, 2%') >
+	(SELECT count(DISTINCT column_path) FROM pragma_storage_info('sparse') WHERE column_path LIKE '[0, 2%')
+----
+true	true
+
+# such keys do not keep the common key from being shredded
+query I
+SELECT count(DISTINCT column_path) BETWEEN 1 AND 19 FROM pragma_storage_info('mixed_case')
+WHERE column_path LIKE '[0, 2%'
+----
+true
+
+restart
+
+query IIII
+SELECT count(*), sum(v.common::BIGINT), sum(variant_extract(v, 'k3')::BIGINT), sum(variant_extract(v, 'K3')::BIGINT)
+FROM mixed_case
+----
+2000	1999000	28	34
+
+query III
+SELECT count(*), sum(v.common::BIGINT), sum(v.k3::BIGINT) FROM sparse
+----
+2000	1999000	28
+
+query III
+SELECT count(*), sum(v.common::BIGINT), sum(v.rare::BIGINT) FROM one_sparse
+----
+2000	1999000	20

@@ -19,6 +19,7 @@
 #include "duckdb/common/vector.hpp"
 #include "duckdb/common/vector/unified_vector_format.hpp"
 #include "duckdb/function/scalar/variant_utils.hpp"
+#include "duckdb/function/variant/variant_shredding.hpp"
 #include "parquet_column_schema.hpp"
 
 namespace duckdb {
@@ -205,12 +206,19 @@ static bool ConstructShreddedType(const VariantAnalyzeData &state, LogicalType &
 			}
 			auto &object_data = *state.object_data;
 
-			//! TODO: implement some logic to determine which fields are worth shredding, considering the overhead when
-			//! only 10% of rows make use of the field
+			idx_t value_count = 0;
+			for (auto &field : object_data.fields) {
+				value_count += field.second.total_count;
+			}
+			auto minimum_field_count =
+			    VariantShredding::MinimumShreddedFieldCount(object_count, object_data.fields.size(), value_count);
 			child_list_t<LogicalType> field_types;
 			for (auto &field : object_data.fields) {
 				if (field.first.Empty()) {
 					//! A STRUCT field cannot have an empty name, so the empty key stays in the 'value'
+					continue;
+				}
+				if (field.second.total_count < minimum_field_count) {
 					continue;
 				}
 				LogicalType child_type;
