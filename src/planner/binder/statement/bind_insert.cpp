@@ -187,14 +187,14 @@ unique_ptr<LogicalOperator> Binder::ResolveInputProjection(LogicalInsert &insert
 	return std::move(projection);
 }
 
-void DoUpdateSetQualify(unique_ptr<ParsedExpression> &expr, const string &table_name,
-                        vector<identifier_set_t> &lambda_params);
+void DoUpdateSetQualify(Binder &binder, const TableCatalogEntry &table, unique_ptr<ParsedExpression> &expr,
+                        const string &table_name, vector<identifier_set_t> &lambda_params);
 
-void DoUpdateSetQualifyInLambda(FunctionExpression &function, const string &table_name,
-                                vector<identifier_set_t> &lambda_params) {
+void DoUpdateSetQualifyInLambda(Binder &binder, const TableCatalogEntry &table, FunctionExpression &function,
+                                const string &table_name, vector<identifier_set_t> &lambda_params) {
 	for (auto &child : function.GetArgumentsMutable()) {
 		if (child.GetExpression().GetExpressionClass() != ExpressionClass::LAMBDA) {
-			DoUpdateSetQualify(child.GetExpressionMutable(), table_name, lambda_params);
+			DoUpdateSetQualify(binder, table, child.GetExpressionMutable(), table_name, lambda_params);
 			continue;
 		}
 
@@ -207,11 +207,13 @@ void DoUpdateSetQualifyInLambda(FunctionExpression &function, const string &tabl
 		if (!error_message.empty()) {
 			// Possibly a JSON function, qualify both LHS and RHS.
 			ParsedExpressionIterator::EnumerateChildren(
-			    *lambda_expr.LeftMutable(),
-			    [&](unique_ptr<ParsedExpression> &child) { DoUpdateSetQualify(child, table_name, lambda_params); });
+			    *lambda_expr.LeftMutable(), [&](unique_ptr<ParsedExpression> &child) {
+				    DoUpdateSetQualify(binder, table, child, table_name, lambda_params);
+			    });
 			ParsedExpressionIterator::EnumerateChildren(
-			    *lambda_expr.RightMutable(),
-			    [&](unique_ptr<ParsedExpression> &child) { DoUpdateSetQualify(child, table_name, lambda_params); });
+			    *lambda_expr.RightMutable(), [&](unique_ptr<ParsedExpression> &child) {
+				    DoUpdateSetQualify(binder, table, child, table_name, lambda_params);
+			    });
 			continue;
 		}
 
@@ -224,15 +226,16 @@ void DoUpdateSetQualifyInLambda(FunctionExpression &function, const string &tabl
 
 		// Only qualify in the RHS of the expression.
 		ParsedExpressionIterator::EnumerateChildren(
-		    *lambda_expr.RightMutable(),
-		    [&](unique_ptr<ParsedExpression> &child) { DoUpdateSetQualify(child, table_name, lambda_params); });
+		    *lambda_expr.RightMutable(), [&](unique_ptr<ParsedExpression> &child) {
+			    DoUpdateSetQualify(binder, table, child, table_name, lambda_params);
+		    });
 
 		lambda_params.pop_back();
 	}
 }
 
-void DoUpdateSetQualify(unique_ptr<ParsedExpression> &expr, const string &table_name,
-                        vector<identifier_set_t> &lambda_params) {
+void DoUpdateSetQualify(Binder &binder, const TableCatalogEntry &table, unique_ptr<ParsedExpression> &expr,
+                        const string &table_name, vector<identifier_set_t> &lambda_params) {
 	// We avoid ambiguity with EXCLUDED columns by qualifying all column references.
 	switch (expr->GetExpressionClass()) {
 	case ExpressionClass::COLUMN_REF: {
@@ -246,6 +249,11 @@ void DoUpdateSetQualify(unique_ptr<ParsedExpression> &expr, const string &table_
 			return;
 		}
 
+		// Don't qualify a value function such as current_date, unless the table has a column of that name.
+		if (!table.ColumnExists(col_ref.GetColumnName()) && binder.GetSQLValueFunction(col_ref.GetColumnName())) {
+			return;
+		}
+
 		// Qualify the column reference.
 		expr = make_uniq<ColumnRefExpression>(col_ref.GetColumnName(), Identifier(table_name));
 		return;
@@ -254,7 +262,7 @@ void DoUpdateSetQualify(unique_ptr<ParsedExpression> &expr, const string &table_
 		// Special-handling for lambdas, which are inside function expressions.
 		auto &function = expr->Cast<FunctionExpression>();
 		if (function.IsLambdaFunction()) {
-			return DoUpdateSetQualifyInLambda(function, table_name, lambda_params);
+			return DoUpdateSetQualifyInLambda(binder, table, function, table_name, lambda_params);
 		}
 		break;
 	}
@@ -265,8 +273,9 @@ void DoUpdateSetQualify(unique_ptr<ParsedExpression> &expr, const string &table_
 		break;
 	}
 
-	ParsedExpressionIterator::EnumerateChildren(
-	    *expr, [&](unique_ptr<ParsedExpression> &child) { DoUpdateSetQualify(child, table_name, lambda_params); });
+	ParsedExpressionIterator::EnumerateChildren(*expr, [&](unique_ptr<ParsedExpression> &child) {
+		DoUpdateSetQualify(binder, table, child, table_name, lambda_params);
+	});
 }
 
 unique_ptr<UpdateSetInfo> CreateSetInfoForReplace(TableCatalogEntry &table, InsertQueryNode &insert,
@@ -697,11 +706,11 @@ unique_ptr<MergeIntoStatement> Binder::GenerateMergeInto(InsertQueryNode &node, 
 		if (on_conflict_info.set_info) {
 			for (auto &col : on_conflict_info.set_info->expressions) {
 				vector<identifier_set_t> lambda_params;
-				DoUpdateSetQualify(col, table_name, lambda_params);
+				DoUpdateSetQualify(*this, table, col, table_name, lambda_params);
 			}
 			if (on_conflict_info.set_info->condition) {
 				vector<identifier_set_t> lambda_params;
-				DoUpdateSetQualify(on_conflict_info.set_info->condition, table_name, lambda_params);
+				DoUpdateSetQualify(*this, table, on_conflict_info.set_info->condition, table_name, lambda_params);
 				update_action->condition = std::move(on_conflict_info.set_info->condition);
 			}
 			update_action->update_info = std::move(on_conflict_info.set_info);
