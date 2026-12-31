@@ -1,0 +1,71 @@
+# name: test/sql/storage/attach/attach_invalidation_immediate_commit.test
+# description: A commit that fails for an invalidated database of its transaction commits no other database
+# group: [attach]
+
+require no_alternative_verify
+
+require skip_reload
+
+statement ok
+PRAGMA disable_checkpoint_on_shutdown;
+
+statement ok
+ATTACH '{TEST_DIR}/attach_invalidation_immediate_commit_w.db' AS w_b;
+
+statement ok
+ATTACH '{TEST_DIR}/attach_invalidation_immediate_commit_b.db' AS b;
+
+statement ok
+CREATE TABLE w_b.t (i INTEGER);
+
+statement ok
+CREATE TABLE b.x (i INTEGER);
+
+# BEGIN starts a transaction in every attached database
+statement ok
+SET immediate_transaction_mode = true;
+
+statement ok con1
+BEGIN;
+
+statement ok con1
+INSERT INTO w_b.t VALUES (1);
+
+statement ok con2
+SET auto_checkpoint_skip_wal_threshold = 0;
+
+statement ok con2
+SET wal_autocheckpoint_entries = 1;
+
+statement ok con2
+SET debug_checkpoint_abort = 'before_truncate';
+
+statement error con2
+INSERT INTO b.x VALUES (1);
+----
+Checkpoint failed for database
+
+statement ok con2
+SET debug_checkpoint_abort = 'none';
+
+statement ok con2
+SET wal_autocheckpoint_entries = 0;
+
+statement ok con2
+RESET auto_checkpoint_skip_wal_threshold;
+
+statement error con1
+COMMIT;
+----
+<REGEX>:.*Database "b" has been invalidated because checkpointing failed.*
+
+statement ok
+SET immediate_transaction_mode = false;
+
+statement ok
+DETACH b;
+
+query I
+SELECT COUNT(*) FROM w_b.t;
+----
+0
