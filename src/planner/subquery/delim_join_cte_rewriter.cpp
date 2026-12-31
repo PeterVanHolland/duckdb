@@ -900,6 +900,62 @@ static bool ExpressionReferencesBinding(Expression &expr, const vector<ColumnBin
 	return found;
 }
 
+bool DelimJoinCTERewriter::ReadsDomainColumns(
+    const LogicalComparisonJoin &delim_join,
+    const vector<pair<reference<LogicalOperator>, vector<ColumnBinding>>> &walk,
+    const vector<idx_t> &condition_indexes) {
+	// The columns that are read above the current operator: only a SINGLE join shows its right side.
+	column_binding_set_t live;
+	if (delim_join.join_type == JoinType::SINGLE) {
+		for (auto &binding : delim_join.children[1]->GetColumnBindings()) {
+			live.insert(binding);
+		}
+	} else {
+		for (auto &cond : delim_join.conditions) {
+			live.insert(cond.GetRHS().Cast<BoundColumnRefExpression>().Binding());
+		}
+	}
+	for (auto &entry : walk) {
+		auto &op = entry.first.get();
+		auto is_projection = op.type == LogicalOperatorType::LOGICAL_PROJECTION;
+		auto output_bindings = op.GetColumnBindings();
+		column_binding_set_t read;
+		vector<idx_t> counts(condition_indexes.size(), 0);
+		for (idx_t expr_idx = 0; expr_idx < op.expressions.size(); expr_idx++) {
+			auto &expr = *op.expressions[expr_idx];
+			if (is_projection && live.find(output_bindings[expr_idx]) == live.end() && !expr.CanThrow()) {
+				// nothing reads this column of the projection and computing it cannot fail
+				continue;
+			}
+			ExpressionIterator::VisitExpression<BoundColumnRefExpression>(
+			    expr, [&](const BoundColumnRefExpression &colref) {
+				    if (colref.Depth() != 0) {
+					    return;
+				    }
+				    read.insert(colref.Binding());
+				    for (idx_t i = 0; i < condition_indexes.size(); i++) {
+					    if (colref.Binding() == entry.second[condition_indexes[i]]) {
+						    counts[i]++;
+					    }
+				    }
+			    });
+		}
+		// a projection passes the column on to the delim join once
+		idx_t allowed = is_projection ? 1 : 0;
+		for (auto count : counts) {
+			if (count > allowed) {
+				return true;
+			}
+		}
+		if (is_projection) {
+			live = std::move(read);
+		} else {
+			live.insert(read.begin(), read.end());
+		}
+	}
+	return false;
+}
+
 static bool CoversAllBindings(const vector<ColumnBinding> &all_bindings,
                               const vector<ColumnBinding> &covered_bindings) {
 	if (all_bindings.size() != covered_bindings.size()) {
@@ -1233,6 +1289,8 @@ bool GeneratedDedupRefEliminator::RemoveInequalityJoinConditions(LogicalOperator
 		traced_bindings.emplace_back(colref.Binding());
 	}
 
+	// The operators above the target, each with the delimiter bindings that its expressions read.
+	vector<pair<reference<LogicalOperator>, vector<ColumnBinding>>> traced_operators;
 	reference<LogicalOperator> current_op = *delim_join.children[1];
 	while (&current_op.get() != &target_op) {
 		if (current_op.get().children.size() != 1) {
@@ -1251,9 +1309,11 @@ bool GeneratedDedupRefEliminator::RemoveInequalityJoinConditions(LogicalOperator
 		default:
 			return false;
 		}
+		traced_operators.emplace_back(current_op, traced_bindings);
 		current_op = *current_op.get().children[0];
 	}
 
+	vector<idx_t> inequality_conditions;
 	vector<JoinCondition> rewritten_conditions;
 	rewritten_conditions.reserve(delim_conditions.size());
 	for (auto &condition : delim_conditions) {
@@ -1281,6 +1341,9 @@ bool GeneratedDedupRefEliminator::RemoveInequalityJoinConditions(LogicalOperator
 			if (colref.Binding() == traced_binding) {
 				auto join_comparison = join_condition.GetComparisonType();
 				auto original_join_comparison = join_condition.GetComparisonType();
+				if (!IsEqualityComparison(original_join_comparison)) {
+					inequality_conditions.push_back(cond_idx);
+				}
 				// DISTINCT FROM changes regular inequality semantics when the MARK probe key can be NULL.
 				if (delim_join.join_type == JoinType::MARK &&
 				    original_join_comparison == ExpressionType::COMPARE_NOTEQUAL) {
@@ -1326,6 +1389,11 @@ bool GeneratedDedupRefEliminator::RemoveInequalityJoinConditions(LogicalOperator
 	}
 
 	if (!found_all) {
+		return false;
+	}
+	// An inequality does not make the delimiter column equal to the column that replaces it, so nothing but the
+	// delim join condition may read it.
+	if (DelimJoinCTERewriter::ReadsDomainColumns(delim_join, traced_operators, inequality_conditions)) {
 		return false;
 	}
 	delim_join.conditions = std::move(rewritten_conditions);
