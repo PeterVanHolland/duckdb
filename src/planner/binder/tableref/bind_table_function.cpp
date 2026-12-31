@@ -462,7 +462,7 @@ BoundStatement Binder::Bind(TableFunctionRef &ref) {
 		return query;
 	}
 	D_ASSERT(func_catalog.type == CatalogType::TABLE_FUNCTION_ENTRY);
-	auto &function = func_catalog.Cast<TableFunctionCatalogEntry>();
+	auto &function_before_arguments = func_catalog.Cast<TableFunctionCatalogEntry>();
 
 	// bind the input parameters to the function - they are folded to constants after the overload is chosen
 	vector<unique_ptr<Expression>> positional_arguments;
@@ -476,11 +476,13 @@ BoundStatement Binder::Bind(TableFunctionRef &ref) {
 		children.push_back(std::move(child.GetExpressionMutable()));
 	}
 
-	if (!BindTableFunctionParameters(function, children, positional_arguments, named_arguments, subquery, table_in_out,
-	                                 error)) {
+	if (!BindTableFunctionParameters(function_before_arguments, children, positional_arguments, named_arguments,
+	                                 subquery, table_in_out, error)) {
 		error.AddQueryLocation(ref);
 		error.Throw();
 	}
+	// an argument can have loaded an extension that adds overloads to this function
+	auto &function = GetCurrentEntry(function_before_arguments).Cast<TableFunctionCatalogEntry>();
 
 	// selection, named-argument checking, folding and casting all happen in the function binder
 	FunctionBinder function_binder(*this);
