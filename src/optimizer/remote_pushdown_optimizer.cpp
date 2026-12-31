@@ -83,6 +83,7 @@ RemotePushdownOptimizer::RemotePushdownOptimizer(optional_ptr<RemotePushdownOpti
     : binder(parent_p->binder), parent(parent_p), pushdown_state(parent->pushdown_state) {
 	// inherit table / column names from parent (for correlated subquery detection)
 	local_table_names = parent->local_table_names;
+	rows_filtered = parent->rows_filtered;
 }
 
 void RemotePushdownOptimizer::FindRemoteCatalogsInSearchPath() {
@@ -269,6 +270,8 @@ CatalogPushdownResult RemotePushdownOptimizer::Rewrite(QueryNode &node) {
 		CatalogPushdownResult cte_result;
 		if (cte_info.query_node) {
 			RemotePushdownOptimizer child_optimizer(this);
+			// a CTE can be read below a filter
+			child_optimizer.rows_filtered = true;
 			cte_result = child_optimizer.Rewrite(*cte_info.query_node);
 		} else {
 			cte_result = CatalogPushdownResult::Unknown();
@@ -378,6 +381,10 @@ CatalogPushdownResult RemotePushdownOptimizer::RewriteNode(RecursiveCTENode &nod
 }
 
 CatalogPushdownResult RemotePushdownOptimizer::RewriteNode(SelectNode &node) {
+	if (node.where_clause || node.having || node.qualify) {
+		// the filter is applied to the rows of the subqueries in the FROM clause
+		rows_filtered = true;
+	}
 	auto from_result = CatalogPushdownResult::NoCatalogReference();
 	if (node.from_table) {
 		from_result = Rewrite(node.from_table);
@@ -485,6 +492,8 @@ CatalogPushdownResult RemotePushdownOptimizer::RewriteNode(InsertQueryNode &node
 }
 
 CatalogPushdownResult RemotePushdownOptimizer::RewriteNode(DeleteQueryNode &node) {
+	// the USING clause is joined to the target
+	rows_filtered = true;
 	auto result = Rewrite(node.table);
 	vector<CatalogPushdownResult> using_results;
 	for (auto &using_clause : node.using_clauses) {
@@ -505,6 +514,8 @@ CatalogPushdownResult RemotePushdownOptimizer::RewriteNode(DeleteQueryNode &node
 }
 
 CatalogPushdownResult RemotePushdownOptimizer::RewriteNode(UpdateQueryNode &node) {
+	// the FROM clause is joined to the target
+	rows_filtered = true;
 	auto result = Rewrite(node.table);
 	auto from_result = CatalogPushdownResult::NoCatalogReference();
 	if (node.from_table) {
@@ -533,6 +544,7 @@ CatalogPushdownResult RemotePushdownOptimizer::RewriteNode(UpdateQueryNode &node
 CatalogPushdownResult RemotePushdownOptimizer::RewriteNode(MergeQueryNode &node) {
 	// the target and the source form a join - like UPDATE ... FROM they are analyzed in the same scope,
 	// so a local table on either side is tracked for the action expressions below
+	rows_filtered = true;
 	auto result = Rewrite(node.target);
 	result = Merge(std::move(result), Rewrite(node.source));
 	if (node.join_condition) {
@@ -563,6 +575,10 @@ CatalogPushdownResult RemotePushdownOptimizer::RewriteNode(MergeQueryNode &node)
 }
 
 CatalogPushdownResult RemotePushdownOptimizer::RewriteNode(SetOperationNode &node) {
+	if (node.setop_type == SetOperationType::INTERSECT || node.setop_type == SetOperationType::EXCEPT) {
+		// a filter of one child can be applied to the other children
+		rows_filtered = true;
+	}
 	// Rewrite each child independently so we can push down individual children if needed
 	vector<CatalogPushdownResult> child_results;
 	child_results.reserve(node.children.size());
@@ -623,6 +639,10 @@ CatalogPushdownResult RemotePushdownOptimizer::RewriteNode(SetOperationNode &nod
 		// into children, since we might have something like SELECT i + 1 FROM remote UNION ALL ... ORDER BY i + 1
 		// this requires "peeking into" the child query to figure out that the expressions match
 		// for now just be safe and skip pushdown into individual queries in this scenario
+		return result;
+	}
+	if (rows_filtered) {
+		// leave the children to DuckDB, which pushes the filter around the set operation into them
 		return result;
 	}
 	for (idx_t i = 0; i < node.children.size(); i++) {
@@ -962,6 +982,8 @@ CatalogPushdownResult RemotePushdownOptimizer::Rewrite(TableFunctionRef &ref) {
 }
 
 CatalogPushdownResult RemotePushdownOptimizer::Rewrite(JoinRef &ref) {
+	// a join can filter the rows of both sides
+	rows_filtered = true;
 	auto left_result = Rewrite(ref.left);
 
 	// the right side of a join can be correlated to the left side - use a child optimizer to track this
@@ -1092,6 +1114,8 @@ bool RemotePushdownOptimizer::RefersToLocalTable(const ColumnRefExpression &col_
 ExpressionPushdownResult RemotePushdownOptimizer::AnalyzeExpression(const SubqueryExpression &subquery_expr) {
 	ExpressionPushdownResult state;
 	RemotePushdownOptimizer child_optimizer(this);
+	// the expression around a subquery can filter its rows
+	child_optimizer.rows_filtered = true;
 	state.result = child_optimizer.Rewrite(*subquery_expr.Subquery()->node);
 	return state;
 }
