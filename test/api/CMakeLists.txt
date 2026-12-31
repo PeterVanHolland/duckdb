@@ -125,6 +125,7 @@ set(TEST_API_OBJECTS
     test_reservoir_sample_serialization.cpp
     test_group_commit_bound.cpp
     test_failed_commit_scan.cpp
+    test_offset_row_group_pruning.cpp
     test_deferred_checkpoint_publication.cpp
     test_data_table_scan_without_row_groups.cpp
     test_no_destructor.cpp

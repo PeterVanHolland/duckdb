@@ -1080,6 +1080,10 @@ vector<PartitionStatistics> TableScanGetPartitionStats(ClientContext &context, G
 	}
 	auto &bind_data = input.bind_data->Cast<TableScanBindData>();
 	auto &duck_table = bind_data.table.Cast<DuckTableEntry>();
+	if (input.keeps_row_starts && !DuckTransaction::Get(context, duck_table.catalog).TryPreventVacuum()) {
+		// the running vacuum can merge row groups before the query reads them
+		return {};
+	}
 	auto &storage = duck_table.GetStorage();
 	return storage.GetPartitionStats(context);
 }

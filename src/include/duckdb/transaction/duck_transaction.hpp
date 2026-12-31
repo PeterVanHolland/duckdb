@@ -75,6 +75,8 @@ public:
 	//! Acquire a shared checkpoint lock for a statement, or return an empty key if this transaction already holds one.
 	StorageLockKey GetCheckpointLockForStatement();
 	void SetModifications(DatabaseModificationType type) override;
+	//! Keeps vacuums from starting until the transaction ends. Returns false when one is running.
+	bool TryPreventVacuum();
 
 	bool ShouldWriteToWAL(AttachedDatabase &db);
 	ErrorData PreFlushOptimisticBlocks(ClientContext &context, AttachedDatabase &db) noexcept;

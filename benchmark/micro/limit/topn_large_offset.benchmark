@@ -1,0 +1,16 @@
+# name: benchmark/micro/limit/topn_large_offset.benchmark
+# description: A page of an ordered table behind an OFFSET that skips half of its row groups
+# group: [limit]
+
+name Top-N Large Offset
+group micro
+subgroup limit
+
+load
+CREATE TABLE numbers AS SELECT i FROM range(20_000_000) r(i);
+
+run
+SELECT min(i), max(i) FROM (SELECT i FROM numbers ORDER BY i DESC LIMIT 20 OFFSET 10_000_000);
+
+result II
+9999980	9999999

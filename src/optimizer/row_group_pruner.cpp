@@ -191,14 +191,15 @@ RowGroupPruner::CreateRowGroupReordererOptions(const optional_idx row_limit, con
 	if (row_offset.IsValid() && row_offset.GetIndex() > 0 && logical_get.function.get_partition_stats) {
 		// Try to prune with offset
 		GetPartitionStatsInput input(logical_get.function, logical_get.bind_data.get());
+		input.keeps_row_starts = true;
 		auto partition_stats = logical_get.function.get_partition_stats(context, input);
 
 		if (!partition_stats.empty()) {
 			auto offset_puning_result =
 			    RowGroupReorderer::GetOffsetAfterPruning(order_by, column_type, order_type, null_order, storage_index,
 			                                             row_offset.GetIndex(), partition_stats, has_secondary_order);
-			if (offset_puning_result.pruned_row_group_count > 0 || offset_puning_result.leading_null_group_offset > 0) {
-				// We can prune row groups and/or reduce the offset by consuming definite NULL-only groups
+			if (!offset_puning_result.skipped_row_groups.empty()) {
+				// We can leave out row groups and reduce the offset by their rows
 				if (!logical_limit.unpruned_offset.IsValid()) {
 					logical_limit.unpruned_offset = row_offset;
 				}
@@ -210,14 +211,14 @@ RowGroupPruner::CreateRowGroupReordererOptions(const optional_idx row_limit, con
 				}
 
 				return make_uniq<RowGroupOrderOptions>(storage_index, order_by, order_type, null_order, column_type,
-				                                       combined_limit, offset_puning_result.pruned_row_group_count,
-				                                       offset_puning_result.leading_null_group_offset);
+				                                       combined_limit,
+				                                       std::move(offset_puning_result.skipped_row_groups));
 			}
 		}
 	}
 	// Only sort row groups by primary order column and prune with limit if set
-	return make_uniq<RowGroupOrderOptions>(storage_index, order_by, order_type, null_order, column_type, combined_limit,
-	                                       NumericCast<uint64_t>(0));
+	return make_uniq<RowGroupOrderOptions>(storage_index, order_by, order_type, null_order, column_type,
+	                                       combined_limit);
 }
 
 } // namespace duckdb

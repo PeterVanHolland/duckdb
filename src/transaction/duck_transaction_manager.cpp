@@ -346,6 +346,10 @@ StorageLockKey DuckTransactionManager::SharedVacuumLock() {
 	return vacuum_lock.GetSharedLock();
 }
 
+StorageLockKey DuckTransactionManager::TrySharedVacuumLock() {
+	return vacuum_lock.TryGetSharedLock();
+}
+
 StorageLockKey DuckTransactionManager::TryGetVacuumLock() {
 	return vacuum_lock.TryGetExclusiveLock();
 }

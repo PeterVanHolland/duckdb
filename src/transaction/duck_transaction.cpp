@@ -403,6 +403,14 @@ void DuckTransaction::SetModifications(DatabaseModificationType type) {
 	}
 }
 
+bool DuckTransaction::TryPreventVacuum() {
+	lock_guard<mutex> guard(lock_keys_lock);
+	if (!vacuum_lock) {
+		vacuum_lock = GetTransactionManager().TrySharedVacuumLock();
+	}
+	return bool(vacuum_lock);
+}
+
 StorageLockKey DuckTransaction::TryGetCheckpointLock() {
 	lock_guard<mutex> guard(lock_keys_lock);
 	if (!checkpoint_lock) {

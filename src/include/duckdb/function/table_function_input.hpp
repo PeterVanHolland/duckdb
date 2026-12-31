@@ -216,6 +216,8 @@ struct GetPartitionStatsInput {
 
 	const BoundTableFunction &table_function;
 	optional_ptr<const FunctionData> bind_data;
+	//! Whether the scan of the query relies on the start rows of the partitions
+	bool keeps_row_starts = false;
 };
 
 struct TableFunctionGetBindInfoInput {

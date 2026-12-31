@@ -85,6 +85,7 @@ public:
 	StorageLockKey TryGetCheckpointLock();
 	StorageLockKey TryUpgradeCheckpointLock(StorageLockKey &lock);
 	StorageLockKey SharedVacuumLock();
+	StorageLockKey TrySharedVacuumLock();
 	StorageLockKey TryGetVacuumLock();
 
 	//! Returns the current version of the catalog (incremented whenever anything changes, not stored between restarts)

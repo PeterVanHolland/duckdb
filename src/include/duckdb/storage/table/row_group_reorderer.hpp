@@ -18,8 +18,8 @@ namespace duckdb {
 
 struct OffsetPruningResult {
 	idx_t offset_remainder;
-	idx_t pruned_row_group_count;
-	idx_t leading_null_group_offset;
+	//! The start rows of the row groups that the offset skips
+	unordered_set<idx_t> skipped_row_groups;
 };
 
 class RowGroupReorderer {

@@ -2457,7 +2457,6 @@ vector<PartitionStatistics> RowGroupCollection::GetPartitionStats(TransactionDat
 	auto row_groups = GetRowGroups();
 	const auto scan_end = row_groups->GetScanEnd();
 	for (auto &entry : row_groups->SegmentNodes()) {
-		// a row group past the end counts no rows, but it is part of the order in which a scan reads the row groups
 		result.push_back(RowGroup::GetPartitionStats(entry, transaction, scan_end));
 	}
 	return result;

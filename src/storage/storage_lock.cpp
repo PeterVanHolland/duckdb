@@ -158,6 +158,13 @@ StorageLockKey StorageLock::GetSharedLock() DUCKDB_NO_THREAD_SAFETY_ANALYSIS {
 	return StorageLockKey(*this, StorageLockType::SHARED);
 }
 
+StorageLockKey StorageLock::TryGetSharedLock() DUCKDB_NO_THREAD_SAFETY_ANALYSIS {
+	if (!try_lock_shared()) {
+		return StorageLockKey();
+	}
+	return StorageLockKey(*this, StorageLockType::SHARED);
+}
+
 StorageLockKey StorageLock::TryUpgradeCheckpointLock(StorageLockKey &lock) {
 	if (!lock || lock.GetType() != StorageLockType::SHARED) {
 		throw InternalException("StorageLock::TryUpgradeCheckpointLock requires a held shared lock");
