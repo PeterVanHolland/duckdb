@@ -1,0 +1,37 @@
+# name: test/sql/copy/csv/test_strict_crlf_skip_buffer_end.test
+# description: Strict CRLF reads and errors after skipped rows at a buffer boundary
+# group: [csv]
+
+statement ok
+COPY (SELECT ('1;2' || chr(13) || chr(10) || '3;4' || chr(13) || chr(10) || '5;6' || chr(13) || chr(10))::BLOB) TO '{TEST_DIR}/strict_crlf_plain.csv' (FORMAT BLOB);
+
+statement ok
+CREATE TABLE loaded (a VARCHAR, b VARCHAR);
+
+statement ok
+COPY loaded FROM '{TEST_DIR}/strict_crlf_plain.csv' (AUTO_DETECT false, HEADER false, DELIM ';', QUOTE '', ESCAPE '', NEW_LINE '\r\n', STRICT_MODE true, PARALLEL false);
+
+query II
+SELECT * FROM loaded ORDER BY ALL
+----
+1	2
+3	4
+5	6
+
+# the carriage return of the last skipped line is the last byte of the first buffer
+statement ok
+COPY (SELECT (repeat('1234;7' || chr(13) || chr(10), 511) || '1234;78' || chr(13) || chr(10) || '5;6;7' || chr(13) || chr(10) || '8;9' || chr(13) || chr(10))::BLOB) TO '{TEST_DIR}/skip_buffer_end.csv' (FORMAT BLOB);
+
+foreach parallel false true
+
+statement error
+SELECT * FROM read_csv('{TEST_DIR}/skip_buffer_end.csv', auto_detect=false, header=false, delim=';', quote='', escape='', new_line='\r\n', columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, skip=512, buffer_size=4096, parallel={parallel})
+----
+Expected Number of Columns: 2 Found: 3
+
+endloop
+
+query II
+SELECT * FROM read_csv('{TEST_DIR}/skip_buffer_end.csv', auto_detect=false, header=false, delim=';', quote='', escape='', new_line='\r\n', columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, skip=512, buffer_size=4096, ignore_errors=true)
+----
+8	9
