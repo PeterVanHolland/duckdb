@@ -117,7 +117,9 @@ private:
 	void InitializeInstance(const char *path, DBConfig *config);
 	//! Launches the scheduler threads; last, since storage init races on the catalog otherwise.
 	void StartScheduler();
-	void LoadExtensionSettings();
+	//! Sets the extension options that the caller gave in the startup config, by name the values that waited for their
+	//! option and by index the settings that were stored without the callbacks of a SET
+	void LoadExtensionSettings(const identifier_map_t<Value> &startup_options, unordered_set<idx_t> startup_settings);
 	void CreateMainDatabase();
 
 	void Configure(DBConfig &config, const char *path);
