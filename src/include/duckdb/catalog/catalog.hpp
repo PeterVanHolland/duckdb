@@ -434,6 +434,8 @@ public:
 	virtual bool SupportsPushdown(const TableRef &ref);
 	virtual bool SupportsPushdown(const QueryNode &node);
 	virtual bool SupportsPushdown(const SQLStatement &statement);
+	//! Whether the statement can be executed remotely as a whole, for a catalog that needs its entries to tell
+	virtual bool SupportsPushdown(ClientContext &context, const SQLStatement &statement);
 	//! User-facing short identifier for this catalog (e.g. shown in the CLI prompt when CONNECT-ed).
 	//! Defaults to the AttachedDatabase name (the AS alias). Remote catalogs override to expose
 	//! backend-specific information — the URI for quack, host:port/dbname for postgres, etc.

@@ -678,7 +678,7 @@ CatalogPushdownResult RemotePushdownOptimizer::VerifyStatementSupport(const SQLS
 	if (target.reference_type != CatalogReferenceType::SINGLE_REMOTE_CATALOG) {
 		return target;
 	}
-	if (!target.catalog->SupportsPushdown(statement)) {
+	if (!target.catalog->SupportsPushdown(binder.context, statement)) {
 		// the catalog cannot execute this statement as a whole - a definition query within it may still
 		// be pushed on its own, so this is resolved before the statement's contents are analyzed
 		return CatalogPushdownResult::Unknown();

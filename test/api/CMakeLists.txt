@@ -27,6 +27,7 @@ set(TEST_API_OBJECTS
     test_nested_schema_capability.cpp
     test_remote_pushdown_macro_arguments.cpp
     test_remote_pushdown_merge.cpp
+    test_remote_pushdown_statement_context.cpp
     test_compression_select.cpp
     test_os_util.cpp
     test_connection_secrets.cpp
