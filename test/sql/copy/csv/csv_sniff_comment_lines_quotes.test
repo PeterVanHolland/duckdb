@@ -146,6 +146,17 @@ FROM read_csv('{TEST_DIR}/comment_quotes_two_delimiters.csv', ignore_errors = tr
 #2	Bob
 3	Cid
 
+# the same with a delimiter of two bytes
+statement ok
+COPY (SELECT unnest(['#id||name', '1||"Ann"||||', '#2||"Bob"||||']))
+TO '{TEST_DIR}/comment_quotes_long_delimiter.csv' (HEADER false, QUOTE '', DELIM ';');
+
+query II
+SELECT "#id", name FROM read_csv('{TEST_DIR}/comment_quotes_long_delimiter.csv', delim = '||', ignore_errors = true);
+----
+1	Ann
+#2	Bob
+
 # one of the rows does not end with a delimiter
 statement ok
 COPY (SELECT unnest(['#id,name', '1,"Ann",', '2,"Bob",', '#3,"Cid"']))

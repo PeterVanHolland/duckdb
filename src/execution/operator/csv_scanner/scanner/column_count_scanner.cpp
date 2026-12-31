@@ -12,7 +12,12 @@ ColumnCountResult::ColumnCountResult(CSVStates &states, CSVStateMachine &state_m
 
 void ColumnCountResult::AddValue(ColumnCountResult &result, idx_t buffer_pos) {
 	result.current_column_count++;
-	if (!result.states.WasState(CSVState::DELIMITER)) {
+	// a delimiter of several bytes hides the state in front of it
+	const auto &delimiter = result.state_machine.state_machine_options.delimiter;
+	const bool is_empty =
+	    result.states.WasState(CSVState::DELIMITER) ||
+	    (result.states.IsDelimiterBytes() && buffer_pos + 1 == result.value_start + delimiter.GetValue().size());
+	if (!is_empty) {
 		result.filled_columns = result.current_column_count;
 	}
 	result.value_start = buffer_pos + 1;
@@ -31,6 +36,7 @@ inline void ColumnCountResult::InternalAddRow() {
 	column_counts[result_position].empty_lines = empty_lines;
 	rows_per_column_count[column_count]++;
 	current_column_count = 0;
+	filled_columns = 0;
 	column_counts[result_position].is_comment_in_chunk = false;
 	column_counts[result_position].is_mid_comment = false;
 	column_counts[result_position].position =
@@ -322,7 +328,9 @@ void ColumnCountScanner::FinalizeChunkProcess() {
 				}
 				return;
 			} else {
-				result.value_start = result.IsBlankValue(result.current_buffer_size) ? 0 : DConstants::INVALID_INDEX;
+				// a value with text in this buffer starts in front of the next one
+				const bool is_blank = result.IsBlankValue(result.current_buffer_size);
+				result.value_start = is_blank ? 0 : result.value_start - result.current_buffer_size;
 				result.buffer_handles[iterator.pos.buffer_idx] = cur_buffer_handle;
 				result.cur_buffer_idx = iterator.pos.buffer_idx;
 				result.current_buffer_size = cur_buffer_handle->actual_size;
