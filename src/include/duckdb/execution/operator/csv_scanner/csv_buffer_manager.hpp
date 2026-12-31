@@ -109,8 +109,8 @@ public:
 	idx_t BufferCount() const;
 	//! Reads the ends of the buffers handed out from now on and the states at the range starts inside them, the scan
 	//! starting at a row start of the given buffer
-	void ReadBufferEnds(shared_ptr<CSVStateMachine> state_machine, idx_t range_size, idx_t scan_start_buffer,
-	                    idx_t scan_start_pos);
+	virtual void ReadBufferEnds(shared_ptr<CSVStateMachine> state_machine, idx_t range_size, idx_t scan_start_buffer,
+	                            idx_t scan_start_pos);
 	//! The end of a buffer, false while buffer ends are not read, refined through inexact ends before it when asked to
 	virtual bool GetBufferEnd(idx_t buffer_idx, CSVBufferEnd &buffer_end, bool through_inexact = false);
 	//! Whether one scanner reads the file in the scan that starts, behind which a manager can release its buffers

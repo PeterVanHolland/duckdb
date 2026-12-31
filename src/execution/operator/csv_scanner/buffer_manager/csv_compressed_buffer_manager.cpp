@@ -69,12 +69,16 @@ bool CSVCompressedBufferManager::TryDecodeBuffer(const idx_t buffer_idx,
 	shared_ptr<CSVBuffer> buffer;
 	// every thread that decodes into the buffer pins it: once it is decoded, only the handles of its users pin it
 	shared_ptr<CSVBufferHandle> decode_pin;
+	shared_ptr<CSVStateMachine> state_machine;
+	idx_t scan_start;
 	{
 		lock_guard<mutex> guard(main_mutex);
 		if (only_end && buffer_idx < decoded.size() && decoded[buffer_idx]) {
 			// the last byte of a decoded buffer outlives its release
 			return true;
 		}
+		state_machine = buffer_end_state_machine;
+		scan_start = buffer_idx == scan_start_buffer ? scan_start_pos : DConstants::INVALID_INDEX;
 		if (NeededAgain(buffer_idx)) {
 			// a scan only needs a buffer until it releases it: another scan of the file started, e.g. a recursive CTE
 			ResetDecoded();
@@ -106,9 +110,13 @@ bool CSVCompressedBufferManager::TryDecodeBuffer(const idx_t buffer_idx,
 		return false;
 	}
 	const char last_byte = size > 0 ? decode_pin->Ptr()[size - 1] : '\0';
+	CSVBufferEnd buffer_end;
+	if (state_machine && size > 0) {
+		buffer_end = ScanBufferEnd(decode_pin->Ptr(), size, scan_start, *state_machine);
+	}
 	lock_guard<mutex> guard(main_mutex);
 	if (buffer_idx >= decoded.size() || !decoded[buffer_idx]) {
-		FinishBuffer(buffer_idx, std::move(buffer), size, last_byte);
+		FinishBuffer(buffer_idx, std::move(buffer), size, last_byte, buffer_end);
 	} else if (only_end) {
 		return true;
 	}
@@ -119,7 +127,7 @@ bool CSVCompressedBufferManager::TryDecodeBuffer(const idx_t buffer_idx,
 }
 
 void CSVCompressedBufferManager::FinishBuffer(const idx_t buffer_idx, shared_ptr<CSVBuffer> buffer, idx_t size,
-                                              char last_byte) {
+                                              char last_byte, const CSVBufferEnd &buffer_end) {
 	pending.erase(buffer_idx);
 	if (decoded.size() <= buffer_idx) {
 		decoded.resize(buffer_idx + 1, false);
@@ -131,6 +139,12 @@ void CSVCompressedBufferManager::FinishBuffer(const idx_t buffer_idx, shared_ptr
 			last_bytes.resize(buffer_idx + 1, '\0');
 		}
 		last_bytes[buffer_idx] = last_byte;
+	}
+	if (buffer_end.read) {
+		if (buffer_ends.size() <= buffer_idx) {
+			buffer_ends.resize(buffer_idx + 1);
+		}
+		buffer_ends[buffer_idx] = buffer_end;
 	}
 	buffer->SetDecodedSize(size, size < buffer_size || reader.GetBlockExtent(buffer_idx).is_last);
 	// buffers are decoded out of order: the ones before the end that were not decoded yet still exist
@@ -200,6 +214,7 @@ bool CSVCompressedBufferManager::NeededAgain(const idx_t buffer_idx) const {
 
 void CSVCompressedBufferManager::ResetDecoded() {
 	last_bytes.clear();
+	buffer_ends.clear();
 	if (!pending.empty()) {
 		throw InternalException("CSV buffers of \"%s\" are decoded again while others are being decoded",
 		                        GetFilePath());
@@ -267,10 +282,35 @@ void CSVCompressedBufferManager::ReleaseBufferInternal(const idx_t buffer_idx) {
 	}
 }
 
+void CSVCompressedBufferManager::ReadBufferEnds(shared_ptr<CSVStateMachine> state_machine, idx_t,
+                                                const idx_t scan_start_buffer_p, const idx_t scan_start_pos_p) {
+	lock_guard<mutex> guard(main_mutex);
+	// the ends read with another dialect or scan start are read again
+	buffer_ends.clear();
+	buffer_end_state_machine = std::move(state_machine);
+	scan_start_buffer = scan_start_buffer_p;
+	scan_start_pos = scan_start_pos_p;
+	// the buffers that were decoded before the scan had its dialect
+	buffer_ends.resize(cached_buffers.size());
+	for (idx_t buffer_idx = 0; buffer_idx < cached_buffers.size(); buffer_idx++) {
+		if (!cached_buffers[buffer_idx]) {
+			continue;
+		}
+		auto handle = PinCached(buffer_idx);
+		const idx_t scan_start = buffer_idx == scan_start_buffer ? scan_start_pos : DConstants::INVALID_INDEX;
+		buffer_ends[buffer_idx] =
+		    ScanBufferEnd(handle->Ptr(), handle->actual_size, scan_start, *buffer_end_state_machine);
+	}
+}
+
 bool CSVCompressedBufferManager::GetBufferEnd(idx_t buffer_idx, CSVBufferEnd &buffer_end, bool) {
 	lock_guard<mutex> guard(main_mutex);
 	if (buffer_idx >= decoded.size() || !decoded[buffer_idx] || buffer_idx >= last_bytes.size()) {
 		return false;
+	}
+	if (buffer_idx < buffer_ends.size() && buffer_ends[buffer_idx].read) {
+		buffer_end = buffer_ends[buffer_idx];
+		return true;
 	}
 	// only the last byte, the context the start search of the rules without exact ends reads on from
 	buffer_end.last_byte = last_bytes[buffer_idx];
