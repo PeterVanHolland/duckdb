@@ -1,0 +1,145 @@
+# name: test/sql/copy/csv/csv_skip_line_with_invalid_state.test
+# description: A skipped line that is invalid under the dialect is skipped like any other line
+# group: [csv]
+
+# the first line has text behind a closing quote
+statement ok
+COPY (SELECT encode('"a"x' || chr(10) || 'b' || chr(10) || 'c' || chr(10) || 'd' || chr(10)))
+    TO '{TEST_DIR}/skip_invalid.csv' (FORMAT BLOB);
+
+# with one scanner, in parallel, with ignored errors and as the header
+foreach options parallel=false,skip=1 parallel=true,skip=1 ignore_errors=true,skip=1 parallel=false,header=true
+
+query I
+SELECT a
+FROM read_csv('{TEST_DIR}/skip_invalid.csv', columns = {'a': 'VARCHAR'}, auto_detect = false, delim = ';', quote = '"',
+    escape = '"', new_line = '\n', {options});
+----
+b
+c
+d
+
+endloop
+
+# the invalid byte as the first byte of a buffer, as its last byte and inside it
+statement ok
+COPY (SELECT encode('p' || chr(10) || '"a"x' || chr(10) || 'b' || chr(10) || 'c' || chr(10) || 'd' || chr(10)))
+    TO '{TEST_DIR}/skip_invalid_second.csv' (FORMAT BLOB);
+
+foreach buffer_size 5 6 7 8
+
+query I
+SELECT a
+FROM read_csv('{TEST_DIR}/skip_invalid_second.csv', columns = {'a': 'VARCHAR'}, auto_detect = false, delim = ';',
+    quote = '"', escape = '"', new_line = '\n', header = false, skip = 2, parallel = false,
+    buffer_size = {buffer_size});
+----
+b
+c
+d
+
+endloop
+
+# the line is an error when it is read
+statement error
+SELECT a
+FROM read_csv('{TEST_DIR}/skip_invalid.csv', columns = {'a': 'VARCHAR'}, auto_detect = false, delim = ';', quote = '"',
+    escape = '"', new_line = '\n', header = false);
+----
+CSV Error on Line: 1
+
+# every skipped line ends at its own line break
+query I
+SELECT a
+FROM read_csv('{TEST_DIR}/skip_invalid.csv', columns = {'a': 'VARCHAR'}, auto_detect = false, delim = ';', quote = '"',
+    escape = '"', new_line = '\n', header = false, skip = 3);
+----
+d
+
+query I
+SELECT count(*)
+FROM read_csv('{TEST_DIR}/skip_invalid.csv', columns = {'a': 'VARCHAR'}, auto_detect = false, delim = ';', quote = '"',
+    escape = '"', new_line = '\n', header = false, skip = 5);
+----
+0
+
+# two invalid states in the first skipped line and one in the second
+statement ok
+COPY (SELECT encode('"a"x;"b"y' || chr(13) || chr(10) || '"c"z' || chr(13) || chr(10) || 'b' || chr(13) || chr(10)))
+    TO '{TEST_DIR}/skip_invalid_twice.csv' (FORMAT BLOB);
+
+foreach options parallel=false parallel=false,buffer_size=11 parallel=false,buffer_size=12
+
+query I
+SELECT a
+FROM read_csv('{TEST_DIR}/skip_invalid_twice.csv', columns = {'a': 'VARCHAR'}, auto_detect = false, delim = ';',
+    quote = '"', escape = '"', new_line = '\r\n', header = false, skip = 2, {options});
+----
+b
+
+endloop
+
+# a comment behind the invalid byte or behind a later value, then a comment line
+statement ok
+COPY (SELECT encode('"a"x#note' || chr(10) || '#note' || chr(10) || 'b' || chr(10) || 'c' || chr(10)))
+    TO '{TEST_DIR}/skip_invalid_comment.csv' (FORMAT BLOB);
+
+statement ok
+COPY (SELECT encode('"a"x;v#note' || chr(10) || '#note' || chr(10) || 'b' || chr(10) || 'c' || chr(10)))
+    TO '{TEST_DIR}/skip_invalid_value_comment.csv' (FORMAT BLOB);
+
+# the comment in one buffer, at a buffer start and over a buffer end
+foreach file skip_invalid_comment.csv skip_invalid_value_comment.csv
+
+foreach options parallel=false parallel=false,buffer_size=4 parallel=false,buffer_size=5 parallel=false,buffer_size=7
+
+query I
+SELECT a
+FROM read_csv('{TEST_DIR}/{file}', columns = {'a': 'VARCHAR'}, auto_detect = false, delim = ';', comment = '#',
+    quote = '"', escape = '"', new_line = '\n', header = false, skip = 1, {options});
+----
+b
+c
+
+query I
+SELECT a
+FROM read_csv('{TEST_DIR}/{file}', columns = {'a': 'VARCHAR'}, auto_detect = false, delim = ';', comment = '#',
+    quote = '"', escape = '"', new_line = '\n', header = false, skip = 2, {options});
+----
+c
+
+endloop
+
+endloop
+
+# the sniffer and the skip count the lines in front of a header alike when a comment crosses the end of a buffer
+statement ok
+COPY (SELECT encode('#c' || chr(10) || 't#abc' || chr(10) || 'u' || chr(10) || 'id,v' || chr(10) || '1,2' || chr(10) ||
+    '3,4' || chr(10))) TO '{TEST_DIR}/skip_comment_over_buffer.csv' (FORMAT BLOB);
+
+query II
+SELECT *
+FROM read_csv('{TEST_DIR}/skip_comment_over_buffer.csv', buffer_size = 8, comment = '#', delim = ',', quote = '',
+    escape = '', header = true);
+----
+1	2
+3	4
+
+# a title line with a quoted word in front of the header, with the dialect given and with the sniffer
+statement ok
+COPY (SELECT encode('"Sales" report 2025' || chr(10) || 'id,name' || chr(10) || '1,x' || chr(10) || '2,y' || chr(10)))
+    TO '{TEST_DIR}/skip_title.csv' (FORMAT BLOB);
+
+query IT
+SELECT *
+FROM read_csv('{TEST_DIR}/skip_title.csv', skip = 1, auto_detect = false, delim = ',', quote = '"', escape = '"',
+    new_line = '\n', header = true, columns = {'id': 'INTEGER', 'name': 'VARCHAR'});
+----
+1	x
+2	y
+
+query IT
+SELECT * FROM read_csv('{TEST_DIR}/skip_title.csv', skip = 1, delim = ',', quote = '"');
+----
+1	x
+2	y
