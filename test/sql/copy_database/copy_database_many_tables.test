@@ -1,0 +1,72 @@
+# name: test/sql/copy_database/copy_database_many_tables.test
+# description: Copy many tables that reference one parent, the insert of each has to run after the insert of the parent
+# group: [copy_database]
+
+foreach threads 1 4
+
+statement ok
+SET threads = {threads}
+
+statement ok
+ATTACH ':memory:' AS source
+
+statement ok
+ATTACH ':memory:' AS target
+
+statement ok
+CREATE TABLE source.parent(i INTEGER PRIMARY KEY)
+
+statement ok
+INSERT INTO source.parent SELECT range FROM range(100)
+
+loop i 0 200
+
+statement ok
+CREATE TABLE source.child{i}(i INTEGER REFERENCES source.parent(i))
+
+statement ok
+INSERT INTO source.child{i} VALUES ({i} % 100)
+
+endloop
+
+statement ok
+COPY FROM DATABASE source TO target
+
+query I
+SELECT count(*) FROM duckdb_tables() WHERE database_name = 'target'
+----
+201
+
+query II
+SELECT (SELECT i FROM target.child0), (SELECT i FROM target.child199)
+----
+0	99
+
+statement ok
+DETACH source
+
+statement ok
+DETACH target
+
+endloop
+
+# the branches of a UNION ALL arrive in their order, also behind a branch that is a UNION ALL itself
+query IIII
+SELECT branch, count(*), min(pos), max(pos)
+FROM (
+	SELECT branch, row_number() OVER () AS pos
+	FROM (
+		SELECT 0 AS branch
+		UNION ALL
+		(SELECT 1 AS branch FROM range(100) UNION ALL SELECT 2 AS branch FROM range(2000000))
+		UNION ALL
+		SELECT 3 AS branch
+	)
+)
+GROUP BY branch
+ORDER BY branch
+----
+0	1	1	1
+1	100	2	101
+2	2000000	102	2000101
+3	1	2000102	2000102

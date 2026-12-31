@@ -1,0 +1,22 @@
+# name: benchmark/micro/copy/copy_database_many_tables.benchmark
+# description: COPY FROM DATABASE of 5000 small tables, a union with one insert per table
+# group: [copy]
+
+name Copy a database with many tables
+group copy
+
+load
+ATTACH ':memory:' AS source;
+USE source;
+EXPORT DATABASE '${BENCHMARK_DIR}/copy_database_many_tables';
+COPY (SELECT 'CREATE TABLE t' || i || ' AS SELECT ' || i || ' AS i;' FROM range(5000) t(i))
+TO '${BENCHMARK_DIR}/copy_database_many_tables/schema.sql' (FORMAT csv, HEADER false, QUOTE '');
+IMPORT DATABASE '${BENCHMARK_DIR}/copy_database_many_tables';
+USE memory;
+
+run
+ATTACH ':memory:' AS target;
+COPY FROM DATABASE source TO target;
+
+cleanup
+DETACH target;
