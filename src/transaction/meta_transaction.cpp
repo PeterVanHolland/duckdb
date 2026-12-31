@@ -67,6 +67,9 @@ Transaction &MetaTransaction::GetTransaction(ClientContext &context, AttachedDat
 	lock_guard<mutex> guard(lock);
 	auto entry = transactions.find(db);
 	if (entry == transactions.end()) {
+		// throws when the transaction used the name for another database, and then leaves no transaction behind
+		auto shared_db = db.shared_from_this();
+		UseDatabase(shared_db);
 		auto &new_transaction = db.GetTransactionManager().StartTransaction(context.GetContext(), *this);
 #ifdef DEBUG
 		VerifyAllTransactionsUnique(db, all_transactions);
@@ -77,8 +80,6 @@ Transaction &MetaTransaction::GetTransaction(ClientContext &context, AttachedDat
 		all_transactions.reserve(all_transactions.size() + 1);
 		transactions.insert(make_pair(reference<AttachedDatabase>(db), TransactionReference(new_transaction)));
 		all_transactions.push_back(db);
-		auto shared_db = db.shared_from_this();
-		UseDatabase(shared_db);
 
 		return new_transaction;
 	} else {
