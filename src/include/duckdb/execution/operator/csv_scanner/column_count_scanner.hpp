@@ -21,14 +21,20 @@ namespace duckdb {
 struct ColumnCount {
 	//! Number of columns found in a row
 	idx_t number_of_columns = 0;
+	//! Where this row starts in the file
+	idx_t position = 0;
 	//! If all values from this row onwards are null
 	bool last_value_always_empty = true;
 	//! If this row is potentially a comment
 	bool is_comment = false;
+	//! The same for the current chunk only, is_comment stays set for the rows of later chunks
+	bool is_comment_in_chunk = false;
 	//! If this row is potentially a mid-line comment
 	bool is_mid_comment = false;
 	//! If the comment of this row starts where a value starts
 	bool comment_starts_value = false;
+	//! Number of columns up to the last one with a value
+	idx_t filled_columns = 0;
 	//! Number of empty lines before this value
 	idx_t empty_lines = 0;
 };
@@ -45,10 +51,16 @@ public:
 
 	vector<ColumnCount> column_counts;
 	idx_t current_column_count = 0;
+	//! Number of columns in front of the current one, up to the last one with a value
+	idx_t filled_columns = 0;
 	//! Where the current value starts in the current buffer, invalid if it has text in an earlier one
 	idx_t value_start = 0;
 	bool error = false;
 	idx_t result_position = 0;
+	//! The first line that can be a row, lines in front of it have too few columns
+	idx_t first_row = 0;
+	//! If a row counts as a comment line because of a comment behind a closing quote
+	bool comment_behind_quote = false;
 
 	idx_t cur_buffer_idx = 0;
 	idx_t current_buffer_size = 0;
@@ -97,12 +109,22 @@ public:
 
 	unique_ptr<StringValueScanner> UpgradeToStringValueScanner();
 
+	//! If the current chunk keeps every row of another candidate
+	bool KeepsRows(ColumnCountScanner &other);
+
+	//! If this candidate only stays as long as it keeps the rows of the first candidate
+	bool needs_every_row = false;
+
 private:
 	void Initialize() override;
 
 	void FinalizeChunkProcess() override;
 
+	//! Where the lines that the user skips end with this dialect
+	idx_t GetSkipEnd();
+
 	ColumnCountResult result;
+	optional_idx skip_end;
 
 	idx_t column_count;
 	idx_t result_size;

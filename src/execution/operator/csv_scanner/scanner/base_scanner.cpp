@@ -35,6 +35,12 @@ BaseScanner::BaseScanner(shared_ptr<CSVBufferManager> buffer_manager_p, shared_p
 		buffer_handle_ptr = nullptr;
 	} else {
 		buffer_handle_ptr = cur_buffer_handle->Ptr();
+		auto &skip_rows = state_machine->options.dialect_options.skip_rows;
+		// a byte order mark in front of a line that the user skips stays part of it
+		const bool skip_mark = !skip_rows.IsSetByUser() || skip_rows.GetValue() == 0;
+		if (skip_mark && cur_buffer_handle->buffer_idx == 0) {
+			StringUtil::SkipBOM(buffer_handle_ptr, cur_buffer_handle->actual_size, iterator.pos.buffer_pos);
+		}
 	}
 }
 

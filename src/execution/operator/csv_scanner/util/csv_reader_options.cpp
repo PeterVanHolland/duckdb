@@ -781,6 +781,39 @@ void CSVReaderOptions::Verify(MultiFileOptions &file_options) {
 	}
 }
 
+string CSVReaderOptions::DialectError(const CSVStateMachineOptions &dialect) const {
+	string error;
+	const auto check = [&](const string &value, const string &other, const char *name, const char *other_name) {
+		if (error.empty() && !value.empty() && StringUtil::Contains(other, value)) {
+			error = StringUtil::Format("%s must not appear in the %s specification and vice versa", name, other_name);
+		}
+	};
+	const auto to_string = [](const char c) {
+		return c == '\0' ? string() : string(1, c);
+	};
+	const auto &delimiter = dialect.delimiter.GetValue();
+	const auto quote = to_string(dialect.quote.GetValue());
+	const auto escape = to_string(dialect.escape.GetValue());
+	const auto comment = to_string(dialect.comment.GetValue());
+
+	check(quote, delimiter, "QUOTE", "DELIMITER");
+	check(escape, delimiter, "ESCAPE", "DELIMITER");
+	check(comment, quote, "COMMENT", "QUOTE");
+	check(comment, delimiter, "COMMENT", "DELIMITER");
+	check(to_string(thousands_separator), decimal_separator, "THOUSANDS", "DECIMAL_SEPARATOR");
+	for (auto &null_string : null_str) {
+		check(delimiter, null_string, "DELIMITER", "NULL");
+		check(quote, null_string, "QUOTE", "NULL");
+		// Allow nullstr to be escape character + some non-special character, e.g., "\N" (MySQL default).
+		// In this case, only unquoted occurrences of the nullstr will be recognized as null values.
+		if (null_string.size() == 2 && null_string[0] == dialect.escape.GetValue() && null_string[1] != '\0') {
+			continue;
+		}
+		check(escape, null_string, "ESCAPE", "NULL");
+	}
+	return error;
+}
+
 bool GetBooleanValue(const Identifier &loption, const Value &val) {
 	if (val.IsNull()) {
 		throw BinderException("read_csv %s cannot be NULL", loption);

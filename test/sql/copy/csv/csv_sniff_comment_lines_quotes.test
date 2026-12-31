@@ -1,0 +1,731 @@
+# name: test/sql/copy/csv/csv_sniff_comment_lines_quotes.test
+# description: The sniffer finds the quotes of a CSV file with comment lines
+# group: [csv]
+
+# a comment line behind the rows
+statement ok
+COPY (SELECT unnest(['name,city', '"Ann","Rome"', '"Bob","Oslo"', '# note']))
+TO '{TEST_DIR}/comment_quotes_end.csv' (HEADER false, QUOTE '', DELIM '|');
+
+query II
+SELECT name, city FROM read_csv('{TEST_DIR}/comment_quotes_end.csv');
+----
+Ann	Rome
+Bob	Oslo
+
+# a single row
+statement ok
+COPY (SELECT unnest(['1,"Ann"', '# note']))
+TO '{TEST_DIR}/comment_quotes_single_row.csv' (HEADER false, QUOTE '', DELIM '|');
+
+query II
+SELECT column0, column1 FROM read_csv('{TEST_DIR}/comment_quotes_single_row.csv');
+----
+1	Ann
+
+# values that hold the delimiter
+statement ok
+COPY (SELECT unnest(['1,"Smith, Ann"', '# note', '2,"Low, Bob"']))
+TO '{TEST_DIR}/comment_quotes_delimiter.csv' (HEADER false, QUOTE '', DELIM '|');
+
+query II
+SELECT column0, column1 FROM read_csv('{TEST_DIR}/comment_quotes_delimiter.csv');
+----
+1	Smith, Ann
+2	Low, Bob
+
+# the same behind a header and two comment lines
+statement ok
+COPY (SELECT unnest(['id,name', '# note', '# note', '1,"Smith, Ann"', '2,"Low, Bob"']))
+TO '{TEST_DIR}/comment_quotes_header.csv' (HEADER false, QUOTE '', DELIM '|');
+
+query II
+SELECT id, name FROM read_csv('{TEST_DIR}/comment_quotes_header.csv');
+----
+1	Smith, Ann
+2	Low, Bob
+
+# a title of two lines in front of the header, the second one looks like a comment
+statement ok
+COPY (SELECT unnest(['# people, 2020', '"People of', '# 2020"', 'name,city', '"Ann","Rome"', '"Bob","Oslo"']))
+TO '{TEST_DIR}/comment_quotes_title.csv' (HEADER false, QUOTE '', DELIM '|');
+
+query II
+SELECT name, city FROM read_csv('{TEST_DIR}/comment_quotes_title.csv');
+----
+Ann	Rome
+Bob	Oslo
+
+# such a title in a later file
+statement ok
+COPY (SELECT unnest(['People', 'name,city', 'Cid,Bern']))
+TO '{TEST_DIR}/comment_quotes_file_1.csv' (HEADER false, QUOTE '', DELIM '|');
+
+statement ok
+COPY (SELECT unnest(['"People of', '2020"', 'name,city', '"Ann","Rome"', '# note']))
+TO '{TEST_DIR}/comment_quotes_file_2.csv' (HEADER false, QUOTE '', DELIM '|');
+
+query II
+SELECT name, city FROM read_csv(['{TEST_DIR}/comment_quotes_file_1.csv', '{TEST_DIR}/comment_quotes_file_2.csv']);
+----
+Cid	Bern
+Ann	Rome
+
+# a row that is commented out
+statement ok
+COPY (SELECT unnest(['id,name', '1,"Ann"', '#2,"Bob"', '3,"Cid"', '4,Dan# note']))
+TO '{TEST_DIR}/comment_quotes_row.csv' (HEADER false, QUOTE '', DELIM '|');
+
+query II
+SELECT id, name FROM read_csv('{TEST_DIR}/comment_quotes_row.csv');
+----
+1	Ann
+3	Cid
+4	Dan
+
+query III
+SELECT Quote, Escape, Comment FROM sniff_csv('{TEST_DIR}/comment_quotes_row.csv');
+----
+"	(empty)	#
+
+# the same without quotes
+statement ok
+COPY (SELECT unnest(['id,name', '1,Ann', '#2,Bob', '3,Cid']))
+TO '{TEST_DIR}/comment_quotes_none.csv' (HEADER false, QUOTE '', DELIM '|');
+
+query II
+SELECT Quote, Comment FROM sniff_csv('{TEST_DIR}/comment_quotes_none.csv');
+----
+(empty)	#
+
+# a row that starts with the comment character stays a row
+statement ok
+COPY (SELECT unnest(['# note', '# note', 'name,city', 'Ann,''Rome''', '#Bob,''t Hof', 'Cid,''Oslo''']))
+TO '{TEST_DIR}/comment_quotes_text.csv' (HEADER false, QUOTE '', DELIM '|');
+
+query II
+SELECT name, city FROM read_csv('{TEST_DIR}/comment_quotes_text.csv');
+----
+Ann	'Rome'
+#Bob	't Hof
+Cid	'Oslo'
+
+# the same with a delimiter behind every row that the header does not have
+statement ok
+COPY (SELECT unnest(['#id,name', '1,"Ann",', '#2,"Bob",', '3,"Cid",']))
+TO '{TEST_DIR}/comment_quotes_last_delimiter.csv' (HEADER false, QUOTE '', DELIM '|');
+
+query II
+FROM '{TEST_DIR}/comment_quotes_last_delimiter.csv';
+----
+1	Ann
+#2	Bob
+3	Cid
+
+# the same without a line break behind the last delimiter
+statement ok
+COPY (SELECT encode(array_to_string(['#id,name', '1,"Ann",', '#2,"Bob",', '3,"Cid",'], chr(10))))
+TO '{TEST_DIR}/comment_quotes_open_delimiter.csv' (FORMAT BLOB);
+
+query II
+FROM read_csv('{TEST_DIR}/comment_quotes_open_delimiter.csv', quote = '"', ignore_errors = true);
+----
+1	Ann
+#2	Bob
+3	Cid
+
+# the same with two delimiters behind every row
+statement ok
+COPY (SELECT unnest(['#id,name', '1,"Ann",,', '#2,"Bob",,', '3,"Cid",,']))
+TO '{TEST_DIR}/comment_quotes_two_delimiters.csv' (HEADER false, QUOTE '', DELIM '|');
+
+query II
+FROM read_csv('{TEST_DIR}/comment_quotes_two_delimiters.csv', ignore_errors = true);
+----
+1	Ann
+#2	Bob
+3	Cid
+
+# one of the rows does not end with a delimiter
+statement ok
+COPY (SELECT unnest(['#id,name', '1,"Ann",', '2,"Bob",', '#3,"Cid"']))
+TO '{TEST_DIR}/comment_quotes_some_delimiters.csv' (HEADER false, QUOTE '', DELIM '|');
+
+query II
+FROM read_csv('{TEST_DIR}/comment_quotes_some_delimiters.csv', ignore_errors = true);
+----
+1	Ann
+2	Bob
+#3	Cid
+
+# an empty value behind the last delimiter that is not NULL
+statement ok
+COPY (SELECT unnest(['# note,first', 'id,name,', '1,"Ann",', '2,"Bob",']))
+TO '{TEST_DIR}/comment_quotes_empty_text.csv' (HEADER false, QUOTE '', DELIM '|');
+
+query II
+SELECT id, name FROM read_csv('{TEST_DIR}/comment_quotes_empty_text.csv', nullstr = 'NULL');
+----
+1	Ann
+2	Bob
+
+# the same with a value that is only an escape
+statement ok
+COPY (SELECT unnest(['# note,first', 'id,name,\', '1,"Ann",\', '2,"Bob",\']))
+TO '{TEST_DIR}/comment_quotes_only_escape.csv' (HEADER false, QUOTE '', DELIM '|');
+
+query II
+SELECT id, name FROM read_csv('{TEST_DIR}/comment_quotes_only_escape.csv', escape = '\', escape_mode = 'quotes_only',
+    ignore_errors = true);
+----
+1	Ann
+2	Bob
+
+# two apostrophes do not join their rows
+statement ok
+COPY (SELECT unnest(['city,name', 'Rome,''t Hof', 'Oslo,the boys''', 'Bern,Ann', '# note']))
+TO '{TEST_DIR}/comment_quotes_apostrophe.csv' (HEADER false, QUOTE '', DELIM '|');
+
+query II
+SELECT city, name FROM read_csv('{TEST_DIR}/comment_quotes_apostrophe.csv');
+----
+Rome	't Hof
+Oslo	the boys'
+Bern	Ann
+
+# rows that have fewer columns with quotes do not get lost
+statement ok
+COPY (SELECT unnest(['1,"Smith, Ann"', '2,a,b', '3,c,d', '# note']))
+TO '{TEST_DIR}/comment_quotes_fewer_columns.csv' (HEADER false, QUOTE '', DELIM '|');
+
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/comment_quotes_fewer_columns.csv');
+----
+3
+
+statement ok
+COPY (SELECT unnest(['"Smith, Ann",1', 'Bob,2,3', 'Cid,4,5', '# see, "x']))
+TO '{TEST_DIR}/comment_quotes_ignored_rows.csv' (HEADER false, QUOTE '', DELIM '|');
+
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/comment_quotes_ignored_rows.csv', header = false, ignore_errors = true);
+----
+3
+
+# padded rows in front of the others do not get lost
+statement ok
+COPY (SELECT unnest(['x,''t Hof', 'y,the boys''', 'a,b,c', '# note,''']))
+TO '{TEST_DIR}/comment_quotes_padding.csv' (HEADER false, QUOTE '', DELIM '|');
+
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/comment_quotes_padding.csv', header = false, null_padding = true);
+----
+3
+
+# quotes behind another delimiter are text
+statement ok
+COPY (SELECT unnest(['1;Rome;Hotel, "Astoria"', '2;Oslo;Hotel, "Grand"', '# note']))
+TO '{TEST_DIR}/comment_quotes_other_delimiter.csv' (HEADER false, QUOTE '', DELIM '|');
+
+query III
+SELECT column0, column1, column2 FROM read_csv('{TEST_DIR}/comment_quotes_other_delimiter.csv');
+----
+1	Rome	Hotel, "Astoria"
+2	Oslo	Hotel, "Grand"
+
+# a comment line in front with ignored errors
+statement ok
+COPY (SELECT unnest(['# note', 'id,name', '1,"Ann"', '2,"Bob"']))
+TO '{TEST_DIR}/comment_quotes_ignore_errors.csv' (HEADER false, QUOTE '', DELIM '|');
+
+query II
+SELECT id, name FROM read_csv('{TEST_DIR}/comment_quotes_ignore_errors.csv', ignore_errors = true);
+----
+1	Ann
+2	Bob
+
+# the same with a row that has too many values
+statement ok
+COPY (SELECT unnest(['# note', 'id,name', '1,"Ann"', '2,"Bob",x', '3,"Cid"']))
+TO '{TEST_DIR}/comment_quotes_ignore_row.csv' (HEADER false, QUOTE '', DELIM '|');
+
+query II
+SELECT id, name FROM read_csv('{TEST_DIR}/comment_quotes_ignore_row.csv', ignore_errors = true);
+----
+1	Ann
+3	Cid
+
+# only one row ends with a delimiter
+statement ok
+COPY (SELECT unnest(['# note,first', 'id,name,age', '1,"Ann",30', '2,"Bob",']))
+TO '{TEST_DIR}/comment_quotes_empty_age.csv' (HEADER false, QUOTE '', DELIM '|');
+
+query III
+SELECT id, name, age FROM read_csv('{TEST_DIR}/comment_quotes_empty_age.csv', ignore_errors = true);
+----
+1	Ann	30
+2	Bob	NULL
+
+# a row with an empty value too many does not get lost
+statement ok
+COPY (SELECT unnest(['# note', '''t Hof,1', '2,the boys'',', 'Ann,3', '# note,''']))
+TO '{TEST_DIR}/comment_quotes_empty_value.csv' (HEADER false, QUOTE '', DELIM '|');
+
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/comment_quotes_empty_value.csv', header = false, ignore_errors = true);
+----
+3
+
+# rows with fewer values than others do not get lost
+statement ok
+COPY (SELECT unnest(['#Ann,Rome', 'Bob,"Oslo",x', 'Cid,"Bern"', 'Dan,"Rome"']))
+TO '{TEST_DIR}/comment_quotes_fewer_values.csv' (HEADER false, QUOTE '', DELIM '|');
+
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/comment_quotes_fewer_values.csv', header = false, ignore_errors = true);
+----
+3
+
+statement ok
+COPY (SELECT unnest(['"Smith, Ann",1', '"Low, Bob",2', 'Cid,4,5,', '# see, "x']))
+TO '{TEST_DIR}/comment_quotes_more_values.csv' (HEADER false, QUOTE '', DELIM '|');
+
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/comment_quotes_more_values.csv', header = false, ignore_errors = true);
+----
+3
+
+# a row with too few values does not decide
+statement ok
+COPY (SELECT unnest(['1,''t Hof', '2,the boys''', '3', '4,''Ann''', '# see,''x']))
+TO '{TEST_DIR}/comment_quotes_few_values.csv' (HEADER false, QUOTE '', DELIM '|');
+
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/comment_quotes_few_values.csv', header = false, ignore_errors = true);
+----
+4
+
+# a row with an empty value too many does not decide against the quotes
+statement ok
+COPY (SELECT unnest(['id,name,age', '1,"Ann",5', '2,"Bob",6,', '# see,"x']))
+TO '{TEST_DIR}/comment_quotes_ignore_value.csv' (HEADER false, QUOTE '', DELIM '|');
+
+query III
+SELECT id, name, age FROM read_csv('{TEST_DIR}/comment_quotes_ignore_value.csv', ignore_errors = true);
+----
+1	Ann	5
+2	Bob	6
+
+# a comment behind the values of a row
+statement ok
+COPY (SELECT unnest(['"1"# note', '2,"Bob"# note', '3,"Cid"', '4,Dan# note']))
+TO '{TEST_DIR}/comment_quotes_behind_values.csv' (HEADER false, QUOTE '', DELIM '|');
+
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/comment_quotes_behind_values.csv', header = false);
+----
+3
+
+# a comment behind a title in quotes
+statement ok
+COPY (SELECT unnest(['"Report"# 2024', '# note', 'id,name', '1,Ann', '2,Bob']))
+TO '{TEST_DIR}/comment_quotes_behind_title.csv' (HEADER false, QUOTE '', DELIM '|');
+
+query II
+SELECT id, name FROM read_csv('{TEST_DIR}/comment_quotes_behind_title.csv');
+----
+1	Ann
+2	Bob
+
+# a row with text that looks like a comment behind a space
+statement ok
+COPY (SELECT unnest(['# note', '# note', 'id,name', '1, # first', '2,"Bob"']))
+TO '{TEST_DIR}/comment_quotes_behind_space.csv' (HEADER false, QUOTE '', DELIM '|');
+
+query II
+SELECT id, name FROM read_csv('{TEST_DIR}/comment_quotes_behind_space.csv');
+----
+1	 # first
+2	Bob
+
+# text with a comment character in it
+statement ok
+COPY (SELECT unnest(['name,room', '"Ann","1"', 'Bob,room #5', '# note', '"Cid","2"']))
+TO '{TEST_DIR}/comment_quotes_room.csv' (HEADER false, QUOTE '', DELIM '|');
+
+query II
+SELECT name, room FROM read_csv('{TEST_DIR}/comment_quotes_room.csv', ignore_errors = true);
+----
+Ann	1
+Bob	room #5
+Cid	2
+
+# the quotes stay next to a null string with a quote in it
+statement ok
+COPY (SELECT unnest(['id,name', '1,"Ann"', '2,="NULL"', '# note']))
+TO '{TEST_DIR}/comment_quotes_null.csv' (HEADER false, QUOTE '', DELIM '|');
+
+query II
+SELECT id, name FROM read_csv('{TEST_DIR}/comment_quotes_null.csv', nullstr = ['-', '="NULL"']);
+----
+1	"Ann"
+2	NULL
+
+# the same with a quote in the delimiter
+statement ok
+COPY (SELECT unnest(['name;"city', '"Ann";"Rome', '# note']))
+TO '{TEST_DIR}/comment_quotes_in_delimiter.csv' (HEADER false, QUOTE '', DELIM '|');
+
+query II
+SELECT name, city FROM read_csv('{TEST_DIR}/comment_quotes_in_delimiter.csv', delim = ';"');
+----
+"Ann"	Rome
+
+# the same with an escape in the delimiter
+statement ok
+COPY (SELECT unnest(['"name"''"city"', '"''Bob''"''"Oslo"''9', '"Cid"''"Bern"', '# note']))
+TO '{TEST_DIR}/comment_quotes_escape_in_delimiter.csv' (HEADER false, QUOTE '', DELIM '|');
+
+query II
+SELECT name, city
+FROM read_csv('{TEST_DIR}/comment_quotes_escape_in_delimiter.csv', delim = '''', ignore_errors = true);
+----
+Cid	Bern
+
+# apostrophes do not win over quotes
+statement ok
+COPY (SELECT unnest(['name,city', '"Ann","Rome"', '# note', '''Bob,the boys'',,']))
+TO '{TEST_DIR}/comment_quotes_both.csv' (HEADER false, QUOTE '', DELIM '|');
+
+query II
+SELECT name, city FROM read_csv('{TEST_DIR}/comment_quotes_both.csv', ignore_errors = true);
+----
+Ann	Rome
+'Bob	the boys'
+
+statement ok
+COPY (SELECT unnest(['#1,Rome', '"Smith, Ann","Oslo"', '"Low, Bob",''Bern''']))
+TO '{TEST_DIR}/comment_quotes_both_delimiter.csv' (HEADER false, QUOTE '', DELIM '|');
+
+query II
+SELECT column0, column1
+FROM read_csv('{TEST_DIR}/comment_quotes_both_delimiter.csv', header = false, ignore_errors = true);
+----
+#1	Rome
+Smith, Ann	Oslo
+Low, Bob	'Bern'
+
+statement ok
+COPY (SELECT unnest(['"Ann', 'Low",''Rome'',"12"', '"Bob","Oslo",7', '# note']))
+TO '{TEST_DIR}/comment_quotes_both_break.csv' (HEADER false, QUOTE '', DELIM '|');
+
+query II
+SELECT column1, column2 FROM read_csv('{TEST_DIR}/comment_quotes_both_break.csv', header = false);
+----
+'Rome'	12
+Oslo	7
+
+# lines that are ignored without quotes may be part of a value
+statement ok
+COPY (SELECT unnest(['# note'] || flatten([[i || ',"Smith, Ann', 'Rome"'] FOR i IN range(1500)])))
+TO '{TEST_DIR}/comment_quotes_ignored_lines.csv' (HEADER false, QUOTE '', DELIM '|');
+
+query II
+SELECT count(*), replace(min(column1), chr(10), ' ')
+FROM read_csv('{TEST_DIR}/comment_quotes_ignored_lines.csv', ignore_errors = true);
+----
+1500	Smith, Ann Rome
+
+# a larger file with the delimiter in its values
+statement ok
+COPY (SELECT unnest(['id,name', '# note'] || [i || ',"Smith, Ann"' FOR i IN range(3000)]))
+TO '{TEST_DIR}/comment_quotes_larger.csv' (HEADER false, QUOTE '', DELIM '|');
+
+query II
+SELECT count(id), min(name) FROM read_csv('{TEST_DIR}/comment_quotes_larger.csv');
+----
+3000	Smith, Ann
+
+# with these quotes the file ends in the first chunk of rows, without them it does not
+statement ok
+COPY (SELECT unnest(['# note', '# note', 'id,name'] || flatten([[i || ',''Ann', 'Rome'''] FOR i IN range(1500)])))
+TO '{TEST_DIR}/comment_quotes_fewer_lines.csv' (HEADER false, QUOTE '', DELIM '|');
+
+query II
+SELECT count(id), replace(max(name), chr(10), ' ')
+FROM read_csv('{TEST_DIR}/comment_quotes_fewer_lines.csv', ignore_errors = true);
+----
+1500	Ann Rome
+
+statement ok
+COPY (SELECT unnest(['# note', 'id,name'] || flatten([[i || ',''Ann', 'Rome', 'Oslo'''] FOR i IN range(1500)])
+	|| ['1500,''t Hof', '1501,the boys''']))
+TO '{TEST_DIR}/comment_quotes_fewer_lines_text.csv' (HEADER false, QUOTE '', DELIM '|');
+
+query II
+SELECT id, name FROM read_csv('{TEST_DIR}/comment_quotes_fewer_lines_text.csv', ignore_errors = true)
+WHERE id > 1499 ORDER BY id;
+----
+1500	't Hof
+1501	the boys'
+
+# a later row of a larger file decides against the apostrophe
+statement ok
+COPY (SELECT unnest(['id,name', '# note', '1,''old'''] || [i || ',Ann' FOR i IN range(2, 3000)] || ['3000,''s Lands']))
+TO '{TEST_DIR}/comment_quotes_later_row.csv' (HEADER false, QUOTE '', DELIM '|');
+
+query II
+SELECT id, name FROM read_csv('{TEST_DIR}/comment_quotes_later_row.csv') WHERE name <> 'Ann' ORDER BY id;
+----
+1	'old'
+3000	's Lands
+
+# the same with comment lines that only quotes join to a row
+statement ok
+COPY (SELECT unnest(['id,name', '#1,Ann'] || flatten([[i || ',''t Hof', '# the boys'''] FOR i IN range(2, 7)])
+	|| [i || ',Ann' FOR i IN range(7, 2043)] || ['2043,''t Hof', '2044,the boys''']))
+TO '{TEST_DIR}/comment_quotes_later_rows.csv' (HEADER false, QUOTE '', DELIM '|');
+
+query II
+SELECT id, name FROM read_csv('{TEST_DIR}/comment_quotes_later_rows.csv') WHERE id > 2042 ORDER BY id;
+----
+2043	't Hof
+2044	the boys'
+
+# a larger file with a comment line in front and one behind the header
+statement ok
+COPY (SELECT unnest(['# note', 'id,name', '# note']
+	|| [i || if(i IN (2045, 2100), ',"Smith, Ann"', ',"Ann"') FOR i IN range(3000)]))
+TO '{TEST_DIR}/comment_quotes_front.csv' (HEADER false, QUOTE '', DELIM '|');
+
+query II
+SELECT count(id), max(name) FROM read_csv('{TEST_DIR}/comment_quotes_front.csv');
+----
+3000	Smith, Ann
+
+# a larger file with a line to skip
+statement ok
+COPY (SELECT unnest(['People', '# note', 'id,name'] || [i || ',"Ann"' FOR i IN range(3000)]))
+TO '{TEST_DIR}/comment_quotes_front_skip.csv' (HEADER false, QUOTE '', DELIM '|');
+
+query II
+SELECT count(id), max(name) FROM read_csv('{TEST_DIR}/comment_quotes_front_skip.csv', skip = 1);
+----
+3000	Ann
+
+# the first quoted value stands in a later row
+statement ok
+COPY (SELECT unnest(['# note', 'name,id', '# note'] || ['Ann,' || i FOR i IN range(2500)] || ['"Low', 'Bob",2500']))
+TO '{TEST_DIR}/comment_quotes_front_later.csv' (HEADER false, QUOTE '', DELIM '|');
+
+query I
+SELECT replace(name, chr(10), ' ') FROM read_csv('{TEST_DIR}/comment_quotes_front_later.csv') WHERE id = 2500;
+----
+Low Bob
+
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/comment_quotes_front_later.csv', sample_size = -1);
+----
+2501
+
+# a comment behind an early row and a later value with a line break
+statement ok
+COPY (SELECT unnest(['# note', 'id,name', '# note', '0,Ann# note'] || [i || ',Ann' FOR i IN range(1, 2045)]
+	|| ['2045,"Low', 'Bob"'] || [i || ',Ann' FOR i IN range(2046, 2100)]))
+TO '{TEST_DIR}/comment_quotes_front_break.csv' (HEADER false, QUOTE '', DELIM '|');
+
+query II
+SELECT count(id), replace(max(name), chr(10), ' ')
+FROM read_csv('{TEST_DIR}/comment_quotes_front_break.csv', ignore_errors = true);
+----
+2100	Low Bob
+
+# later rows that only fit without quotes do not get lost
+statement ok
+COPY (SELECT unnest(['# note', 'id,name', '# note'] || [i || ',''Ann''' FOR i IN range(2500)]
+	|| ['2500,''t Hof', '2501,the boys''']))
+TO '{TEST_DIR}/comment_quotes_front_apostrophe.csv' (HEADER false, QUOTE '', DELIM '|');
+
+query II
+SELECT id, name FROM read_csv('{TEST_DIR}/comment_quotes_front_apostrophe.csv') WHERE id > 2498 ORDER BY id;
+----
+2499	'Ann'
+2500	't Hof
+2501	the boys'
+
+statement ok
+COPY (SELECT unnest(['# note', 'id,name', '# note', '0,''Ann'''] || [i || ',Ann' FOR i IN range(1, 2044)]
+	|| ['2044,''t Hof', '2045,the boys''']))
+TO '{TEST_DIR}/comment_quotes_front_sample.csv' (HEADER false, QUOTE '', DELIM '|');
+
+query II
+SELECT id, name
+FROM read_csv('{TEST_DIR}/comment_quotes_front_sample.csv', sample_size = 2048) WHERE id > 2042 ORDER BY id;
+----
+2043	Ann
+2044	't Hof
+2045	the boys'
+
+statement ok
+COPY (SELECT unnest(['# note', 'a,b', '# note', '''Ann'',''Rome'''] || ['Bob,Oslo' FOR i IN range(2044)]
+	|| ['''Low,Bern''']))
+TO '{TEST_DIR}/comment_quotes_front_line.csv' (HEADER false, QUOTE '', DELIM '|');
+
+query II
+SELECT a, b FROM read_csv('{TEST_DIR}/comment_quotes_front_line.csv') WHERE a <> 'Bob' ORDER BY b;
+----
+'Ann'	'Rome'
+'Low	Bern'
+
+statement ok
+COPY (SELECT unnest(['# note', 'id,name'] || [i || ',Ann' FOR i IN range(2500)] || ['''2500,Low''', '2501,''Bob''']
+	|| [i || ',Ann' FOR i IN range(2502, 5000)]))
+TO '{TEST_DIR}/comment_quotes_front_ignore.csv' (HEADER false, QUOTE '', DELIM '|');
+
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/comment_quotes_front_ignore.csv', ignore_errors = true);
+----
+5000
+
+# a later row that does not fit any quotes
+statement ok
+COPY (SELECT unnest(['# note', 'id,name', '# note'] || [i || ',Ann' FOR i IN range(2500)] || ['2500,Bob,']))
+TO '{TEST_DIR}/comment_quotes_front_empty_value.csv' (HEADER false, QUOTE '', DELIM '|');
+
+query II
+SELECT count(id), max(name) FROM read_csv('{TEST_DIR}/comment_quotes_front_empty_value.csv');
+----
+2501	Bob
+
+statement ok
+COPY (SELECT unnest(['# note', 'id,name', '# note'] || [i || ',"Smith, Ann"' FOR i IN range(2500)]
+	|| ['2500,Zoe,']))
+TO '{TEST_DIR}/comment_quotes_front_empty_text.csv' (HEADER false, QUOTE '', DELIM '|');
+
+query II
+SELECT count(id), max(name) FROM read_csv('{TEST_DIR}/comment_quotes_front_empty_text.csv');
+----
+2501	Zoe
+
+# a later line with an open quote
+statement ok
+COPY (SELECT unnest(['# note', 'id,name', '# note'] || [i || ',"Ann"' FOR i IN range(2500)]
+	|| ['2500,"Bob', '2501,Cid']))
+TO '{TEST_DIR}/comment_quotes_front_open.csv' (HEADER false, QUOTE '', DELIM '|');
+
+query II
+SELECT count(id), max(name) FROM read_csv('{TEST_DIR}/comment_quotes_front_open.csv');
+----
+2502	Cid
+
+statement error
+FROM read_csv('{TEST_DIR}/comment_quotes_front_open.csv', ignore_errors = true);
+----
+Error when sniffing file
+
+# a line that is only too long with quotes
+statement ok
+COPY (SELECT unnest(['# note', 'id,name', '# note', '0,''t Hof'''] || [i || ',Ann' FOR i IN range(1, 2500)]
+	|| ['2500,''t Hof'] || [i || ',Ann' FOR i IN range(2501, 2600)] || ['2600,the boys''']))
+TO '{TEST_DIR}/comment_quotes_front_line_size.csv' (HEADER false, QUOTE '', DELIM '|');
+
+query II
+SELECT count(id), max(name) FROM read_csv('{TEST_DIR}/comment_quotes_front_line_size.csv', max_line_size = 100);
+----
+2601	the boys'
+
+statement ok
+COPY (SELECT unnest(['# note', 'id,name', '# note'] || [i || ',"Ann"' FOR i IN range(2500)]
+	|| ['2500,' || repeat('x', 200)]))
+TO '{TEST_DIR}/comment_quotes_front_long.csv' (HEADER false, QUOTE '', DELIM '|');
+
+statement error
+FROM read_csv('{TEST_DIR}/comment_quotes_front_long.csv', max_line_size = 100);
+----
+Maximum line size
+
+# a later value with a line break behind a comment line that does not stand in front
+statement ok
+COPY (SELECT unnest(['id,name', '# note'] || [i || ',"Ann"' FOR i IN range(2500)]
+	|| ['2500,"Main St 5', 'Rome, Italy"']))
+TO '{TEST_DIR}/comment_quotes_later_break.csv' (HEADER false, QUOTE '', DELIM '|');
+
+query I
+SELECT replace(name, chr(10), ' ') FROM read_csv('{TEST_DIR}/comment_quotes_later_break.csv') WHERE id = 2500;
+----
+Main St 5 Rome, Italy
+
+# an apostrophe in the skipped line
+statement ok
+COPY (SELECT unnest(['''t Hof,7', 'Report, 2020', 'name,city', '#Eve,7', 'Eve'',the boys''', '# note']))
+TO '{TEST_DIR}/comment_quotes_skip_text.csv' (HEADER false, QUOTE '', DELIM '|');
+
+query II
+SELECT name, city FROM read_csv('{TEST_DIR}/comment_quotes_skip_text.csv', header = true, skip = 2);
+----
+Eve'	the boys'
+
+# lines to skip in front of the header
+statement ok
+COPY (SELECT unnest(['People', 'name,city', '"Ann","Rome"', '"Bob","Oslo"', '# note']))
+TO '{TEST_DIR}/comment_quotes_skip.csv' (HEADER false, QUOTE '', DELIM '|');
+
+query II
+SELECT name, city FROM read_csv('{TEST_DIR}/comment_quotes_skip.csv', skip = 1);
+----
+Ann	Rome
+Bob	Oslo
+
+# an apostrophe in the skipped line does not join it with the next one
+statement ok
+COPY (SELECT unnest(['0,''t Hof', '10,the boys''', '20,''Rome''', '# note']))
+TO '{TEST_DIR}/comment_quotes_skip_apostrophe.csv' (HEADER false, QUOTE '', DELIM '|');
+
+query II
+SELECT column0, column1 FROM read_csv('{TEST_DIR}/comment_quotes_skip_apostrophe.csv', header = false, skip = 1);
+----
+10	the boys'
+20	'Rome'
+
+# rows behind a skipped line and a comment line do not get lost
+statement ok
+COPY (SELECT unnest(['People', '# note', '''5'',Ann', '10,''t Hof', '20,the boys''']))
+TO '{TEST_DIR}/comment_quotes_skip_number.csv' (HEADER false, QUOTE '', DELIM '|');
+
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/comment_quotes_skip_number.csv', header = false, skip = 1);
+----
+3
+
+statement ok
+COPY (SELECT unnest(['People', '# note', 'id,name'] || [i || ',''Ann''' FOR i IN range(2500)]
+	|| ['2500,''t Hof', '2501,the boys''']))
+TO '{TEST_DIR}/comment_quotes_skip_rows.csv' (HEADER false, QUOTE '', DELIM '|');
+
+query II
+SELECT id, name FROM read_csv('{TEST_DIR}/comment_quotes_skip_rows.csv', skip = 1) WHERE id > 2499 ORDER BY id;
+----
+2500	't Hof
+2501	the boys'
+
+# rows between a skipped title of two lines and the first comment line do not get lost
+statement ok
+COPY (SELECT unnest(['# people', '"People of', '2020"', '''Ann'',Rome', '''Bob,Oslo''', '# note', 'Cid,Bern']))
+TO '{TEST_DIR}/comment_quotes_skip_title.csv' (HEADER false, QUOTE '', DELIM '|');
+
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/comment_quotes_skip_title.csv', header = false, skip = 2);
+----
+3
+
+# an apostrophe behind a byte order mark
+statement ok
+COPY (SELECT unnest([chr(65279) || '''t Hof,10', 'the boys'',20', '''Rome'',30', '# note']))
+TO '{TEST_DIR}/comment_quotes_mark.csv' (HEADER false, QUOTE '', DELIM '|');
+
+query II
+SELECT column0, column1 FROM read_csv('{TEST_DIR}/comment_quotes_mark.csv', header = false);
+----
+'t Hof	10
+the boys'	20
+'Rome'	30

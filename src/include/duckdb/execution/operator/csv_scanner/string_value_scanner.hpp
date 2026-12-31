@@ -443,8 +443,6 @@ public:
 	//! Resets the state of the result
 	void Reset();
 
-	//! BOM skipping (https://en.wikipedia.org/wiki/Byte_order_mark)
-	void SkipBOM() const;
 	//! If we should Print Error Lines
 	//! We only really care about error lines if we are going to error or store them in a rejects table
 	bool PrintErrorLine() const;

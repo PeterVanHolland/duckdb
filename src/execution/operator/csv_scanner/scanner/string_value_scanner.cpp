@@ -190,9 +190,6 @@ StringValueResult::StringValueResult(CSVStates &states, CSVStateMachine &state_m
 	if (iterator.first_one) {
 		lines_read +=
 		    state_machine.dialect_options.skip_rows.GetValue() + state_machine.dialect_options.header.GetValue();
-		if (lines_read == 0) {
-			SkipBOM();
-		}
 	}
 	ignore_empty_values = state_machine.dialect_options.state_machine_options.delimiter.GetValue()[0] != ' ' &&
 	                      state_machine.dialect_options.state_machine_options.quote != ' ' &&
@@ -2225,10 +2222,6 @@ void StringValueScanner::FinishMoveToNextBuffer(shared_ptr<CSVBufferHandle> next
 	ProcessOverBufferValue();
 	result.buffer_ptr = buffer_handle_ptr;
 	result.buffer_size = cur_buffer_handle->actual_size;
-}
-
-void StringValueResult::SkipBOM() const {
-	StringUtil::SkipBOM(buffer_ptr, buffer_size, iterator.pos.buffer_pos);
 }
 
 void StringValueResult::RemoveLastLine() {

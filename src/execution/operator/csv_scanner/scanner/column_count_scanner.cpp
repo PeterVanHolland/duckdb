@@ -5,20 +5,36 @@ namespace duckdb {
 ColumnCountResult::ColumnCountResult(CSVStates &states, CSVStateMachine &state_machine, idx_t result_size,
                                      CSVErrorHandler &error_handler)
     : ScannerResult(states, state_machine, result_size), error_handler(error_handler) {
-	column_counts.resize(result_size);
+	column_counts.reserve(result_size);
+	// the first entry is read even when there are no rows
+	column_counts.resize(1);
 }
 
 void ColumnCountResult::AddValue(ColumnCountResult &result, idx_t buffer_pos) {
 	result.current_column_count++;
+	if (!result.states.WasState(CSVState::DELIMITER)) {
+		result.filled_columns = result.current_column_count;
+	}
 	result.value_start = buffer_pos + 1;
 }
 
 inline void ColumnCountResult::InternalAddRow() {
+	if (result_position == column_counts.size()) {
+		column_counts.emplace_back();
+	}
 	const idx_t column_count = current_column_count + 1;
 	column_counts[result_position].number_of_columns = column_count;
+	// the file can end directly behind a delimiter
+	const bool empty_last_value =
+	    states.IsDelimiter() || (states.WasState(CSVState::DELIMITER) && states.EmptyLastValue());
+	column_counts[result_position].filled_columns = empty_last_value ? filled_columns : column_count;
 	column_counts[result_position].empty_lines = empty_lines;
 	rows_per_column_count[column_count]++;
 	current_column_count = 0;
+	column_counts[result_position].is_comment_in_chunk = false;
+	column_counts[result_position].is_mid_comment = false;
+	column_counts[result_position].position =
+	    last_position.GetGlobalPosition(state_machine.options.buffer_size_option.GetValue());
 }
 
 idx_t ColumnCountResult::GetMostFrequentColumnCount() const {
@@ -96,6 +112,7 @@ void ColumnCountResult::SetComment(ColumnCountResult &result, idx_t buffer_pos) 
 	if (!result.states.WasStandard() && !result.states.WasState(CSVState::DELIMITER) &&
 	    !result.states.IsDelimiterBytes()) {
 		result.cur_line_starts_as_comment = true;
+		result.comment_behind_quote = result.comment_behind_quote || result.states.IsUnquoted();
 	}
 	if (!result.comment) {
 		result.comment_starts_value = result.current_column_count > 0 && result.IsBlankValue(buffer_pos);
@@ -109,6 +126,7 @@ bool ColumnCountResult::UnsetComment(ColumnCountResult &result, idx_t buffer_pos
 	bool done = result.AddRow(result, buffer_pos);
 	if (result.cur_line_starts_as_comment) {
 		result.column_counts[result.result_position - 1].is_comment = true;
+		result.column_counts[result.result_position - 1].is_comment_in_chunk = true;
 	} else {
 		result.column_counts[result.result_position - 1].is_mid_comment = true;
 	}
@@ -163,12 +181,98 @@ unique_ptr<StringValueScanner> ColumnCountScanner::UpgradeToStringValueScanner()
 	                                     result_size);
 }
 
+bool ColumnCountScanner::KeepsRows(ColumnCountScanner &other) {
+	auto &options = state_machine->options;
+	auto &dialect = state_machine->state_machine_options;
+	auto &other_dialect = other.state_machine->state_machine_options;
+	if (dialect.delimiter != other_dialect.delimiter || (other.ever_quoted && dialect.quote != other_dialect.quote)) {
+		return false;
+	}
+	if (options.null_padding.GetValue()) {
+		// the lines in front of the first row are padded and read as well
+		return false;
+	}
+	if (result.comment_behind_quote) {
+		// the scan reads a row that counts as a comment line here
+		return false;
+	}
+	if (!options.DialectError(dialect).empty()) {
+		return false;
+	}
+	const idx_t num_cols = state_machine->dialect_options.num_cols;
+	const idx_t other_num_cols = other.state_machine->dialect_options.num_cols;
+	const bool drops_empty_values =
+	    options.IgnoreExtraColumns() ||
+	    std::find(options.null_str.begin(), options.null_str.end(), "") != options.null_str.end();
+	bool other_reads_every_value = num_cols > other_num_cols && drops_empty_values;
+	for (idx_t i = other.result.first_row; i < other.result.result_position; i++) {
+		auto &other_row = other.result.column_counts[i];
+		if (other_row.is_comment_in_chunk) {
+			continue;
+		}
+		if (other_row.number_of_columns < other_num_cols && !options.ignore_errors.GetValue()) {
+			// the other candidate returns nothing, its scan fails at this row
+			return true;
+		}
+		other_reads_every_value = other_reads_every_value && other_row.filled_columns <= other_num_cols;
+	}
+	idx_t line = 0;
+	// the lines in front of the first row are only left out when the user gives no lines to skip
+	const bool skip_set_by_user = options.dialect_options.skip_rows.IsSetByUser();
+	for (idx_t other_line = skip_set_by_user ? 0 : other.result.first_row; other_line < other.result.result_position;
+	     other_line++) {
+		auto &other_row = other.result.column_counts[other_line];
+		if (!other_row.is_comment_in_chunk && other_row.number_of_columns < other_num_cols) {
+			continue;
+		}
+		while (line < result.result_position && result.column_counts[line].position < other_row.position) {
+			line++;
+		}
+		// quotes can join a line with the one in front of it
+		if (line == result.result_position || result.column_counts[line].position != other_row.position) {
+			return false;
+		}
+		auto &row = result.column_counts[line];
+		// a row with too many columns is read when the values behind the last column are NULL
+		const bool has_columns = row.number_of_columns == num_cols ||
+		                         row.number_of_columns + other_num_cols == other_row.number_of_columns + num_cols;
+		// a comment behind a row hides text that the other candidate reads
+		const bool has_text = !row.is_mid_comment || other_row.is_mid_comment;
+		if (other_row.is_comment_in_chunk || (!row.is_comment_in_chunk && has_columns && has_text)) {
+			continue;
+		}
+		// a comment can be the row that gave the other candidate its number of columns
+		const bool is_comment = num_cols != other_num_cols && row.is_comment_in_chunk;
+		// with too few columns the other candidate reads only a part of the row
+		const bool is_part = num_cols > other_num_cols && other_row.number_of_columns > other_num_cols;
+		if (other_reads_every_value || (!is_comment && !is_part)) {
+			return false;
+		}
+	}
+	if (line + 1 == result.result_position && !(result.last_position == other.result.last_position)) {
+		// quotes join the last line with the next one
+		return false;
+	}
+	// quotes can also join two lines that the user skips
+	return !skip_set_by_user || !ever_quoted || GetSkipEnd() == other.GetSkipEnd();
+}
+
+idx_t ColumnCountScanner::GetSkipEnd() {
+	if (!skip_end.IsValid()) {
+		auto &options = state_machine->options;
+		const auto end = SkipCSVRows(buffer_manager, state_machine, options.dialect_options.skip_rows.GetValue()).pos;
+		skip_end = end.buffer_idx * options.buffer_size_option.GetValue() + end.buffer_pos;
+	}
+	return skip_end.GetIndex();
+}
+
 ColumnCountResult &ColumnCountScanner::ParseChunk() {
 	result.result_position = 0;
 	column_count = 1;
 	if (cur_buffer_handle) {
 		result.current_buffer_size = cur_buffer_handle->actual_size;
 	}
+	result.first_row = 0;
 	ParseChunkInternal(result);
 	return result;
 }

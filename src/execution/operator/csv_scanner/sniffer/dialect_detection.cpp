@@ -305,6 +305,7 @@ void CSVSniffer::AnalyzeDialectCandidate(unique_ptr<ColumnCountScanner> scanner,
 			dirty_notes_minus_comments = dirty_notes - comment_rows;
 			header_idx = row;
 			consistent_rows = 1;
+			sniffed_column_counts.first_row = row;
 		} else if (sniffed_column_counts[row].number_of_columns == num_cols || (use_most_frequent_columns)) {
 			if (!first_valid) {
 				first_valid = true;
@@ -375,6 +376,19 @@ void CSVSniffer::AnalyzeDialectCandidate(unique_ptr<ColumnCountScanner> scanner,
 	// A comment character the user gave marks real comments, so they do not make a quoted candidate less likely
 	const bool comment_set_by_user = options.dialect_options.state_machine_options.comment.IsSetByUser();
 
+	// With as many columns the rest of a larger file decides, it can show a quote or a row that gets lost
+	const bool rest_decides = num_cols == max_columns_found && !successful_candidates.empty() &&
+	                          !successful_candidates.front()->FinishedFile();
+
+	// Quotes beside a guessed comment count when no row that the candidates so far can return gets lost
+	bool keeps_rows = comment_rows > 0 && (quoted || rest_decides);
+	if (keeps_rows) {
+		sniffed_column_counts.state_machine.dialect_options.num_cols = num_cols;
+		for (auto &candidate : successful_candidates) {
+			keeps_rows = keeps_rows && scanner->KeepsRows(*candidate);
+		}
+	}
+
 	// For our columns to match, we either don't have them manually set, or they match in value with the sniffed value
 	const bool columns_match_set =
 	    num_cols == set_columns.Size() ||
@@ -388,10 +402,11 @@ void CSVSniffer::AnalyzeDialectCandidate(unique_ptr<ColumnCountScanner> scanner,
 	// - There's a single column before.
 	// - There are more values, and no additional padding is required.
 	// - There's more than one column and less padding is required.
+	const bool fits_better = single_column_before || ((more_values || more_columns) && !require_more_padding) ||
+	                         (more_than_one_column && require_less_padding) ||
+	                         (quoted && (comment_rows == 0 || comment_set_by_user));
 	if (columns_match_set && (rows_consistent || (set_columns.IsSet() && ignore_errors)) &&
-	    (single_column_before || ((more_values || more_columns) && !require_more_padding) ||
-	     (more_than_one_column && require_less_padding) || (quoted && (comment_rows == 0 || comment_set_by_user))) &&
-	    !invalid_padding && comments_are_acceptable) {
+	    (fits_better || (keeps_rows && !rest_decides)) && !invalid_padding && comments_are_acceptable) {
 		if (!successful_candidates.empty() && set_columns.IsSet() && max_columns_found == set_columns.Size() &&
 		    consistent_rows <= stats.best_consistent_rows) {
 			// We have a candidate that fits our requirements better
@@ -475,6 +490,7 @@ void CSVSniffer::AnalyzeDialectCandidate(unique_ptr<ColumnCountScanner> scanner,
 			sniffing_state_machine.dialect_options.skip_rows = dirty_notes_minus_comments;
 		}
 		successful_candidates.clear();
+		scanner->needs_every_row = !fits_better;
 		sniffing_state_machine.dialect_options.num_cols = num_cols;
 		lines_sniffed = sniffed_column_counts.result_position;
 		successful_candidates.emplace_back(std::move(scanner));
@@ -483,15 +499,20 @@ void CSVSniffer::AnalyzeDialectCandidate(unique_ptr<ColumnCountScanner> scanner,
 	// If there's more than one row and column, the start is good, rows are consistent,
 	// no additional padding is required, and there is no invalid padding, and there is not yet a candidate
 	// with the same quote, we add this state_machine as a suitable candidate.
-	if (columns_match_set && more_than_one_row && more_than_one_column && start_good && rows_consistent &&
-	    !require_more_padding && !invalid_padding && num_cols == max_columns_found && comments_are_acceptable) {
+	if (columns_match_set && more_than_one_row && more_than_one_column && (start_good || keeps_rows) &&
+	    rows_consistent && !require_more_padding && !invalid_padding && num_cols == max_columns_found &&
+	    comments_are_acceptable) {
 		auto &sniffing_state_machine = scanner->GetStateMachine();
+		scanner->needs_every_row = !start_good;
 
 		if (options.dialect_options.skip_rows.IsSetByUser()) {
 			// If skip rows are set by the user, and we found dirty notes, we only accept it if either null_padding or
-			// ignore_errors is set
+			// ignore_errors is set, or if no row gets lost
 			if (dirty_notes != 0 && !options.null_padding.GetValue() && !options.ignore_errors.GetValue()) {
-				return;
+				if (!keeps_rows) {
+					return;
+				}
+				scanner->needs_every_row = true;
 			}
 			sniffing_state_machine.dialect_options.skip_rows = options.dialect_options.skip_rows.GetValue();
 		} else if (!options.null_padding.GetValue()) {
@@ -539,25 +560,43 @@ void CSVSniffer::RefineCandidates() {
 		// Only one candidate nothing to refine, or all candidates already checked
 		return;
 	}
+	// Candidates that need every row take nothing away from the first one when they do not fit
+	const bool keep_first = candidates.back()->needs_every_row;
+	const idx_t error_count = detection_error_handler->GetSize();
 
-	for (idx_t i = 1; i <= options.sample_size_chunks; i++) {
+	for (idx_t i = 1; i <= options.sample_size_chunks && !candidates.empty(); i++) {
 		vector<unique_ptr<ColumnCountScanner>> successful_candidates;
-		bool done = candidates.empty();
+		bool done = false;
+		auto &first_candidate = *candidates[0];
+		const auto fits = [&](ColumnCountScanner &candidate) {
+			return !candidate.GetResult().error && (!candidate.needs_every_row || candidate.KeepsRows(first_candidate));
+		};
 		for (auto &cur_candidate : candidates) {
 			const bool finished_file = cur_candidate->FinishedFile();
 			if (successful_candidates.empty()) {
 				lines_sniffed += cur_candidate->GetResult().result_position;
 			}
 			if (finished_file || i == options.sample_size_chunks) {
+				// quotes that join lines can finish the file in front of the first candidate
+				done = done || !cur_candidate->needs_every_row || first_candidate.FinishedFile();
 				// we finished the file or our chunk sample successfully
-				if (!cur_candidate->GetResult().error) {
+				if (fits(*cur_candidate)) {
 					successful_candidates.push_back(std::move(cur_candidate));
 				}
-				done = true;
 				continue;
 			}
-			if (RefineCandidateNextChunk(*cur_candidate) && !cur_candidate->GetResult().error) {
+			if (RefineCandidateNextChunk(*cur_candidate) && fits(*cur_candidate)) {
 				successful_candidates.push_back(std::move(cur_candidate));
+			}
+		}
+		if (keep_first) {
+			// a line can be too long only with the quotes of a candidate that is dropped
+			detection_error_handler->RemoveErrorsBehind(error_count);
+			if (successful_candidates.empty()) {
+				// after an error the first one only stays when it was not chosen for its quotes
+				const bool drop_first = first_candidate.needs_every_row && first_candidate.GetResult().error;
+				candidates.resize(drop_first ? 0 : 1);
+				return;
 			}
 		}
 		candidates = std::move(successful_candidates);

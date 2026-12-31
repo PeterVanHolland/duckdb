@@ -142,6 +142,8 @@ public:
 
 	void SetIgnoreErrors(bool ignore_errors);
 	idx_t GetSize();
+	//! Removes the errors that were stored behind the first error_count errors
+	void RemoveErrorsBehind(idx_t error_count);
 
 	void FillRejectsTable(InternalAppender &errors_appender, idx_t file_idx, idx_t scan_idx, const CSVFileScan &file,
 	                      CSVRejectsTable &rejects, const vector<Identifier> &column_names, idx_t limit);
