@@ -5,6 +5,7 @@
 #include "duckdb/execution/operator/join/physical_delim_join.hpp"
 #include "duckdb/execution/operator/scan/physical_positional_scan.hpp"
 #include "duckdb/planner/logical_operator.hpp"
+#include "fast_float/fast_float.h"
 
 namespace duckdb {
 
@@ -127,6 +128,12 @@ static unique_ptr<RenderTreeNode> CreateNode(const LogicalOperator &op) {
 
 static unique_ptr<RenderTreeNode> CreateNode(const PhysicalOperator &op) {
 	return make_uniq<RenderTreeNode>(op.GetName(), op.ParamsToString());
+}
+
+double RenderTreeNode::ParseTiming(const string &timing) {
+	double seconds;
+	auto parsed = duckdb_fast_float::from_chars(timing.data(), timing.data() + timing.size(), seconds);
+	return parsed.ec == std::errc() ? seconds : 0;
 }
 
 static unique_ptr<RenderTreeNode> CreateNode(const PipelineRenderNode &op) {

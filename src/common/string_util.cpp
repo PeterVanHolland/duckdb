@@ -108,7 +108,7 @@ int64_t StringUtil::ToSigned(const string &str) {
 }
 
 double StringUtil::ToDouble(const string &str) {
-	return std::stod(str);
+	return Cast::Operation<string_t, double>(string_t(str));
 }
 
 string StringUtil::ToString(double value) {

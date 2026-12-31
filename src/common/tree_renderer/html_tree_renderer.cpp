@@ -136,7 +136,7 @@ static JSONMutableValue BuildNodeJSON(JSONWriter &writer, RenderTree &tree, idx_
 			continue;
 		}
 		if (key == RenderTreeNode::TIMING) {
-			double seconds = std::strtod(value.c_str(), nullptr);
+			double seconds = RenderTreeNode::ParseTiming(value);
 			obj.Add("timing", writer.CreateDouble(seconds));
 			total_time += seconds;
 			has_timing = true;

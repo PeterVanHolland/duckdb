@@ -1106,6 +1106,8 @@ int snprintf_float(T value, int precision, float_specs specs,
     auto is_digit = [](char c) { return c >= '0' && c <= '9'; };
     if (specs.format == float_format::fixed) {
       if (precision == 0) {
+        // '#' leaves a decimal point behind the digits
+        while (!is_digit(begin[size - 1])) --size;
         buf.resize(size);
         return 0;
       }
@@ -1115,11 +1117,26 @@ int snprintf_float(T value, int precision, float_specs specs,
         --p;
       } while (is_digit(*p));
       int fraction_size = static_cast<int>(end - p - 1);
-      std::memmove(p, p + 1, fraction_size);
-      buf.resize(size - 1);
+      // the decimal point of the locale can have several bytes
+      auto point = p;
+      while (!is_digit(*(point - 1))) --point;
+      std::memmove(point, p + 1, fraction_size);
+      buf.resize(size - static_cast<unsigned>(p + 1 - point));
       return -fraction_size;
     }
     if (specs.format == float_format::hex) {
+      // the decimal point follows "0x" and one digit
+      auto is_hex_digit = [&](char c) {
+        return is_digit(c) || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+      };
+      auto point = begin + 3, end = begin + size, point_end = point;
+      while (!is_hex_digit(*point_end) && *point_end != 'p' && *point_end != 'P')
+        ++point_end;
+      if (point_end != point) {
+        *point = '.';
+        std::memmove(point + 1, point_end, end - point_end);
+        size -= static_cast<unsigned>(point_end - point - 1);
+      }
       buf.resize(size + offset);
       return 0;
     }
@@ -1139,12 +1156,15 @@ int snprintf_float(T value, int precision, float_specs specs,
     if (sign == '-') exp = -exp;
     int fraction_size = 0;
     if (exp_pos != begin + 1) {
+      auto fraction_begin = begin + 1;
+      while (fraction_begin != exp_pos && !is_digit(*fraction_begin))
+        ++fraction_begin;
       // Remove trailing zeros.
       auto fraction_end = exp_pos - 1;
       while (*fraction_end == '0') --fraction_end;
       // Move the fractional part left to get rid of the decimal point.
-      fraction_size = static_cast<int>(fraction_end - begin - 1);
-      std::memmove(begin + 1, begin + 2, fraction_size);
+      fraction_size = static_cast<int>(fraction_end - fraction_begin + 1);
+      std::memmove(begin + 1, fraction_begin, fraction_size);
     }
     buf.resize(fraction_size + offset + 1);
     return exp - fraction_size;
