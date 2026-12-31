@@ -1,0 +1,93 @@
+# name: test/sql/catalog/view/view_catalog_alias_pivot_column.test
+# description: Test that a pivot in a view keeps a first name that is spelled like its catalog and is no catalog
+# group: [view]
+
+statement ok
+ATTACH '{TEST_DIR}/view_catalog_alias_pivot_column.db' AS db1;
+
+statement ok
+CREATE TABLE db1.t(db1 STRUCT(a STRUCT(b INTEGER)), a STRUCT(b INTEGER), y INTEGER, v INTEGER);
+
+statement ok
+INSERT INTO db1.t VALUES ({'a': {'b': 1}}, {'b': 7}, 2024, 100), ({'a': {'b': 2}}, {'b': 7}, 2024, 200);
+
+statement ok
+CREATE TABLE db1.o(k INTEGER, w INTEGER);
+
+statement ok
+INSERT INTO db1.o VALUES (1, 10), (2, 20);
+
+# a struct column with the name of the catalog in the source of a pivot, in both spellings of the pivot
+statement ok
+CREATE VIEW db1.v_source AS
+SELECT * FROM (PIVOT (SELECT y, v FROM db1.t WHERE db1.a.b = 1) ON y IN (2024) USING sum(v));
+
+query I
+SELECT * FROM db1.v_source;
+----
+100
+
+statement ok
+CREATE VIEW db1.v_standard AS
+SELECT * FROM (SELECT y, v FROM db1.t WHERE db1.a.b = 2) PIVOT (sum(v) FOR y IN (2024));
+
+# in a join condition and in a correlated subquery of the source
+statement ok
+CREATE VIEW db1.v_join AS
+SELECT * FROM (PIVOT (SELECT y, w FROM db1.t JOIN db1.o ON db1.a.b = o.k WHERE o.k = 2) ON y IN (2024) USING sum(w));
+
+statement ok
+CREATE VIEW db1.v_correlated AS
+SELECT * FROM (PIVOT (SELECT y, (SELECT w FROM db1.o WHERE o.k = db1.a.b) AS w FROM db1.t WHERE v = 100)
+               ON y IN (2024) USING sum(w));
+
+# in the source of an unpivot
+statement ok
+CREATE VIEW db1.v_unpivot AS
+SELECT val FROM (UNPIVOT (SELECT db1.a.b AS f FROM db1.t WHERE db1.a.b = 2) ON f INTO NAME n VALUE val);
+
+# the struct column as a group of the pivot, read after the pivot
+statement ok
+CREATE VIEW db1.v_group AS
+SELECT db1.a.b AS b, "2024" AS total FROM (PIVOT db1.t ON y IN (2024) USING sum(v) GROUP BY db1) WHERE db1.a.b = 2;
+
+# a table alias with the name of the catalog in the source
+statement ok
+CREATE VIEW db1.v_alias AS
+SELECT * FROM (PIVOT (SELECT db1.y, db1.v FROM db1.t AS db1 WHERE db1.db1.a.b = 1) ON y IN (2024) USING sum(v));
+
+# names in the source that the binder reads as the catalog
+statement ok
+CREATE VIEW db1.v_catalog AS
+SELECT * FROM (PIVOT (SELECT db1.main.t.y, db1.t.v FROM db1.main.t WHERE db1.main.t.db1.a.b = 2 AND db1.t.a.b = 7)
+               ON y IN (2024) USING sum(v));
+
+query II
+SELECT view_name, regexp_extract_all(sql, '[a-z0-9_]+(\.[a-z0-9_]+)+') FROM duckdb_views()
+WHERE database_name='db1' ORDER BY view_name;
+----
+v_alias	[db1.y, db1.v, db1.db1.a.b]
+v_catalog	[main.t.y, t.v, main.t, main.t.db1.a.b, t.a.b]
+v_correlated	[o.k, db1.a.b]
+v_group	[db1.a.b, db1.a.b]
+v_join	[db1.a.b, o.k, o.k]
+v_source	[db1.a.b]
+v_standard	[db1.a.b]
+v_unpivot	[db1.a.b, db1.a.b]
+
+statement ok
+DETACH db1;
+
+statement ok
+ATTACH '{TEST_DIR}/view_catalog_alias_pivot_column.db' AS db2;
+
+query IIIII
+SELECT (SELECT * FROM db2.v_source), (SELECT * FROM db2.v_standard), (SELECT * FROM db2.v_join),
+       (SELECT * FROM db2.v_correlated), (SELECT val FROM db2.v_unpivot);
+----
+100	200	20	10	2
+
+query IIII
+SELECT b, total, (SELECT * FROM db2.v_alias), (SELECT * FROM db2.v_catalog) FROM db2.v_group;
+----
+2	200	100	200
