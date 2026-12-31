@@ -1,0 +1,63 @@
+# name: test/sql/copy/csv/csv_progress_small_buffers.test
+# description: The progress of a CSV read by one scanner advances when its chunks span buffers
+# group: [csv]
+
+statement ok
+CREATE TABLE progress_lines AS
+SELECT i, 'v' || i || ',w' || (i % 10) || ',q' || (i % 7) || repeat('p', i % 37) AS line FROM range(20000) t(i)
+
+statement ok
+COPY (SELECT line FROM progress_lines ORDER BY i) TO '{TEMP_DIR}/csv_progress_small_buffers.csv'
+(FORMAT csv, HEADER false, QUOTE '', ESCAPE '')
+
+statement ok
+COPY (SELECT line FROM progress_lines ORDER BY i) TO '{TEMP_DIR}/csv_progress_small_buffers.csv.gz'
+(FORMAT csv, HEADER false, QUOTE '', ESCAPE '', COMPRESSION gzip)
+
+# every row has the size of a buffer of 128 bytes
+statement ok
+COPY (SELECT repeat('w', 127) FROM range(20000)) TO '{TEMP_DIR}/csv_progress_row_per_buffer.csv'
+(FORMAT csv, HEADER false)
+
+statement ok
+SET debug_verify_progress = 'error'
+
+statement ok
+SET debug_verify_progress_ignore = ''
+
+# no chunk of 2048 rows fits a buffer of 8 KB
+foreach file csv_progress_small_buffers.csv csv_progress_small_buffers.csv.gz
+
+query I
+SELECT count(*) FROM read_csv('{TEMP_DIR}/{file}', columns = {'a': 'VARCHAR', 'b': 'VARCHAR', 'c': 'VARCHAR'},
+    header = false, auto_detect = false, buffer_size = 8192, parallel = false)
+----
+20000
+
+endloop
+
+query I
+SELECT count(*) FROM read_csv('{TEMP_DIR}/csv_progress_row_per_buffer.csv', columns = {'a': 'VARCHAR'},
+    header = false, auto_detect = false, buffer_size = 128, parallel = false)
+----
+20000
+
+# after the sniffer the buffers are in memory, no chunk waits for one
+query I
+SELECT count(*) FROM read_csv('{TEMP_DIR}/csv_progress_small_buffers.csv', header = false, buffer_size = 8192,
+    parallel = false)
+----
+20000
+
+# scanners with a boundary add up what they read
+query I
+SELECT count(*) FROM read_csv('{TEMP_DIR}/csv_progress_small_buffers.csv',
+    columns = {'a': 'VARCHAR', 'b': 'VARCHAR', 'c': 'VARCHAR'}, header = false, auto_detect = false, buffer_size = 8192)
+----
+20000
+
+# the last value of this file has no newline and ends in a second buffer of one byte
+query I
+SELECT count(*) FROM read_single_csv_file('data/csv/auto/test_fallback.csv', buffer_size = 40640, parallel = false)
+----
+4683

@@ -1114,6 +1114,7 @@ void StringValueScanner::ResumeParse() {
 		FinishBoundaryScan(TryMoveToNextBuffer() == MoveBufferResult::MOVED);
 	} else {
 		ProcessRemainingBuffers();
+		CountBytesRead();
 	}
 }
 
@@ -2012,15 +2013,23 @@ void StringValueScanner::SetStart() {
 	start_pos = iterator.GetGlobalCurrentPos();
 }
 
+void StringValueScanner::CountBytesRead() {
+	if (sniffing || !csv_file_scan) {
+		return;
+	}
+	if (iterator.IsBoundarySet()) {
+		csv_file_scan->bytes_read += bytes_read;
+		bytes_read = 0;
+	} else {
+		// one scanner reads the whole file, its position is what it has read
+		csv_file_scan->bytes_read = iterator.GetGlobalCurrentPos();
+	}
+}
+
 void StringValueScanner::FinalizeChunkProcess() {
 	if (static_cast<idx_t>(result.number_of_rows) >= result.result_size || iterator.done) {
 		// We are done
-		if (!sniffing) {
-			if (csv_file_scan) {
-				csv_file_scan->bytes_read += bytes_read;
-				bytes_read = 0;
-			}
-		}
+		CountBytesRead();
 		return;
 	}
 	// If we are not done we have two options.
@@ -2045,6 +2054,7 @@ void StringValueScanner::FinalizeChunkProcess() {
 		// 2) If a boundary is not set
 		// We read until the chunk is complete, or we have nothing else to read.
 		ProcessRemainingBuffers();
+		CountBytesRead();
 	}
 }
 
