@@ -1,0 +1,62 @@
+# name: test/sql/copy/parquet/parquet_row_group_negative_row_count.test
+# description: Row groups with a negative row count or a total beyond BIGINT are rejected, also when no column is read
+# group: [parquet]
+
+require parquet
+
+statement ok
+SET max_execution_time=10000;
+
+# the row group declares -1 rows, its column chunks hold 6 values
+query II
+SELECT row_group_num_rows, num_values
+FROM parquet_metadata('data/parquet-testing/broken/negative_rg_num_rows.parquet') WHERE column_id = 0;
+----
+-1	6
+
+# a count that is answered from the row group statistics
+statement error
+SELECT count(*) FROM read_parquet('data/parquet-testing/broken/negative_rg_num_rows.parquet');
+----
+Row group has invalid number of rows (-1)
+
+# scans that read no column take their rows from the count of the row group
+statement error
+SELECT count(*) FROM read_parquet('data/parquet-testing/broken/negative_rg_num_rows.parquet') WHERE random() >= 0;
+----
+Row group has invalid number of rows (-1)
+
+statement error
+SELECT count(*) FROM read_parquet(['data/parquet-testing/broken/negative_rg_num_rows.parquet',
+                                   'data/parquet-testing/broken/negative_rg_num_rows.parquet']);
+----
+Row group has invalid number of rows (-1)
+
+statement error
+CREATE TABLE no_columns AS SELECT 1 AS x FROM read_parquet('data/parquet-testing/broken/negative_rg_num_rows.parquet');
+----
+Row group has invalid number of rows (-1)
+
+# a scan that reads a column
+statement error
+SELECT sum(id) FROM read_parquet('data/parquet-testing/broken/negative_rg_num_rows.parquet');
+----
+Row group has invalid number of rows (-1)
+
+# two row groups that declare 9223372036854775807 rows each
+query II
+SELECT row_group_id, row_group_num_rows
+FROM parquet_metadata('data/parquet-testing/broken/rg_num_rows_sum_overflow.parquet') ORDER BY ALL;
+----
+0	9223372036854775807
+1	9223372036854775807
+
+statement error
+SELECT count(*) FROM read_parquet('data/parquet-testing/broken/rg_num_rows_sum_overflow.parquet');
+----
+Row groups have invalid total number of rows
+
+query I
+SELECT 42;
+----
+42
