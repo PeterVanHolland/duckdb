@@ -78,9 +78,88 @@ void CSVSniffer::SetResultOptions() const {
 	options.dialect_options.rows_until_header = best_candidate->GetStateMachine().dialect_options.rows_until_header;
 }
 
+bool CSVSniffer::StartReadsWith(const NewLineIdentifier new_line, const bool inherited) const {
+	auto machine_options = options.dialect_options.state_machine_options;
+	machine_options.new_line = new_line;
+	// Text behind a closing quote says nothing about the line break
+	machine_options.allow_unescaped_quotes = true;
+	const CSVStateMachine state_machine(options, machine_options, state_machine_cache);
+	CSVStates states;
+	states.Initialize();
+	const bool toggle_quotes = machine_options.ToggleQuotes();
+	const bool pair = new_line == NewLineIdentifier::CARRY_ON;
+	const char line_break = new_line == NewLineIdentifier::SINGLE_R ? '\r' : '\n';
+	char previous = '\0';
+	bool decides = false;
+	bool found = false;
+	bool found_other = false;
+	bool certain = false;
+	const idx_t max_line_size = MaxValue(options.maximum_line_size.GetValue(), CSVReaderOptions::max_line_size_default);
+	const idx_t look_size = 2 * max_line_size;
+	idx_t line_size = 0;
+	idx_t seen = 0;
+	for (idx_t buffer_idx = 0;; buffer_idx++) {
+		const auto buffer = buffer_manager->GetBuffer(buffer_idx);
+		if (!buffer) {
+			break;
+		}
+		idx_t pos = 0;
+		if (buffer_idx == 0) {
+			StringUtil::SkipBOM(buffer->Ptr(), buffer->actual_size, pos);
+		}
+		for (; pos < buffer->actual_size; pos++, seen++) {
+			// A line break can have a second character
+			if (seen > look_size || (seen == look_size && !StringUtil::CharacterIsNewline(previous))) {
+				// With the wrong line break an open quote goes on over the lines
+				return line_size <= max_line_size && (found || inherited);
+			}
+			const char c = buffer->Ptr()[pos];
+			state_machine.Transition(states, c);
+			if (states.IsInvalid()) {
+				return false;
+			}
+			line_size = states.IsCurrentNewRow() ? 0 : line_size + 1;
+			if (certain) {
+				// The character behind the line break is valid as well
+				return true;
+			}
+			if (states.IsState(CSVState::RECORD_SEPARATOR)) {
+				const bool fits = c == line_break && (previous == '\r') == pair;
+				found |= fits;
+				found_other |= !fits;
+				certain = decides && fits;
+			} else if (!StringUtil::CharacterIsNewline(c)) {
+				// A comment ends with any line break, and an open quote can hold the one of another file
+				decides = !states.IsComment() && !states.EndsInsideQuotes(toggle_quotes);
+			}
+			previous = c;
+		}
+	}
+	// The row of a quote that is still open at the end of the file ends with another line break
+	return found || (inherited && !found_other && !states.EndsInsideQuotes(toggle_quotes));
+}
+
+void CSVSniffer::AdaptNewLine() const {
+	auto &machine_options = options.dialect_options.state_machine_options;
+	if (machine_options.new_line.IsSetByUser() || machine_options.new_line_terminators.IsSetByUser()) {
+		return;
+	}
+	const auto inherited = machine_options.new_line.GetValue();
+	if (StartReadsWith(inherited, true)) {
+		return;
+	}
+	for (const auto new_line :
+	     {NewLineIdentifier::CARRY_ON, NewLineIdentifier::SINGLE_N, NewLineIdentifier::SINGLE_R}) {
+		if (new_line != inherited && StartReadsWith(new_line, false)) {
+			machine_options.new_line.Set(new_line, false);
+			return;
+		}
+	}
+}
+
 AdaptiveSnifferResult CSVSniffer::MinimalSniff() {
 	if (set_columns.IsSet()) {
-		// Nothing to see here
+		AdaptNewLine();
 		return AdaptiveSnifferResult(*set_columns.types, *set_columns.names, true);
 	}
 	// Return Types detected
