@@ -10,6 +10,7 @@ ColumnCountResult::ColumnCountResult(CSVStates &states, CSVStateMachine &state_m
 
 void ColumnCountResult::AddValue(ColumnCountResult &result, idx_t buffer_pos) {
 	result.current_column_count++;
+	result.quoted = false;
 	result.value_start = buffer_pos + 1;
 }
 
@@ -19,6 +20,7 @@ inline void ColumnCountResult::InternalAddRow() {
 	column_counts[result_position].empty_lines = empty_lines;
 	rows_per_column_count[column_count]++;
 	current_column_count = 0;
+	quoted = false;
 }
 
 idx_t ColumnCountResult::GetMostFrequentColumnCount() const {
@@ -39,6 +41,31 @@ idx_t ColumnCountResult::GetMostFrequentColumnCount() const {
 		}
 	}
 	return column_count;
+}
+
+bool ColumnCountResult::QuotesJoinLines(const idx_t num_cols) const {
+	const auto entry = rows_per_column_count.find(num_cols);
+	if (multi_line_values == 0 || entry == rows_per_column_count.end()) {
+		return false;
+	}
+	const auto &options = state_machine.state_machine_options;
+	if (options.UnquotedEscapes() && !options.EscapeQuotesOnly()) {
+		// An escape can join lines without quotes too
+		return false;
+	}
+	if (multi_line_values > 2 && quoted_new_lines <= 2 * multi_line_values) {
+		// With several apostrophes in text it is rare that each one is closed on one of the next lines
+		return false;
+	}
+	idx_t lines = entry->second;
+	if (num_cols > 1) {
+		lines += quoted_new_lines;
+	} else if (multi_line_values != quoted_values) {
+		// Every line is a row of a file with one column, so all of its quoted values must join lines
+		return false;
+	}
+	// Quotes on every line are no apostrophes, only the header can be without them
+	return quoted_values == 1 || quoted_values + 1 < lines;
 }
 
 bool ColumnCountResult::AddRow(ColumnCountResult &result, idx_t buffer_pos) {
@@ -130,8 +157,24 @@ bool ColumnCountResult::EmptyLine(ColumnCountResult &result, idx_t buffer_pos) {
 	return false;
 }
 
+void ColumnCountResult::SetQuoted(ColumnCountResult &result, idx_t quoted_position) {
+	if (!result.quoted) {
+		result.quoted = true;
+		result.quoted_values++;
+	}
+	if (result.states.WasState(CSVState::ESCAPE) &&
+	    result.buffer_handles.at(result.cur_buffer_idx)->Ptr()[quoted_position] == '\n') {
+		// A line break behind an escape character does not get to QuotedNewLine
+		QuotedNewLine(result);
+	}
+}
+
 void ColumnCountResult::QuotedNewLine(ColumnCountResult &result) {
-	// nop
+	result.quoted_new_lines++;
+	if (result.last_multi_line_value != result.quoted_values) {
+		result.last_multi_line_value = result.quoted_values;
+		result.multi_line_values++;
+	}
 }
 
 ColumnCountScanner::ColumnCountScanner(shared_ptr<CSVBufferManager> buffer_manager,
