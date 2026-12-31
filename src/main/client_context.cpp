@@ -1535,6 +1535,10 @@ SettingLookupResult ClientContext::TryGetCurrentSetting(const Identifier &key, V
 	return db_config.TryGetDefaultValue(key, option, result);
 }
 
+SettingLookupResult ClientContext::TryGetDefaultSetting(const Identifier &key, Value &result) const {
+	return DBConfig::GetConfig(*this).TryGetDefaultValue(key, result);
+}
+
 SettingLookupResult ClientContext::TryGetCurrentUserSetting(idx_t setting_index, Value &result) const {
 	auto &db_config = DBConfig::GetConfig(*this);
 	return config.user_settings.TryGetSetting(db_config.user_settings, setting_index, result);

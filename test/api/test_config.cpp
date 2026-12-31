@@ -3,6 +3,8 @@
 #include "duckdb/main/http/http_util.hpp"
 #include "duckdb/execution/operator/helper/physical_set.hpp"
 #include "duckdb/common/local_file_system.hpp"
+#include "duckdb/main/client_context_file_opener.hpp"
+#include "duckdb/main/database_file_opener.hpp"
 
 #include <set>
 #include <map>
@@ -350,6 +352,162 @@ TEST_CASE("Test extension option defaults are not user settings", "[api]") {
 	REQUIRE_NO_FAIL(con.Query("SET my_option_without_default = true"));
 	REQUIRE_NO_FAIL(con.Query("RESET my_option_without_default"));
 	REQUIRE(!con.context->TryGetCurrentSetting(Identifier("my_option_without_default"), value));
+}
+
+//! A file opener without a database, every setting it is asked for is NULL
+class NullSettingFileOpener : public FileOpener {
+public:
+	SettingLookupResult TryGetCurrentSetting(const Identifier &key, Value &result) override {
+		result = Value();
+		return SettingLookupResult(SettingScope::GLOBAL);
+	}
+	optional_ptr<ClientContext> TryGetClientContext() override {
+		return nullptr;
+	}
+	optional_ptr<DatabaseInstance> TryGetDatabase() override {
+		return nullptr;
+	}
+	HTTPUtil &GetHTTPUtil() override {
+		throw InternalException("NullSettingFileOpener has no HTTPUtil");
+	}
+	Logger &GetLogger() const override {
+		throw InternalException("NullSettingFileOpener has no Logger");
+	}
+};
+
+TEST_CASE("Test typed reads of a setting that is NULL", "[api]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto &context = *con.context;
+	auto &config = DBConfig::GetConfig(*db.instance);
+	config.AddExtensionOption("my_flag", "An option", LogicalType::BOOLEAN, Value::BOOLEAN(true));
+	config.AddExtensionOption("my_size", "An option", LogicalType::UBIGINT, Value::UBIGINT(7));
+	config.AddExtensionOption("my_text", "An option", LogicalType::VARCHAR, Value("text"));
+	config.AddExtensionOption("my_name", "An option", LogicalType::VARCHAR, Value(LogicalType::VARCHAR));
+	ClientContextFileOpener context_opener(context);
+	DatabaseFileOpener database_opener(*db.instance);
+	FileOpenerInfo info(string("file"));
+	SettingLookupResult lookup;
+	Value value;
+	bool flag;
+	uint64_t size;
+	string text;
+
+	for (auto &scope : {"SESSION", "GLOBAL"}) {
+		auto set_scope = SettingScope::LOCAL;
+		optional_ptr<FileOpener> opener = &context_opener;
+		if (StringUtil::Equals(scope, "GLOBAL")) {
+			set_scope = SettingScope::GLOBAL;
+			opener = &database_opener;
+		}
+		for (auto &name : {"my_flag", "my_size", "my_text", "my_name"}) {
+			REQUIRE_NO_FAIL(con.Query(StringUtil::Format("SET %s %s = NULL", scope, name)));
+			// a read into a Value keeps the NULL and its scope
+			value = Value(42);
+			lookup = context.TryGetCurrentSetting(name, value);
+			REQUIRE((lookup && lookup.GetScope() == set_scope && value.IsNull()));
+			value = Value(42);
+			lookup = context.TryGetCurrentSetting<Value>(name, value);
+			REQUIRE((lookup && lookup.GetScope() == set_scope && value.IsNull()));
+			value = Value(42);
+			lookup = FileOpener::TryGetCurrentSetting(opener, name, value, nullptr);
+			REQUIRE((lookup && lookup.GetScope() == set_scope && value.IsNull()));
+			value = Value(42);
+			lookup = FileOpener::TryGetCurrentSetting(opener, name, value, &info);
+			REQUIRE((lookup && lookup.GetScope() == set_scope && value.IsNull()));
+		}
+
+		// a typed read takes the default value of the option, with the scope of a default value
+		flag = false;
+		lookup = context.TryGetCurrentSetting("my_flag", flag);
+		REQUIRE((lookup && lookup.GetScope() == SettingScope::GLOBAL && flag));
+		size = 0;
+		lookup = context.TryGetCurrentSetting("my_size", size);
+		REQUIRE((lookup && lookup.GetScope() == SettingScope::GLOBAL && size == 7));
+		text.clear();
+		lookup = context.TryGetCurrentSetting("my_text", text);
+		REQUIRE((lookup && lookup.GetScope() == SettingScope::GLOBAL && text == "text"));
+		flag = false;
+		lookup = FileOpener::TryGetCurrentSetting(opener, "my_flag", flag, nullptr);
+		REQUIRE((lookup && lookup.GetScope() == SettingScope::GLOBAL && flag));
+		size = 0;
+		lookup = FileOpener::TryGetCurrentSetting(opener, "my_size", size, &info);
+		REQUIRE((lookup && lookup.GetScope() == SettingScope::GLOBAL && size == 7));
+		text.clear();
+		lookup = FileOpener::TryGetCurrentSetting(opener, "my_text", text, &info);
+		REQUIRE((lookup && lookup.GetScope() == SettingScope::GLOBAL && text == "text"));
+
+		// an option without a default value is not found, the result is left untouched
+		text = "untouched";
+		REQUIRE(!context.TryGetCurrentSetting("my_name", text));
+		REQUIRE(!FileOpener::TryGetCurrentSetting(opener, "my_name", text, nullptr));
+		REQUIRE(!FileOpener::TryGetCurrentSetting(opener, "my_name", text, &info));
+		REQUIRE(text == "untouched");
+
+		// a value that is not NULL is read as before, with its scope
+		REQUIRE_NO_FAIL(con.Query(StringUtil::Format("SET %s my_flag = false", scope)));
+		REQUIRE_NO_FAIL(con.Query(StringUtil::Format("SET %s my_name = 'name'", scope)));
+		flag = true;
+		lookup = context.TryGetCurrentSetting("my_flag", flag);
+		REQUIRE((lookup && lookup.GetScope() == set_scope && !flag));
+		flag = true;
+		lookup = FileOpener::TryGetCurrentSetting(opener, "my_flag", flag, nullptr);
+		REQUIRE((lookup && lookup.GetScope() == set_scope && !flag));
+		lookup = FileOpener::TryGetCurrentSetting(opener, "my_name", text, &info);
+		REQUIRE((lookup && lookup.GetScope() == set_scope && text == "name"));
+
+		for (auto &name : {"my_flag", "my_size", "my_text", "my_name"}) {
+			REQUIRE_NO_FAIL(con.Query(StringUtil::Format("RESET %s %s", scope, name)));
+		}
+	}
+
+	// a NULL of the session hides a global value, as it does for a setting of DuckDB itself
+	REQUIRE_NO_FAIL(con.Query("SET GLOBAL my_flag = false"));
+	REQUIRE_NO_FAIL(con.Query("SET SESSION my_flag = NULL"));
+	flag = false;
+	REQUIRE(bool(context.TryGetCurrentSetting("my_flag", flag)));
+	REQUIRE(flag);
+	flag = false;
+	REQUIRE(bool(FileOpener::TryGetCurrentSetting(&context_opener, "my_flag", flag, nullptr)));
+	REQUIRE(flag);
+	// the opener of the database has no session
+	REQUIRE(bool(FileOpener::TryGetCurrentSetting(&database_opener, "my_flag", flag, nullptr)));
+	REQUIRE(!flag);
+	REQUIRE_NO_FAIL(con.Query("RESET SESSION my_flag"));
+	flag = true;
+	REQUIRE(bool(context.TryGetCurrentSetting("my_flag", flag)));
+	REQUIRE(!flag);
+	REQUIRE_NO_FAIL(con.Query("RESET GLOBAL my_flag"));
+
+	// the same for a setting of DuckDB itself, by its name and by an alias
+	REQUIRE_NO_FAIL(con.Query("SET preserve_insertion_order = NULL"));
+	REQUIRE_NO_FAIL(con.Query("SET enable_caching_operators = NULL"));
+	for (auto &name : {"preserve_insertion_order", "enable_caching_operators", "debug_enable_caching_operators"}) {
+		flag = false;
+		lookup = context.TryGetCurrentSetting(name, flag);
+		REQUIRE((lookup && lookup.GetScope() == SettingScope::GLOBAL && flag));
+	}
+	REQUIRE_NO_FAIL(con.Query("RESET preserve_insertion_order"));
+	REQUIRE_NO_FAIL(con.Query("RESET enable_caching_operators"));
+
+	// enable_profiling is NULL while profiling is off and has no default value
+	text = "untouched";
+	REQUIRE(!context.TryGetCurrentSetting("enable_profiling", text));
+	REQUIRE(text == "untouched");
+
+	// a setting that does not exist is not found
+	REQUIRE(!context.TryGetCurrentSetting("my_missing_option", flag));
+	REQUIRE(!FileOpener::TryGetCurrentSetting(&context_opener, "my_missing_option", flag, nullptr));
+
+	// without an opener there is no setting, without a database behind the opener no default value
+	flag = false;
+	REQUIRE(!FileOpener::TryGetCurrentSetting(nullptr, "my_flag", flag, nullptr));
+	NullSettingFileOpener null_opener;
+	REQUIRE(!FileOpener::TryGetCurrentSetting(&null_opener, "my_flag", flag, nullptr));
+	REQUIRE(!flag);
+	value = Value(42);
+	REQUIRE(bool(FileOpener::TryGetCurrentSetting(&null_opener, "my_flag", value, nullptr)));
+	REQUIRE(value.IsNull());
 }
 
 TEST_CASE("Test every deprecated setting warns when set", "[api]") {

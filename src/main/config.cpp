@@ -886,6 +886,12 @@ SettingLookupResult DBConfig::TryGetDefaultValue(const Identifier &key, optional
 	return SettingLookupResult(SettingScope::GLOBAL);
 }
 
+SettingLookupResult DBConfig::TryGetDefaultValue(const Identifier &key, Value &result) const {
+	optional_ptr<const ConfigurationOption> option;
+	TryGetSettingIndex(key, option);
+	return TryGetDefaultValue(key, option, result);
+}
+
 SettingLookupResult DBConfig::TryGetCurrentSetting(const Identifier &key, Value &result) const {
 	optional_ptr<const ConfigurationOption> option;
 	auto setting_index = TryGetSettingIndex(key, option);

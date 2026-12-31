@@ -90,6 +90,15 @@ SettingLookupResult FileOpener::TryGetCurrentSetting(optional_ptr<FileOpener> op
 	return opener->TryGetCurrentSetting(key, result, info);
 }
 
+SettingLookupResult FileOpener::TryGetDefaultSetting(optional_ptr<FileOpener> opener, const Identifier &key,
+                                                     Value &result) {
+	auto db = TryGetDatabase(opener);
+	if (!db) {
+		return SettingLookupResult();
+	}
+	return DBConfig::GetConfig(*db).TryGetDefaultValue(key, result);
+}
+
 SettingLookupResult FileOpener::TryGetCurrentSetting(const Identifier &key, Value &result, FileOpenerInfo &info) {
 	return TryGetCurrentSetting(key, result);
 }

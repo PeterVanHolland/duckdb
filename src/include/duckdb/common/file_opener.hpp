@@ -58,6 +58,9 @@ public:
 	                                                           Value &result);
 	DUCKDB_API static SettingLookupResult TryGetCurrentSetting(optional_ptr<FileOpener> opener, const Identifier &key,
 	                                                           Value &result, FileOpenerInfo &info);
+	//! Returns the default value of a setting, a setting without one is not found
+	DUCKDB_API static SettingLookupResult TryGetDefaultSetting(optional_ptr<FileOpener> opener, const Identifier &key,
+	                                                           Value &result);
 
 	template <class TYPE>
 	static SettingLookupResult TryGetCurrentSetting(optional_ptr<FileOpener> opener, const Identifier &key,
@@ -71,6 +74,10 @@ public:
 			lookup_result = TryGetCurrentSetting(opener, key, output);
 		}
 
+		// a setting that is NULL is read as its default value, unless TYPE is a Value
+		if (lookup_result && output.IsNull() && !std::is_same<TYPE, Value>::value) {
+			lookup_result = TryGetDefaultSetting(opener, key, output);
+		}
 		if (lookup_result) {
 			result = output.GetValue<TYPE>();
 		}
