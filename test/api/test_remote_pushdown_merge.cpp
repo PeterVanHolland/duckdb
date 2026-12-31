@@ -146,6 +146,99 @@ TEST_CASE("Every VALUES cell and select list entry is checked by the remote cata
 	REQUIRE(pushed_nodes.empty());
 }
 
+TEST_CASE("The arguments of a set returning table function are offered to the remote catalog once", "[api]") {
+	DBConfig config;
+	StorageExtension::Register(config, "test_pushdown", make_shared_ptr<TestPushdownStorageExtension>());
+	DuckDB db(nullptr, &config);
+	Connection con(db);
+
+	REQUIRE_NO_FAIL(con.Query("ATTACH 'test' AS s (TYPE test_pushdown)"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE s.tbl AS SELECT range AS i FROM range(5)"));
+
+	// runs a statement that is pushed as a whole
+	auto push = [&](const string &sql) {
+		pushed_nodes.clear();
+		checked_expressions.clear();
+		auto result = con.Query(sql);
+		REQUIRE(CHECK_COLUMN(result, 0, {"pushed"}));
+		REQUIRE(pushed_nodes.size() == 1);
+	};
+	auto offers = [&](const string &expression) {
+		return std::count(checked_expressions.begin(), checked_expressions.end(), expression);
+	};
+
+	// literal arguments, and an argument that is folded to a literal
+	push("SELECT count(*) FROM s.tbl, generate_series(1, 2) g(x)");
+	REQUIRE(checked_expressions.size() == 3);
+	REQUIRE(offers("1") == 1);
+	REQUIRE(offers("2") == 1);
+	push("SELECT count(*) FROM s.tbl, range(3) g(x)");
+	REQUIRE(checked_expressions.size() == 2);
+	push("SELECT count(*) FROM s.tbl, generate_series(1, 1 + 1) g(x)");
+	REQUIRE(checked_expressions.size() == 3);
+
+	// arguments whose folded value is not written as a literal
+	push("SELECT count(*) FROM s.tbl, generate_series(1, CAST(2 AS BIGINT)) g(x)");
+	REQUIRE(checked_expressions.size() == 3);
+	REQUIRE(offers("CAST(2 AS BIGINT)") == 1);
+	REQUIRE(StringUtil::Contains(pushed_nodes[0], "generate_series(1, CAST(2 AS BIGINT))"));
+	push("SELECT count(*) FROM s.tbl, range(length('ab')) g(x)");
+	REQUIRE(checked_expressions.size() == 2);
+	push("SELECT count(*) FROM s.tbl, unnest([1, 2]) g(x)");
+	REQUIRE(checked_expressions.size() == 2);
+	push("SELECT count(*) FROM s.tbl, generate_series(DATE '2020-01-01', DATE '2020-01-02', INTERVAL 1 DAY) g(x)");
+	REQUIRE(checked_expressions.size() == 4);
+	REQUIRE(offers("CAST('2020-01-01' AS DATE)") == 1);
+	REQUIRE(offers("CAST('2020-01-02' AS DATE)") == 1);
+
+	// a folded part of an argument that reads a column
+	push("SELECT count(*) FROM s.tbl, generate_series(1, i + CAST(1 AS BIGINT)) g(x)");
+	REQUIRE(offers("CAST(1 AS BIGINT)") == 1);
+	REQUIRE(offers("(i + CAST(1 AS BIGINT))") == 1);
+
+	// the function in front of the remote table, in a join, in subqueries, in a set operation and in an INSERT
+	push("SELECT count(*) FROM generate_series(1, CAST(2 AS BIGINT)) g(x), s.tbl");
+	REQUIRE(checked_expressions.size() == 3);
+	push("SELECT count(*) FROM s.tbl JOIN generate_series(1, CAST(2 AS BIGINT)) g(x) ON i = x");
+	REQUIRE(offers("CAST(2 AS BIGINT)") == 1);
+	push("SELECT count(*) FROM s.tbl, (SELECT x FROM range(length('ab')) g(x)) q");
+	REQUIRE(offers("CAST(2 AS BIGINT)") == 1);
+	push("SELECT count(*) FROM s.tbl WHERE i IN (SELECT x FROM range(length('ab')) g(x))");
+	REQUIRE(offers("CAST(2 AS BIGINT)") == 1);
+	push("SELECT x FROM generate_series(CAST(7 AS BIGINT), 8) g(x) UNION ALL SELECT i FROM s.tbl");
+	REQUIRE(offers("CAST(7 AS BIGINT)") == 1);
+	REQUIRE(offers("8") == 1);
+	push("INSERT INTO s.tbl SELECT x FROM generate_series(CAST(10 AS BIGINT), 11) g(x)");
+	REQUIRE(offers("CAST(10 AS BIGINT)") == 1);
+	REQUIRE(offers("11") == 1);
+
+	// an argument that the remote catalog rejects is offered once and keeps the statement local
+	pushed_nodes.clear();
+	checked_expressions.clear();
+	auto result = con.Query("SELECT count(*) FROM s.tbl, unnest([MAP {1: 2}, MAP {3: 4}]) g(x)");
+	REQUIRE(CHECK_COLUMN(result, 0, {10}));
+	REQUIRE(pushed_nodes.empty());
+	REQUIRE(checked_expressions.size() == 1);
+
+	// a statement that stays local for another reason runs with the rewritten arguments
+	result = con.Query("SELECT sum(i * x), min(MAP {1: 2}) IS NOT NULL FROM s.tbl, "
+	                   "generate_series(1, CAST(2 AS BIGINT)) g(x)");
+	REQUIRE(CHECK_COLUMN(result, 0, {30}));
+	result = con.Query("SELECT count(*), max(x)::VARCHAR, min(MAP {1: 2}) IS NOT NULL FROM s.tbl, "
+	                   "generate_series(DATE '2020-01-01', DATE '2020-01-02', INTERVAL 1 DAY) g(x)");
+	REQUIRE(CHECK_COLUMN(result, 0, {10}));
+	REQUIRE(CHECK_COLUMN(result, 1, {"2020-01-02 00:00:00"}));
+	result = con.Query("SELECT count(*), min(MAP {1: 2}) IS NOT NULL FROM s.tbl, unnest([[1, 2], [3]]) g(x)");
+	REQUIRE(CHECK_COLUMN(result, 0, {10}));
+	result =
+	    con.Query("SELECT sum(x), min(MAP {1: 2}) IS NOT NULL FROM s.tbl, generate_series(1, i + CAST(1 AS BIGINT)) "
+	              "g(x)");
+	REQUIRE(CHECK_COLUMN(result, 0, {35}));
+	REQUIRE(pushed_nodes.empty());
+
+	REQUIRE_NO_FAIL(con.Query("DROP TABLE s.tbl"));
+}
+
 TEST_CASE("Planning a long VALUES list with a remote catalog attached is linear", "[api][.]") {
 	DBConfig config;
 	StorageExtension::Register(config, "test_pushdown", make_shared_ptr<TestPushdownStorageExtension>());
