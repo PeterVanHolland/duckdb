@@ -257,6 +257,7 @@ void CSVSniffer::AnalyzeDialectCandidate(unique_ptr<ColumnCountScanner> scanner,
 	idx_t padding_count = 0;
 	idx_t comment_rows = 0;
 	idx_t ignored_rows = 0;
+	bool has_comments = false;
 	const bool allow_padding = options.null_padding.GetValue();
 	bool first_valid = false;
 	if (sniffed_column_counts.result_position > stats.rows_read) {
@@ -279,7 +280,12 @@ void CSVSniffer::AnalyzeDialectCandidate(unique_ptr<ColumnCountScanner> scanner,
 			// Not acceptable
 			return;
 		}
-		if (sniffed_column_counts[row].is_comment) {
+		const auto &column_count = sniffed_column_counts[row];
+		has_comments = has_comments || column_count.is_comment;
+		// a last line with both marks only counts as a row when it has the columns of the other rows
+		if (first_valid && column_count.is_mid_comment && column_count.HasColumns(num_cols)) {
+			consistent_rows++;
+		} else if (column_count.is_comment && (first_valid || !column_count.is_mid_comment)) {
 			comment_rows++;
 		} else if (sniffed_column_counts[row].last_value_always_empty &&
 		           sniffed_column_counts[row].number_of_columns ==
@@ -381,7 +387,7 @@ void CSVSniffer::AnalyzeDialectCandidate(unique_ptr<ColumnCountScanner> scanner,
 	                          !successful_candidates.front()->FinishedFile();
 
 	// Quotes beside a guessed comment count when no row that the candidates so far can return gets lost
-	bool keeps_rows = comment_rows > 0 && (quoted || rest_decides);
+	bool keeps_rows = has_comments && (quoted || rest_decides);
 	if (keeps_rows) {
 		sniffed_column_counts.state_machine.dialect_options.num_cols = num_cols;
 		for (auto &candidate : successful_candidates) {
@@ -404,7 +410,7 @@ void CSVSniffer::AnalyzeDialectCandidate(unique_ptr<ColumnCountScanner> scanner,
 	// - There's more than one column and less padding is required.
 	const bool fits_better = single_column_before || ((more_values || more_columns) && !require_more_padding) ||
 	                         (more_than_one_column && require_less_padding) ||
-	                         (quoted && (comment_rows == 0 || comment_set_by_user));
+	                         (quoted && (!has_comments || comment_set_by_user));
 	if (columns_match_set && (rows_consistent || (set_columns.IsSet() && ignore_errors)) &&
 	    (fits_better || (keeps_rows && !rest_decides)) && !invalid_padding && comments_are_acceptable) {
 		if (!successful_candidates.empty() && set_columns.IsSet() && max_columns_found == set_columns.Size() &&

@@ -1,0 +1,639 @@
+# name: test/sql/copy/csv/csv_sniff_comment_without_line_break.test
+# description: The sniffer reads a comment behind the values of the last line when the file has no final line break
+# group: [csv]
+
+# a comment line behind the header
+statement ok
+COPY (SELECT encode(array_to_string(['name,amount', '# note', 'pen,2', 'cup,4# late'], chr(10))))
+TO '{TEST_DIR}/last_comment.csv' (FORMAT BLOB);
+
+query II
+SELECT name, amount + 1 FROM '{TEST_DIR}/last_comment.csv';
+----
+pen	3
+cup	5
+
+query II
+SELECT name, amount FROM read_csv('{TEST_DIR}/last_comment.csv', delim = ',');
+----
+pen	2
+cup	4
+
+query II
+SELECT name, amount FROM read_csv('{TEST_DIR}/last_comment.csv', null_padding = true);
+----
+pen	2
+cup	4
+
+# a comment line in front of the header
+statement ok
+COPY (SELECT encode(array_to_string(['# note', 'name,amount', 'pen,2', 'cup,4# late'], chr(10))))
+TO '{TEST_DIR}/last_comment_title.csv' (FORMAT BLOB);
+
+query II
+SELECT name, amount + 1 FROM '{TEST_DIR}/last_comment_title.csv';
+----
+pen	3
+cup	5
+
+# the header has a comment too
+foreach title [] ['Stock,2026']
+
+statement ok
+COPY (SELECT encode(array_to_string({title} || ['name,amount,price# first', '# note', 'pen,2,3', 'cup,4,5# late'],
+	chr(10)))) TO '{TEST_DIR}/last_comment_header.csv' (FORMAT BLOB);
+
+query III
+SELECT name, amount, price FROM '{TEST_DIR}/last_comment_header.csv';
+----
+pen	2	3
+cup	4	5
+
+endloop
+
+# the last line is not in the first chunk of the sniffer
+statement ok
+COPY (SELECT encode(array_to_string(['# note', 'name,amount'] || repeat(['pen,2'], 3000) || ['"cup","4"# late'],
+	chr(10)))) TO '{TEST_DIR}/last_comment_far.csv' (FORMAT BLOB);
+
+query II
+SELECT name, amount + 1 FROM read_csv('{TEST_DIR}/last_comment_far.csv', skip = 0) WHERE name <> 'pen';
+----
+cup	5
+
+# only the header stands in front of the last line, it holds another delimiter
+statement ok
+COPY (SELECT encode(array_to_string(['# note', 'name;price, EUR', 'cup;4# late'], chr(10))))
+TO '{TEST_DIR}/last_comment_one_row.csv' (FORMAT BLOB);
+
+query II
+SELECT name, "price, EUR" + 1 FROM '{TEST_DIR}/last_comment_one_row.csv';
+----
+cup	5
+
+# a single row
+statement ok
+COPY (SELECT encode(array_to_string(['# note', '"cup","4"# late'], chr(10))))
+TO '{TEST_DIR}/last_comment_single_row.csv' (FORMAT BLOB);
+
+query II
+SELECT column0, column1 FROM read_csv('{TEST_DIR}/last_comment_single_row.csv', quote = '"');
+----
+cup	4
+
+# a comment behind a closing quote
+foreach comment # #late
+
+statement ok
+COPY (SELECT encode(array_to_string(['name,city', '# note', '"Ann","Rome"', '"Bob","Oslo"{comment}'], chr(10))))
+TO '{TEST_DIR}/last_comment_quotes.csv' (FORMAT BLOB);
+
+query II
+SELECT name, city FROM '{TEST_DIR}/last_comment_quotes.csv';
+----
+Ann	Rome
+Bob	Oslo
+
+statement ok
+COPY (SELECT encode(array_to_string(['# note', 'name,city', '"Ann","Rome"', '"Bob","Oslo"{comment}'], chr(10))))
+TO '{TEST_DIR}/last_comment_quotes.csv' (FORMAT BLOB);
+
+query II
+SELECT name, city FROM read_csv('{TEST_DIR}/last_comment_quotes.csv', ignore_errors = true);
+----
+Ann	Rome
+Bob	Oslo
+
+endloop
+
+# a line break inside the last quotes
+statement ok
+COPY (SELECT encode(array_to_string(['name,city', '# note', '"Ann","Rome"', '"Bob","Oslo', 'NO"# late'], chr(10))))
+TO '{TEST_DIR}/last_comment_quoted_lines.csv' (FORMAT BLOB);
+
+query II
+SELECT name, replace(city, chr(10), ' ') FROM '{TEST_DIR}/last_comment_quoted_lines.csv';
+----
+Ann	Rome
+Bob	Oslo NO
+
+# a delimiter inside the quotes of another row
+statement ok
+COPY (SELECT encode(array_to_string(['# note', 'name,city', 'Ann,"Rome, IT"', '"Bob","Oslo",# late'], chr(10))))
+TO '{TEST_DIR}/last_comment_quoted_delimiter.csv' (FORMAT BLOB);
+
+query II
+SELECT name, city FROM read_csv('{TEST_DIR}/last_comment_quoted_delimiter.csv', skip = 0);
+----
+Ann	Rome, IT
+Bob	Oslo
+
+# a delimiter inside the quotes of every row
+statement ok
+COPY (SELECT encode(array_to_string(['"Rome, IT"', '"Oslo, NO",# late'], chr(10))))
+TO '{TEST_DIR}/last_comment_one_column.csv' (FORMAT BLOB);
+
+query I
+FROM read_csv('{TEST_DIR}/last_comment_one_column.csv', header = false, skip = 0);
+----
+Rome, IT
+Oslo, NO
+
+# a last line with too few columns is an ignored error
+statement ok
+COPY (SELECT encode(array_to_string(['# note', 'Ann,"Rome, IT"', '"Bob"# late'], chr(10))))
+TO '{TEST_DIR}/last_comment_ignored.csv' (FORMAT BLOB);
+
+query II
+FROM read_csv('{TEST_DIR}/last_comment_ignored.csv', header = false, ignore_errors = true);
+----
+Ann	Rome, IT
+
+statement ok
+COPY (SELECT encode(array_to_string(['# note', 'name,amount', '"pen",2', '"ink",3', 'cup# late'], chr(10))))
+TO '{TEST_DIR}/last_comment_ignored.csv' (FORMAT BLOB);
+
+query II
+SELECT name, amount FROM read_csv('{TEST_DIR}/last_comment_ignored.csv', ignore_errors = true);
+----
+pen	2
+ink	3
+
+statement ok
+COPY (SELECT encode(array_to_string(['# note', '"pen, red",2', 'cup# late'], chr(10))))
+TO '{TEST_DIR}/last_comment_ignored.csv' (FORMAT BLOB);
+
+query II
+FROM read_csv('{TEST_DIR}/last_comment_ignored.csv', ignore_errors = true);
+----
+pen, red	2
+
+# the last line needs its comment, which holds a delimiter
+statement ok
+COPY (SELECT encode(array_to_string(['id,name,city', '# note', '1,Ann,Rome', '2,"Bob, Jr",Oslo# moved, see list'],
+	chr(10)))) TO '{TEST_DIR}/last_comment_ignored.csv' (FORMAT BLOB);
+
+query III
+SELECT id, name, city FROM read_csv('{TEST_DIR}/last_comment_ignored.csv', ignore_errors = true);
+----
+1	Ann	Rome
+2	Bob, Jr	Oslo
+
+# another row needs the quotes
+statement ok
+COPY (SELECT encode(array_to_string(['# note', 'name,amount', '"pen, red",2', 'ink,3', '"cup,4"# late'], chr(10))))
+TO '{TEST_DIR}/last_comment_ignored.csv' (FORMAT BLOB);
+
+query II
+SELECT name, amount FROM read_csv('{TEST_DIR}/last_comment_ignored.csv', ignore_errors = true);
+----
+pen, red	2
+ink	3
+
+# without the quotes a line break splits the other row
+statement ok
+COPY (SELECT encode(array_to_string(['name,city', '"Ann","Rome', 'IT"', '"Bob,Oslo"# late'], chr(10))))
+TO '{TEST_DIR}/last_comment_ignored.csv' (FORMAT BLOB);
+
+query II
+SELECT name, replace(city, chr(10), ' ') FROM read_csv('{TEST_DIR}/last_comment_ignored.csv', ignore_errors = true);
+----
+Ann	Rome IT
+
+# another row needs the quotes in an earlier chunk of the sniffer
+statement ok
+COPY (SELECT encode(array_to_string(['# note', '# source,"', 'name,amount,price'] || repeat(['ink,3,4'], 2100) ||
+	['"pen, red",2,3'] || repeat(['ink,3,4'], 2100) || ['"cup,4",5# late'], chr(10))))
+TO '{TEST_DIR}/last_comment_ignored.csv' (FORMAT BLOB);
+
+query II
+SELECT name, amount FROM read_csv('{TEST_DIR}/last_comment_ignored.csv', ignore_errors = true) WHERE name <> 'ink';
+----
+pen, red	2
+
+# the lines above the header of another file are not skipped here
+statement ok
+COPY (SELECT encode(repeat(chr(10), 3) || array_to_string(['name,amount', 'ink,3', ''], chr(10))))
+TO '{TEST_DIR}/last_comment_first_file.csv' (FORMAT BLOB);
+
+statement ok
+COPY (SELECT encode(array_to_string(['# note', 'name,amount', '"pen, red",2', '"cup,4"# late'], chr(10))))
+TO '{TEST_DIR}/last_comment_ignored.csv' (FORMAT BLOB);
+
+query II
+SELECT name, amount FROM read_csv(['{TEST_DIR}/last_comment_first_file.csv', '{TEST_DIR}/last_comment_ignored.csv'],
+	maximum_sample_files = 1, ignore_errors = true);
+----
+ink	3
+pen, red	2
+
+# lines that the user skips do not count as such rows
+statement ok
+COPY (SELECT encode(array_to_string(['# note', '# a,b', '# note', 'meta,unused', '''Report, title'',unused',
+	'name,team', 'Ann,Red', '''t Hof,Boys''# late'], chr(10))))
+TO '{TEST_DIR}/last_comment_skipped.csv' (FORMAT BLOB);
+
+query II
+SELECT name, team FROM read_csv('{TEST_DIR}/last_comment_skipped.csv', skip = 2, ignore_errors = true);
+----
+Ann	Red
+'t Hof	Boys'
+
+# also in front of more rows than the first chunk of the sniffer holds
+statement ok
+COPY (SELECT encode(array_to_string(['# note', '# source', '# note', '# source,''', '# note', 'meta,unused',
+	'''Report, title'',unused', 'name,team'] || repeat(['Ann,Red'], 3000) || ['''t Hof,Boys''# late'], chr(10))))
+TO '{TEST_DIR}/last_comment_skipped.csv' (FORMAT BLOB);
+
+query II
+SELECT name, team FROM read_csv('{TEST_DIR}/last_comment_skipped.csv', skip = 2, ignore_errors = true)
+WHERE name <> 'Ann';
+----
+'t Hof	Boys'
+
+# the first row behind them counts
+statement ok
+COPY (SELECT encode(array_to_string(['# note', '# a,b', '# note', '# a,b', 'meta,unused', '''Report, title'',unused',
+	'''Lee, Ann'',Red', '''t Hof,Boys''# late'], chr(10))))
+TO '{TEST_DIR}/last_comment_skipped.csv' (FORMAT BLOB);
+
+query II
+FROM read_csv('{TEST_DIR}/last_comment_skipped.csv', skip = 2, header = false, ignore_errors = true);
+----
+Lee, Ann	Red
+
+# quotes in them can open a value that does not fit in a line
+statement ok
+COPY (SELECT encode(array_to_string(['"Report', 'x,"', 'meta', '"', '# note'] || repeat(['a,b'], 10) ||
+	['"last,x"# late'], chr(10)))) TO '{TEST_DIR}/last_comment_skipped.csv' (FORMAT BLOB);
+
+query II
+SELECT DISTINCT * FROM read_csv('{TEST_DIR}/last_comment_skipped.csv', delim = ',', skip = 1, header = false,
+	ignore_errors = true, buffer_size = 64, max_line_size = 40, parallel = false) ORDER BY ALL;
+----
+"last	x"# late
+a	b
+x	"
+
+# such a row behind an empty value with a comment
+foreach row ''Lee,Ann'',Red ''Lee,Ann'',Red#lead
+
+statement ok
+COPY (SELECT encode(array_to_string(['# note', '# note', 'name,team', 'Eve,#none', '{row}', '''t Hof,Boys''# late'],
+	chr(10)))) TO '{TEST_DIR}/last_comment_row.csv' (FORMAT BLOB);
+
+query II
+SELECT name, team FROM read_csv('{TEST_DIR}/last_comment_row.csv', ignore_errors = true);
+----
+Eve	NULL
+Lee,Ann	Red
+
+endloop
+
+# a row with an empty last value also comes back without the quotes
+foreach row ''x,y'', ''x,y'',#
+
+statement ok
+COPY (SELECT encode(array_to_string(['# note', '# note', 'a,b', '1,2', '{row}', '''t Hof,Boys''# late'], chr(10))))
+TO '{TEST_DIR}/last_comment_empty_value.csv' (FORMAT BLOB);
+
+query II
+SELECT a, b FROM read_csv('{TEST_DIR}/last_comment_empty_value.csv', ignore_errors = true);
+----
+1	2
+'x	y'
+'t Hof	Boys'
+
+query II
+SELECT a, b FROM read_csv('{TEST_DIR}/last_comment_empty_value.csv', ignore_errors = true, nullstr = '-');
+----
+1	2
+x,y	(empty)
+
+query II
+SELECT a, b FROM read_csv('{TEST_DIR}/last_comment_empty_value.csv', ignore_errors = true, nullstr = '-',
+	column_count_mismatch = 'truncate');
+----
+1	2
+'x	y'
+'t Hof	Boys'
+
+endloop
+
+# also with a longer delimiter
+statement ok
+COPY (SELECT encode(array_to_string(['# note', '# note', 'a||b||c', '1||2||3', '''x||y||z''||||',
+	'''t Hof||Boys''||''Red''# late'], chr(10)))) TO '{TEST_DIR}/last_comment_empty_value.csv' (FORMAT BLOB);
+
+query III
+SELECT a, b, c FROM read_csv('{TEST_DIR}/last_comment_empty_value.csv', delim = '||', ignore_errors = true);
+----
+1	2	3
+'x	y	z'
+'t Hof	Boys'	'Red'
+
+# a row without values counts no value of the row in front of it
+statement ok
+COPY (SELECT encode(array_to_string(['# note', '# note', 'a||b||c', '1||2||3', '''x||y||z''||5||  # early', '||||||',
+	'''t Hof||Boys''||''Red''# late'], chr(10)))) TO '{TEST_DIR}/last_comment_empty_row.csv' (FORMAT BLOB);
+
+query III
+SELECT a, b, c FROM read_csv('{TEST_DIR}/last_comment_empty_row.csv', delim = '||', ignore_errors = true)
+WHERE a IS NOT NULL;
+----
+1	2	3
+'t Hof	Boys'	'Red'
+
+# the delimiter behind the last value also crosses the end of a small buffer
+statement ok
+COPY (SELECT encode(array_to_string(['# note', '# note', 'a||b||c', '1||2||3', '''x||y||z''||5||',
+	'''t Hof||Boys''||''Red''# late'], chr(10)))) TO '{TEST_DIR}/last_comment_buffer.csv' (FORMAT BLOB);
+
+foreach size 43 1000
+
+query III
+SELECT a, b, c FROM read_csv('{TEST_DIR}/last_comment_buffer.csv', delim = '||', ignore_errors = true,
+	buffer_size = {size}, max_line_size = 40, parallel = false);
+----
+1	2	3
+x||y||z	5	NULL
+
+endloop
+
+# the reader drops a row with only spaces in front of its comment
+foreach spaces 1 2
+
+statement ok
+COPY (SELECT encode(array_to_string(['# note', '# note', 'a,b', '1,2', '''x,y'',' || repeat(' ', {spaces}) || '# early',
+	'''t Hof,Boys''# late'], chr(10)))) TO '{TEST_DIR}/last_comment_dropped.csv' (FORMAT BLOB);
+
+query II
+SELECT a, b FROM read_csv('{TEST_DIR}/last_comment_dropped.csv', ignore_errors = true, nullstr = '-');
+----
+1	2
+'t Hof	Boys'
+
+endloop
+
+# other quotes join the last line with the row in front of it
+statement ok
+COPY (SELECT encode(array_to_string(['# note', '# source,"', 'a,b,c', '1,2,3', '"x,y,z', 'D",''t Hof,Boys''# late'],
+	chr(10)))) TO '{TEST_DIR}/last_comment_joined.csv' (FORMAT BLOB);
+
+query III
+SELECT a, b, c FROM read_csv('{TEST_DIR}/last_comment_joined.csv', ignore_errors = true);
+----
+1	2	3
+"x	y	z
+D"	't Hof	Boys'
+
+statement ok
+COPY (SELECT encode(array_to_string(['# note', '# source,"', 'a,b,c', '1,2,3', '"x,''y,z'',w',
+	'D",''t Hof,Boys''# late'], chr(10)))) TO '{TEST_DIR}/last_comment_joined.csv' (FORMAT BLOB);
+
+query III
+SELECT a, b, c FROM read_csv('{TEST_DIR}/last_comment_joined.csv', ignore_errors = true);
+----
+1	2	3
+"x	y,z	w
+
+# quotes with fewer columns are no reason to lose a row
+statement ok
+COPY (SELECT encode(array_to_string(['pen', '"cup","4"# late'], chr(10))))
+TO '{TEST_DIR}/last_comment_fewer_columns.csv' (FORMAT BLOB);
+
+query II
+FROM read_csv('{TEST_DIR}/last_comment_fewer_columns.csv', header = false);
+----
+"cup"	"4"# late
+
+# apostrophes are text when the last line has too few columns with them
+statement ok
+COPY (SELECT encode(array_to_string(['name,team', '# note', 'Ann,Red', '''Eve'',Blue', '''t Hof,Boys''# late'],
+	chr(10)))) TO '{TEST_DIR}/last_comment_apostrophes.csv' (FORMAT BLOB);
+
+query II
+SELECT name, team FROM '{TEST_DIR}/last_comment_apostrophes.csv';
+----
+Ann	Red
+'Eve'	Blue
+'t Hof	Boys'
+
+# also when errors are ignored and no other row needs them
+foreach junk ['''junk'''] ['''junk','junk'''] ['''junk\','junk''']
+
+statement ok
+COPY (SELECT encode(array_to_string(['# note', '''name'',team', 'Ann,Red', 'Eve,Blue,7'] || {junk} ||
+	['''t Hof,Boys''# late'], chr(10)))) TO '{TEST_DIR}/last_comment_apostrophes.csv' (FORMAT BLOB);
+
+query II
+SELECT "'name'", team FROM read_csv('{TEST_DIR}/last_comment_apostrophes.csv', ignore_errors = true);
+----
+Ann	Red
+'t Hof	Boys'
+
+endloop
+
+statement ok
+COPY (SELECT encode(array_to_string(['# note', '5,''a, b''', '6,''c, d''', '''7,e,f''# late'], chr(10))))
+TO '{TEST_DIR}/last_comment_apostrophes.csv' (FORMAT BLOB);
+
+query II
+SELECT column0, column1 FROM read_csv('{TEST_DIR}/last_comment_apostrophes.csv', header = false);
+----
+5	'a
+6	'c
+'7	e
+
+# padding returns a last line with fewer columns, quotes count there too
+statement ok
+COPY (SELECT encode(array_to_string(['id,name,city', '# note', '1,"Ann",Rome', '2,"Bob, Jr"# late'], chr(10))))
+TO '{TEST_DIR}/last_comment_padding.csv' (FORMAT BLOB);
+
+query III
+SELECT id, name, city FROM read_csv('{TEST_DIR}/last_comment_padding.csv', null_padding = true);
+----
+1	Ann	Rome
+2	Bob, Jr	NULL
+
+foreach last ['2,"Bob"#late'] ['2,Bob','']
+
+statement ok
+COPY (SELECT encode(array_to_string(['# note', 'id,name,city', '1,"Ann, Jr",Rome'] || {last}, chr(10))))
+TO '{TEST_DIR}/last_comment_padding.csv' (FORMAT BLOB);
+
+query III
+SELECT id, name, city FROM read_csv('{TEST_DIR}/last_comment_padding.csv', null_padding = true, skip = 0);
+----
+1	Ann, Jr	Rome
+2	Bob	NULL
+
+endloop
+
+# a short last line does not take the choice away from its quotes
+statement ok
+COPY (SELECT encode(array_to_string(['Report', '# note', '1,''Ann'',Rome', '2,"Bob, Jr"# late'], chr(10))))
+TO '{TEST_DIR}/last_comment_padding.csv' (FORMAT BLOB);
+
+query III
+FROM read_csv('{TEST_DIR}/last_comment_padding.csv', skip = 1, header = false, null_padding = true);
+----
+1	'Ann'	Rome
+2	Bob, Jr	NULL
+
+query II
+SELECT quote, escape
+FROM sniff_csv('{TEST_DIR}/last_comment_padding.csv', skip = 1, header = false, null_padding = true);
+----
+"	(empty)
+
+# the last line has the only comment, behind a delimiter that the header lacks
+statement ok
+COPY (SELECT encode(array_to_string(['Report', 'name,city', '"Ann","Rome"', '"Bob","Oslo",# late'], chr(10))))
+TO '{TEST_DIR}/last_comment_only.csv' (FORMAT BLOB);
+
+query II
+SELECT name, city FROM read_csv('{TEST_DIR}/last_comment_only.csv', skip = 1);
+----
+Ann	Rome
+Bob	Oslo
+
+# quotes do not count when they skip another line
+statement ok
+COPY (SELECT encode(array_to_string(['"Report"# 1', 'name,city', '"Ann","Rome"', '"Bob","Oslo",# late'], chr(10))))
+TO '{TEST_DIR}/last_comment_skip.csv' (FORMAT BLOB);
+
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/last_comment_skip.csv', skip = 1);
+----
+2
+
+# no value between the last delimiter and the comment
+statement ok
+COPY (SELECT encode(array_to_string(['name,city', '# note', 'Ann,Rome', 'Bob,# late'], chr(10))))
+TO '{TEST_DIR}/last_comment_no_value.csv' (FORMAT BLOB);
+
+query II
+SELECT name, city FROM '{TEST_DIR}/last_comment_no_value.csv';
+----
+Ann	Rome
+Bob	NULL
+
+# the reader drops a line when only spaces stand there
+foreach spaces 1 2
+
+statement ok
+COPY (SELECT encode(array_to_string(['name,city', '# note', 'Ann,Rome', 'Bob,' || repeat(' ', {spaces}) || '# late'],
+	chr(10)))) TO '{TEST_DIR}/last_comment_space.csv' (FORMAT BLOB);
+
+statement error
+SELECT * FROM read_csv('{TEST_DIR}/last_comment_space.csv', delim = ',');
+----
+Error when sniffing file
+
+endloop
+
+# the value in front of the comment crosses the end of a small buffer
+statement ok
+COPY (SELECT encode(array_to_string(['# n', 'a,b', 'pen,2', 'cup,4  # late'], chr(10))))
+TO '{TEST_DIR}/last_comment_buffer.csv' (FORMAT BLOB);
+
+query II
+SELECT a, b FROM read_csv('{TEST_DIR}/last_comment_buffer.csv', buffer_size = 21, max_line_size = 20, parallel = false);
+----
+pen	2
+cup	4
+
+# no value in front of the comment
+foreach spaces 0 2
+
+statement ok
+COPY (SELECT encode(array_to_string(['5,''a, b''', '6,c,d', repeat(' ', {spaces}) || '# late'], chr(10))))
+TO '{TEST_DIR}/last_comment_blank.csv' (FORMAT BLOB);
+
+query II
+SELECT column0, column1 FROM '{TEST_DIR}/last_comment_blank.csv';
+----
+5	'a
+6	c
+
+endloop
+
+# a delimiter behind every row
+statement ok
+COPY (SELECT encode(array_to_string(['name,amount,', '# note', 'pen,2,', 'cup,4,# late'], chr(10))))
+TO '{TEST_DIR}/last_comment_all_delimiters.csv' (FORMAT BLOB);
+
+query III
+SELECT name, amount, column2 FROM '{TEST_DIR}/last_comment_all_delimiters.csv';
+----
+pen	2	NULL
+cup	4	NULL
+
+# values with another delimiter
+statement ok
+COPY (SELECT encode(array_to_string(['name;price, EUR;city', 'pen;1,50;Rome', 'cup;2,50;Oslo;# late'], chr(10))))
+TO '{TEST_DIR}/last_comment_commas.csv' (FORMAT BLOB);
+
+query III
+SELECT name, "price, EUR", city FROM '{TEST_DIR}/last_comment_commas.csv';
+----
+pen	1,50	Rome
+cup	2,50	Oslo
+
+statement ok
+COPY (SELECT encode(array_to_string(['name;price, EUR;city', '# note', 'pen;1,50;Rome', 'cup;2,50;# late'], chr(10))))
+TO '{TEST_DIR}/last_comment_commas.csv' (FORMAT BLOB);
+
+query III
+SELECT name, "price, EUR", city FROM '{TEST_DIR}/last_comment_commas.csv';
+----
+pen	1,50	Rome
+cup	2,50	NULL
+
+# a value that starts like a comment
+foreach name cup "cup"
+
+statement ok
+COPY (SELECT encode(array_to_string(['# note', 'name,amount', 'pen,2', '{name},#N/A'], chr(10))))
+TO '{TEST_DIR}/last_value.csv' (FORMAT BLOB);
+
+query II
+SELECT name, amount FROM '{TEST_DIR}/last_value.csv';
+----
+pen	2
+cup	#N/A
+
+endloop
+
+# too few columns in front of the comment
+statement ok
+COPY (SELECT encode(array_to_string(['a,b', '# note', '1,2', '3,4', '5# late'], chr(10))))
+TO '{TEST_DIR}/last_comment_columns.csv' (FORMAT BLOB);
+
+statement error
+SELECT * FROM '{TEST_DIR}/last_comment_columns.csv';
+----
+Error when sniffing file
+
+# a given comment character needs no row as evidence
+statement ok
+COPY (SELECT encode(array_to_string(['name,city', '"Ann","Rome"', '''t Hof,Boys''# late'], chr(10))))
+TO '{TEST_DIR}/last_comment_given.csv' (FORMAT BLOB);
+
+query II
+SELECT name, city FROM read_csv('{TEST_DIR}/last_comment_given.csv', comment = '#');
+----
+Ann	Rome
+'t Hof	Boys'
+
+# given columns are no reason to cut a value
+statement ok
+COPY (SELECT encode(array_to_string(['# note', '1|#ink|'], chr(10))))
+TO '{TEST_DIR}/last_comment_given.csv' (FORMAT BLOB);
+
+statement error
+SELECT * FROM read_csv('{TEST_DIR}/last_comment_given.csv', header = false,
+	columns = {'a': 'INTEGER', 'b': 'VARCHAR'}, ignore_errors = true);
+----
+Error when sniffing file

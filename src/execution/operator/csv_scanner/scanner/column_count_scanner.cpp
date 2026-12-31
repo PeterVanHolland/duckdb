@@ -29,9 +29,9 @@ inline void ColumnCountResult::InternalAddRow() {
 	}
 	const idx_t column_count = current_column_count + 1;
 	column_counts[result_position].number_of_columns = column_count;
-	// the file can end directly behind a delimiter
-	const bool empty_last_value =
-	    states.IsDelimiter() || (states.WasState(CSVState::DELIMITER) && states.EmptyLastValue());
+	// a comment or the end of the file can stand directly behind the last delimiter
+	const bool empty_last_value = (comment && comment_starts_value) || states.IsDelimiter() ||
+	                              (states.WasState(CSVState::DELIMITER) && states.EmptyLastValue());
 	column_counts[result_position].filled_columns = empty_last_value ? filled_columns : column_count;
 	column_counts[result_position].empty_lines = empty_lines;
 	rows_per_column_count[column_count]++;
@@ -39,6 +39,7 @@ inline void ColumnCountResult::InternalAddRow() {
 	filled_columns = 0;
 	column_counts[result_position].is_comment_in_chunk = false;
 	column_counts[result_position].is_mid_comment = false;
+	column_counts[result_position].is_dropped = comment && !values_before_comment;
 	column_counts[result_position].position =
 	    last_position.GetGlobalPosition(state_machine.options.buffer_size_option.GetValue());
 }
@@ -81,6 +82,7 @@ bool ColumnCountResult::AddRow(ColumnCountResult &result, idx_t buffer_pos) {
 		result.error = true;
 	}
 	result.InternalAddRow();
+	result.value_start = cur_position.buffer_pos;
 	result.last_position = cur_position;
 	if (!result.states.EmptyLastValue()) {
 		idx_t col_count_idx = result.result_position;
@@ -118,10 +120,14 @@ void ColumnCountResult::SetComment(ColumnCountResult &result, idx_t buffer_pos) 
 	if (!result.states.WasStandard() && !result.states.WasState(CSVState::DELIMITER) &&
 	    !result.states.IsDelimiterBytes()) {
 		result.cur_line_starts_as_comment = true;
-		result.comment_behind_quote = result.comment_behind_quote || result.states.IsUnquoted();
 	}
 	if (!result.comment) {
-		result.comment_starts_value = result.current_column_count > 0 && result.IsBlankValue(buffer_pos);
+		// the scanner sets a comment again at the end of a buffer
+		const bool is_blank = result.IsBlankValue(buffer_pos);
+		result.comment_starts_value = result.current_column_count > 0 && is_blank;
+		result.quote_before_comment = result.states.IsUnquoted();
+		// the reader drops a line when its last value holds only spaces
+		result.values_before_comment = !is_blank || result.states.WasState(CSVState::DELIMITER);
 	}
 	result.comment = true;
 }
@@ -130,13 +136,24 @@ bool ColumnCountResult::UnsetComment(ColumnCountResult &result, idx_t buffer_pos
 	// If we are unsetting a comment, it means this row started with a comment char.
 	// We add the row but tag it as a comment
 	bool done = result.AddRow(result, buffer_pos);
+	auto &row = result.column_counts[result.result_position - 1];
 	if (result.cur_line_starts_as_comment) {
-		result.column_counts[result.result_position - 1].is_comment = true;
-		result.column_counts[result.result_position - 1].is_comment_in_chunk = true;
+		row.is_comment = true;
+		row.is_comment_in_chunk = true;
+		const auto &options = result.state_machine.options;
+		const auto &comment = options.dialect_options.state_machine_options.comment;
+		const bool has_line_break = buffer_pos != NumericLimits<idx_t>::Maximum();
+		if (!has_line_break && result.values_before_comment && !comment.IsSetByUser() && !options.columns_set) {
+			// such a last line is both a comment and a row while the comment character and the columns are unknown
+			row.is_mid_comment = true;
+			row.last_value_always_empty = result.comment_starts_value;
+		} else {
+			result.comment_behind_quote = result.comment_behind_quote || result.quote_before_comment;
+		}
 	} else {
-		result.column_counts[result.result_position - 1].is_mid_comment = true;
+		row.is_mid_comment = true;
 	}
-	result.column_counts[result.result_position - 1].comment_starts_value = result.comment_starts_value;
+	row.comment_starts_value = result.comment_starts_value;
 	result.comment = false;
 	result.cur_line_starts_as_comment = false;
 	return done;
@@ -171,6 +188,7 @@ ColumnCountScanner::ColumnCountScanner(shared_ptr<CSVBufferManager> buffer_manag
 		result.buffer_handles[cur_buffer_handle->buffer_idx] = cur_buffer_handle;
 	}
 	result.last_position = {iterator.pos.buffer_idx, iterator.pos.buffer_pos, actual_size};
+	result.value_start = iterator.pos.buffer_pos;
 	result.current_buffer_size = actual_size;
 	result.cur_buffer_idx = iterator.pos.buffer_idx;
 }
@@ -187,9 +205,72 @@ unique_ptr<StringValueScanner> ColumnCountScanner::UpgradeToStringValueScanner()
 	                                     result_size);
 }
 
+//! If the reader returns a row with more columns when the values behind the last column are empty
+static bool DropsEmptyValues(const CSVReaderOptions &options) {
+	return options.IgnoreExtraColumns() ||
+	       std::find(options.null_str.begin(), options.null_str.end(), "") != options.null_str.end();
+}
+
 //! If the reader refuses a row because it has too few columns
 static bool LacksColumns(const ColumnCount &row, const idx_t num_cols, const CSVReaderOptions &options) {
 	return row.number_of_columns < num_cols && !options.null_padding.GetValue();
+}
+
+//! Reads the lines of a candidate again and tells which ones the reader does not return with every value
+class LostLineReader {
+public:
+	explicit LostLineReader(const ColumnCountScanner &candidate)
+	    : options(candidate.state_machine->options), num_cols(candidate.state_machine->dialect_options.num_cols),
+	      scanner(candidate.buffer_manager, candidate.state_machine, make_shared_ptr<CSVErrorHandler>(true),
+	              STANDARD_VECTOR_SIZE, GetStart(candidate)),
+	      result(scanner.GetResult()) {
+	}
+
+	//! Where the next line starts, invalid behind the last one
+	idx_t NextLine() {
+		while (next_row == result.result_position && !result.error && !scanner.FinishedFile()) {
+			scanner.ParseChunk();
+			next_row = 0;
+		}
+		return next_row < result.result_position ? result[next_row].position : DConstants::INVALID_INDEX;
+	}
+
+	//! If the line at this position gets lost, quotes can join it with the lines in front of it
+	bool LosesLine(const idx_t position) {
+		while (NextLine() <= position) {
+			const auto &row = result[next_row++];
+			const bool has_more_values =
+			    row.number_of_columns > num_cols && (row.filled_columns > num_cols || !DropsEmptyValues(options));
+			is_lost = row.is_dropped || has_more_values || LacksColumns(row, num_cols, options);
+		}
+		return is_lost || result.error;
+	}
+
+private:
+	static CSVIterator GetStart(const ColumnCountScanner &candidate) {
+		const auto &skip_rows = candidate.state_machine->options.dialect_options.skip_rows;
+		return BaseScanner::SkipCSVRows(candidate.buffer_manager, candidate.state_machine,
+		                                skip_rows.IsSetByUser() ? skip_rows.GetValue() : 0);
+	}
+
+	const CSVReaderOptions &options;
+	const idx_t num_cols;
+	ColumnCountScanner scanner;
+	ColumnCountResult &result;
+	idx_t next_row = 0;
+	bool is_lost = true;
+};
+
+//! If the reader returns a line that it loses with the other candidate
+static bool RecoversLine(const ColumnCountScanner &candidate, const ColumnCountScanner &other) {
+	LostLineReader lines(candidate);
+	LostLineReader other_lines(other);
+	for (idx_t line = other_lines.NextLine(); line != DConstants::INVALID_INDEX; line = other_lines.NextLine()) {
+		if (other_lines.LosesLine(line) && !lines.LosesLine(line)) {
+			return true;
+		}
+	}
+	return false;
 }
 
 bool ColumnCountScanner::KeepsRows(ColumnCountScanner &other) {
@@ -208,13 +289,10 @@ bool ColumnCountScanner::KeepsRows(ColumnCountScanner &other) {
 	}
 	const idx_t num_cols = state_machine->dialect_options.num_cols;
 	const idx_t other_num_cols = other.state_machine->dialect_options.num_cols;
-	const bool drops_empty_values =
-	    options.IgnoreExtraColumns() ||
-	    std::find(options.null_str.begin(), options.null_str.end(), "") != options.null_str.end();
-	bool other_reads_every_value = num_cols > other_num_cols && drops_empty_values;
+	bool other_reads_every_value = num_cols > other_num_cols && DropsEmptyValues(options);
 	for (idx_t i = other.result.first_row; i < other.result.result_position; i++) {
 		auto &other_row = other.result.column_counts[i];
-		if (other_row.is_comment_in_chunk) {
+		if (other_row.IsCommentLine()) {
 			continue;
 		}
 		if (LacksColumns(other_row, other_num_cols, options) && !options.ignore_errors.GetValue()) {
@@ -230,7 +308,7 @@ bool ColumnCountScanner::KeepsRows(ColumnCountScanner &other) {
 	for (idx_t other_line = reads_every_line ? 0 : other.result.first_row; other_line < other.result.result_position;
 	     other_line++) {
 		auto &other_row = other.result.column_counts[other_line];
-		if (!other_row.is_comment_in_chunk && LacksColumns(other_row, other_num_cols, options)) {
+		if (!other_row.IsCommentLine() && LacksColumns(other_row, other_num_cols, options)) {
 			continue;
 		}
 		while (line < result.result_position && result.column_counts[line].position < other_row.position) {
@@ -246,11 +324,17 @@ bool ColumnCountScanner::KeepsRows(ColumnCountScanner &other) {
 		                         row.number_of_columns + other_num_cols == other_row.number_of_columns + num_cols;
 		// a comment behind a row hides text that the other candidate reads
 		const bool has_text = !row.is_mid_comment || other_row.is_mid_comment;
-		if (other_row.is_comment_in_chunk || (!row.is_comment_in_chunk && has_columns && has_text)) {
+		if (other_row.IsCommentLine() || (!row.IsCommentLine() && has_columns && has_text)) {
+			continue;
+		}
+		// more columns or a line that only this candidate returns outweigh a last line without a line break
+		if (row.is_comment_in_chunk && row.is_mid_comment &&
+		    (num_cols > other_num_cols || (num_cols == other_num_cols && RecoversLine(*this, other)))) {
 			continue;
 		}
 		// a comment can be the row that gave the other candidate its number of columns
-		const bool is_comment = num_cols != other_num_cols && row.is_comment_in_chunk;
+		const bool is_comment =
+		    num_cols != other_num_cols && row.is_comment_in_chunk && (row.IsCommentLine() || row.HasColumns(num_cols));
 		// with too few columns the other candidate reads only a part of the row
 		const bool is_part = num_cols > other_num_cols && other_row.number_of_columns > other_num_cols;
 		if (other_reads_every_value || (!is_comment && !is_part)) {
