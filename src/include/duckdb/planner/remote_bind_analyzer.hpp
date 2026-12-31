@@ -144,6 +144,8 @@ private:
 	                                       const vector<Identifier> &schema_path);
 	//! Whether any non-remote catalog in the search path holds this entry
 	bool EntryExistsInLocalCatalog(const EntryLookupInfo &lookup, const vector<Identifier> &schema_path);
+	//! Whether the binder also reads this table name as the default table of an attached catalog
+	bool NamesDefaultTable(const QualifiedName &table_name);
 	CatalogPushdownResult Rewrite(unique_ptr<TableRef> &ref);
 	CatalogPushdownResult Rewrite(ExpressionListRef &ref);
 	CatalogPushdownResult RewriteNode(RecursiveCTENode &node);

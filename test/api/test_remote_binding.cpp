@@ -556,6 +556,30 @@ TEST_CASE("The binder pushes down remote statements", "[api]") {
 	REQUIRE_NO_FAIL(con.Query("RESET disabled_optimizers"));
 	check({"SELECT * FROM r", {}, false});
 	check({"SELECT * FROM r.actual", {"SELECT * FROM actual"}, false});
+	// a DROP or ALTER of that name is left to the binder as well
+	check({"DROP TABLE r", {}, true});
+	// which reports the ambiguity once the remote catalog has a table of that name
+	REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers = 'remote_pushdown'"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE s.main.r AS SELECT 1 AS a"));
+	REQUIRE_NO_FAIL(con.Query("RESET disabled_optimizers"));
+	for (auto &ambiguous :
+	     {"DROP TABLE r", "DROP TABLE IF EXISTS r", "ALTER TABLE r ADD COLUMN b INTEGER", "ALTER TABLE r RENAME TO r2",
+	      "COMMENT ON TABLE r IS 'x'", "COMMENT ON COLUMN r.a IS 'x'", "CREATE INDEX idx ON r (a)"}) {
+		check({ambiguous, {}, true});
+		auto ambiguity = con.Query(ambiguous);
+		REQUIRE(StringUtil::Contains(ambiguity->GetError(), "Ambiguity detected for 'r'"));
+	}
+	// a name with its schema or catalog is not ambiguous
+	check({"DROP TABLE s.r", {"STATEMENT: DROP TABLE r;"}, false});
+	check({"ALTER TABLE main.r ADD COLUMN b INTEGER", {"STATEMENT: ALTER TABLE r ADD COLUMN b INTEGER;"}, false});
+	check({"CREATE INDEX idx ON s.r (a)", {"STATEMENT: CREATE INDEX idx ON r(a);"}, false});
+	// neither is the name of a catalog without a default table
+	check({"DROP TABLE memory", {"STATEMENT: DROP TABLE memory;"}, false});
+	// and only a table is looked up as a default table
+	check({"DROP SEQUENCE r", {"STATEMENT: DROP SEQUENCE r;"}, false});
+	REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers = 'remote_pushdown'"));
+	REQUIRE_NO_FAIL(con.Query("DROP TABLE s.main.r"));
+	REQUIRE_NO_FAIL(con.Query("RESET disabled_optimizers"));
 
 	// the remote catalog can be bypassed by disabling the optimizer
 	REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers = 'remote_pushdown'"));
