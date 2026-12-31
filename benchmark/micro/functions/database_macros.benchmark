@@ -1,0 +1,23 @@
+# name: benchmark/micro/functions/database_macros.benchmark
+# description: Bind a query that expands nested macros of a database file whose bodies name the database
+# group: [functions]
+
+load
+ATTACH '${BENCHMARK_DIR}/database_macros.duckdb' AS db (STORAGE_VERSION 'v2.1.0');
+CREATE OR REPLACE TABLE db.t AS SELECT 1 AS i;
+CREATE OR REPLACE MACRO db.add_one(x) AS x + 1;
+CREATE OR REPLACE MACRO db.m1(x) AS db.add_one(x) + db.add_one(x);
+CREATE OR REPLACE MACRO db.m2(x) AS db.m1(x) + db.m1(x);
+CREATE OR REPLACE MACRO db.m3(x) AS db.m2(x) + db.m2(x);
+CREATE OR REPLACE MACRO db.m4(x) AS db.m3(x) + db.m3(x);
+CREATE OR REPLACE MACRO db.m5(x) AS db.m4(x) + db.m4(x);
+CREATE OR REPLACE MACRO db.m6(x) AS db.m5(x) + db.m5(x);
+CREATE OR REPLACE MACRO db.m7(x) AS db.m6(x) + db.m6(x);
+CREATE OR REPLACE MACRO db.m8(x) AS db.m7(x) + db.m7(x);
+CREATE OR REPLACE MACRO db.tm(a) AS TABLE SELECT db.m8(i + a) AS v FROM db.t;
+
+run
+SELECT a.v + b.v + c.v + d.v FROM db.tm(1) a, db.tm(2) b, db.tm(3) c, db.tm(4) d;
+
+result I
+4608

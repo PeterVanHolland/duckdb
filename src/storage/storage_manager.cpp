@@ -805,6 +805,10 @@ void StorageManager::CheckScopedMacrosAreSupported(const CreateInfo &info) const
 	});
 }
 
+bool StorageManager::StoresMacroDatabase() const {
+	return InMemory() || GetStorageVersion() < MACRO_DATABASE_VERSION_ADDED;
+}
+
 bool StorageManager::HasWAL() const {
 	if (InMemory() || read_only || !load_complete) {
 		return false;

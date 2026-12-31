@@ -1,0 +1,458 @@
+# name: test/sql/catalog/function/macro_catalog_alias.test
+# description: Test that macros referencing their own catalog survive re-attaching under a different alias
+# group: [function]
+
+# the test attaches its own database files
+require noforcestorage
+
+statement ok
+ATTACH '{TEST_DIR}/macro_catalog_alias.db' AS db1 (STORAGE_VERSION 'v2.1.0');
+
+statement ok
+CREATE SCHEMA db1.s1;
+
+statement ok
+CREATE TABLE db1.t(i INTEGER);
+
+statement ok
+INSERT INTO db1.t VALUES (42);
+
+statement ok
+CREATE TABLE db1.s1.t(i INTEGER);
+
+statement ok
+INSERT INTO db1.s1.t VALUES (84);
+
+statement ok
+CREATE TABLE db1.two(i INTEGER, j INTEGER);
+
+statement ok
+INSERT INTO db1.two VALUES (1, 2);
+
+statement ok
+CREATE TYPE db1.mood AS ENUM ('sad', 'happy');
+
+# a table with the database alone and with its schema
+statement ok
+CREATE MACRO db1.tm_base() AS TABLE SELECT * FROM db1.t;
+
+statement ok
+CREATE MACRO db1.tm_full() AS TABLE SELECT * FROM db1.main.t;
+
+# subqueries and CTEs
+statement ok
+CREATE MACRO db1.sm_subquery(x) AS (SELECT max(i) + x FROM db1.t);
+
+statement ok
+CREATE MACRO db1.tm_cte() AS TABLE WITH c AS (SELECT * FROM db1.t) SELECT * FROM c;
+
+# a macro living in a non-default schema
+statement ok
+CREATE MACRO db1.s1.tm_schema() AS TABLE SELECT * FROM db1.s1.t;
+
+statement ok
+CREATE MACRO db1.s1.tm_default() AS TABLE SELECT * FROM db1.t;
+
+# macros that call macros of their database
+statement ok
+CREATE MACRO db1.sm_add(x) AS x + 1;
+
+statement ok
+CREATE MACRO db1.sm_calls(x) AS db1.sm_add(x) + db1.main.sm_add(x);
+
+statement ok
+CREATE MACRO db1.tm_calls() AS TABLE SELECT * FROM db1.tm_base() UNION ALL SELECT * FROM db1.s1.tm_schema();
+
+# a type of the database, also in a macro of a WITH clause
+statement ok
+CREATE MACRO db1.sm_type(x) AS x::db1.mood;
+
+statement ok
+CREATE MACRO db1.sm_scoped(x) AS (WITH MACRO f(y db1.mood) AS y SELECT f(x));
+
+# a lambda parameter with the name of the database is not the database
+statement ok
+CREATE MACRO db1.lower(x) AS 'macro of the database';
+
+statement ok
+CREATE MACRO db1.sm_lambda(l) AS list_transform(l, lambda db1: db1.lower());
+
+statement ok
+CREATE MACRO db1.pick(x) AS x || '!';
+
+statement ok
+CREATE MACRO db1.sm_lambda_pick(l) AS list_transform(l, lambda db1: db1.pick('a'));
+
+# a method call on a column of an alias with the name of the database stays as written
+statement ok
+CREATE MACRO db1.tm_method() AS TABLE SELECT db1.v.lower() AS l FROM (SELECT 'A' AS v) AS db1;
+
+# a macro of a WITH clause takes the call on a lambda parameter with the name of a schema
+statement ok
+CREATE MACRO db1.s1.pick(x) AS 'macro of the schema';
+
+statement ok
+CREATE MACRO db1.sm_lambda_scoped(l) AS (WITH MACRO pick(x) AS x || '?' SELECT list_transform(l, lambda s1: s1.pick()));
+
+# a function behind a schema with the name of a lambda parameter stays behind the database
+statement ok
+CREATE MACRO db1.sm_lambda_schema(l) AS list_transform(l, lambda s1: db1.s1.pick(s1));
+
+# a table macro of a WITH clause takes no call on a lambda parameter
+statement ok
+CREATE MACRO db1.sm_lambda_table(l) AS (
+    WITH MACRO pick() AS TABLE SELECT 1 AS i SELECT list_transform(l, lambda db1: db1.pick('a')));
+
+# a nested schema stays behind the database
+statement ok
+CREATE SCHEMA db1.s1.child;
+
+statement ok
+CREATE TABLE db1.s1.child.t(i INTEGER);
+
+statement ok
+INSERT INTO db1.s1.child.t VALUES (168);
+
+statement ok
+CREATE MACRO db1.tm_nested() AS TABLE SELECT * FROM db1.s1.child.t;
+
+# a column written with the database can be a field, such a body is stored as written
+statement ok
+CREATE MACRO db1.tm_colref() AS TABLE SELECT db1.t.i FROM db1.t;
+
+statement ok
+CREATE MACRO db1.tm_exclude() AS TABLE SELECT * EXCLUDE (db1.main.two.j) FROM db1.two;
+
+statement ok
+CREATE MACRO db1.tm_row() AS TABLE SELECT db1.t FROM db1.t;
+
+# the database is dropped from the stored definitions, the schema stays
+query II
+SELECT function_name, macro_definition FROM duckdb_functions() WHERE database_name='db1' AND NOT internal ORDER BY ALL;
+----
+lower	'macro of the database'
+pick	'macro of the schema'
+pick	(x || '!')
+sm_add	(x + 1)
+sm_calls	(main.sm_add(x) + main.sm_add(x))
+sm_lambda	list_transform(l, (lambda db1: db1.lower()))
+sm_lambda_pick	list_transform(l, (lambda db1: main.pick('a')))
+sm_lambda_schema	list_transform(l, (lambda s1: db1.s1.pick(s1)))
+sm_lambda_scoped	(WITH MACRO pick(x) AS ((x || '?')) SELECT list_transform(l, (lambda s1: s1.pick())))
+sm_lambda_table	(WITH MACRO pick() AS TABLE (SELECT 1 AS i) SELECT list_transform(l, (lambda db1: main.pick('a'))))
+sm_scoped	(WITH MACRO f(y main.mood) AS (y) SELECT f(x))
+sm_subquery	(SELECT (max(i) + x) FROM main.t)
+sm_type	CAST(x AS main.mood)
+tm_base	SELECT * FROM main.t
+tm_calls	(SELECT * FROM main.tm_base()) UNION ALL (SELECT * FROM s1.tm_schema())
+tm_colref	SELECT db1.t.i FROM db1.t
+tm_cte	WITH c AS (SELECT * FROM main.t) SELECT * FROM c
+tm_default	SELECT * FROM main.t
+tm_exclude	SELECT * EXCLUDE (db1.main.two.j) FROM db1.two
+tm_full	SELECT * FROM main.t
+tm_method	SELECT db1.v.lower() AS l FROM (SELECT 'A' AS v) AS db1
+tm_nested	SELECT * FROM db1.s1.child.t
+tm_row	SELECT db1.t FROM db1.t
+tm_schema	SELECT * FROM s1.t
+
+# neither a table of the default database nor a temporary table takes the place of the table
+statement ok
+CREATE TABLE t(i INTEGER);
+
+statement ok
+INSERT INTO t VALUES (1);
+
+statement ok
+CREATE TEMPORARY TABLE t AS SELECT 5 AS i;
+
+query I
+SELECT * FROM db1.tm_full();
+----
+42
+
+query I
+SELECT db1.sm_subquery(1);
+----
+43
+
+statement ok
+DROP TABLE temp.t;
+
+statement ok
+DETACH db1;
+
+statement ok
+ATTACH '{TEST_DIR}/macro_catalog_alias.db' AS db2;
+
+query I
+SELECT * FROM db2.tm_base();
+----
+42
+
+query I
+SELECT * FROM db2.tm_full();
+----
+42
+
+query I
+SELECT db2.sm_subquery(1);
+----
+43
+
+query I
+SELECT * FROM db2.tm_cte();
+----
+42
+
+query I
+SELECT * FROM db2.s1.tm_schema();
+----
+84
+
+query I
+SELECT * FROM db2.s1.tm_default();
+----
+42
+
+query I
+SELECT db2.sm_calls(1);
+----
+4
+
+query I
+SELECT * FROM db2.tm_calls() ORDER BY ALL;
+----
+42
+84
+
+query I
+SELECT db2.sm_type('happy');
+----
+happy
+
+query I
+SELECT db2.sm_scoped('happy'::db2.mood);
+----
+happy
+
+query I
+SELECT db2.sm_lambda(['A']);
+----
+[a]
+
+query I
+SELECT db2.sm_lambda_pick([1]);
+----
+[a!]
+
+query I
+SELECT * FROM db2.tm_method();
+----
+a
+
+query I
+SELECT db2.sm_lambda_scoped(['a']);
+----
+[a?]
+
+# the bodies that are stored as written name the old alias
+statement error
+SELECT * FROM db2.tm_colref();
+----
+does not exist
+
+statement error
+SELECT * FROM db2.tm_exclude();
+----
+does not exist
+
+statement error
+SELECT * FROM db2.tm_nested();
+----
+does not exist
+
+# another database under the old alias is not read
+statement ok
+ATTACH '{TEST_DIR}/macro_catalog_alias_other.db' AS db1;
+
+statement ok
+CREATE TABLE db1.t(i INTEGER);
+
+statement ok
+INSERT INTO db1.t VALUES (7);
+
+query I
+SELECT * FROM db2.tm_base();
+----
+42
+
+query I
+SELECT db2.sm_subquery(1);
+----
+43
+
+# an argument is looked up where the macro is called
+query I
+SELECT db2.sm_subquery((SELECT i FROM main.t));
+----
+43
+
+# a name without a schema is looked up where the macro is called
+statement ok
+CREATE MACRO db2.tm_plain() AS TABLE SELECT * FROM t;
+
+query I
+SELECT * FROM db2.tm_plain();
+----
+1
+
+statement ok
+USE db2;
+
+query I
+SELECT * FROM tm_plain();
+----
+42
+
+statement ok
+USE memory;
+
+# a name with a schema that the database of the macro does not have is looked up where the macro is called
+statement ok
+CREATE TABLE only_here(i INTEGER);
+
+statement ok
+INSERT INTO only_here VALUES (5);
+
+statement ok
+CREATE MACRO db2.tm_caller() AS TABLE SELECT * FROM main.only_here;
+
+query I
+SELECT * FROM db2.tm_caller();
+----
+5
+
+# a schema that has the name of an attached database keeps the database in the definition
+statement ok
+CREATE SCHEMA db2.db1;
+
+statement ok
+CREATE TABLE db2.db1.t(i INTEGER);
+
+statement ok
+INSERT INTO db2.db1.t VALUES (21);
+
+statement ok
+CREATE MACRO db2.tm_named() AS TABLE SELECT * FROM db2.db1.t;
+
+query I
+SELECT macro_definition FROM duckdb_functions() WHERE database_name='db2' AND function_name='tm_named';
+----
+SELECT * FROM db2.db1.t
+
+query I
+SELECT * FROM db2.tm_named();
+----
+21
+
+# a database that is attached under the name of a stored schema makes the name ambiguous
+statement ok
+ATTACH ':memory:' AS s1;
+
+statement error
+SELECT * FROM db2.s1.tm_schema();
+----
+Ambiguous reference to catalog or schema
+
+
+statement ok
+DETACH s1;
+
+# a temporary macro keeps the names as written
+statement ok
+CREATE TEMPORARY MACRO tm_temp() AS TABLE SELECT * FROM db2.main.t;
+
+query I
+SELECT macro_definition FROM duckdb_functions() WHERE function_name='tm_temp';
+----
+SELECT * FROM db2.main.t
+
+# an engine before v2.1.0 looks every name up where the macro is called, a file it can read keeps the names as written
+statement ok
+ATTACH '{TEST_DIR}/macro_catalog_alias_v2_0.db' AS db_old (STORAGE_VERSION 'v2.0.0');
+
+statement ok
+CREATE TABLE db_old.t(i INTEGER);
+
+statement ok
+INSERT INTO db_old.t VALUES (20);
+
+statement ok
+CREATE MACRO db_old.tm_base() AS TABLE SELECT * FROM db_old.t;
+
+query I
+SELECT macro_definition FROM duckdb_functions() WHERE database_name='db_old' AND function_name='tm_base';
+----
+SELECT * FROM db_old.t
+
+query I
+SELECT * FROM db_old.tm_base();
+----
+20
+
+statement ok
+CREATE MACRO db_old.tm_caller() AS TABLE SELECT * FROM main.t;
+
+query I
+SELECT * FROM db_old.tm_caller();
+----
+1
+
+# an in-memory database keeps its alias and its macros as written
+statement ok
+CREATE MACRO tm_memory() AS TABLE SELECT * FROM memory.main.t;
+
+query I
+SELECT macro_definition FROM duckdb_functions() WHERE database_name='memory' AND function_name='tm_memory';
+----
+SELECT * FROM memory.main.t
+
+# the copy of a macro reads the copy of its database
+statement ok
+ATTACH '{TEST_DIR}/macro_catalog_alias_copy.db' AS db_copy (STORAGE_VERSION 'v2.1.0');
+
+statement ok
+COPY FROM DATABASE db_old TO db_copy;
+
+statement ok
+UPDATE db_copy.t SET i = 30;
+
+query I
+SELECT macro_definition FROM duckdb_functions() WHERE database_name='db_copy' AND function_name='tm_base';
+----
+SELECT * FROM main.t
+
+query I
+SELECT * FROM db_copy.tm_base();
+----
+30
+
+# a copy into a file that older engines read names the database again
+statement ok
+ATTACH '{TEST_DIR}/macro_catalog_alias_copy_v2_0.db' AS db_copy_old (STORAGE_VERSION 'v2.0.0');
+
+statement ok
+COPY FROM DATABASE db_copy TO db_copy_old;
+
+statement ok
+UPDATE db_copy_old.t SET i = 40;
+
+query I
+SELECT macro_definition FROM duckdb_functions() WHERE database_name='db_copy_old' AND function_name='tm_base';
+----
+SELECT * FROM db_copy_old.main.t
+
+query I
+SELECT * FROM db_copy_old.tm_base();
+----
+40

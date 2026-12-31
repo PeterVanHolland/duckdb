@@ -18,6 +18,7 @@
 #include "duckdb/parser/parsed_expression_iterator.hpp"
 #include "duckdb/planner/expression_binder.hpp"
 #include "duckdb/parser/expression/lambda_expression.hpp"
+#include "duckdb/planner/macro_database_qualifier.hpp"
 
 namespace duckdb {
 
@@ -212,6 +213,8 @@ MacroFunction &ExpressionBinder::UnfoldMacroExpression(const FunctionExpression 
 	    MacroFunction::CreateDummyBinding(macro_def, macro_func.name, positional_arguments, named_arguments);
 
 	auto macro_body = macro_def.expression->Copy();
+	MacroDatabaseQualifier database_qualifier(binder, macro_func.ParentCatalog());
+	database_qualifier.AddDatabase(*macro_body);
 	// Select the aggregate from the original body. Qualification can move its owning slot.
 	vector<reference<FunctionExpression>> aggregate_exprs;
 	if (window) {

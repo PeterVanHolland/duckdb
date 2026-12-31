@@ -14,6 +14,7 @@
 #include "duckdb/catalog/catalog_entry/table_macro_catalog_entry.hpp"
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/function/table_macro_function.hpp"
+#include "duckdb/planner/macro_database_qualifier.hpp"
 
 namespace duckdb {
 
@@ -43,6 +44,8 @@ unique_ptr<QueryNode> Binder::BindTableMacro(FunctionExpression &function, Table
 	vector<identifier_set_t> lambda_params;
 
 	auto node = macro_def.Cast<TableMacroFunction>().query_node->Copy();
+	MacroDatabaseQualifier database_qualifier(*this, macro_func.ParentCatalog());
+	database_qualifier.AddDatabase(*node);
 	eb.ReplaceMacroParameters(*node, lambda_params);
 
 	return node;

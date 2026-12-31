@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include "duckdb/common/identifier.hpp"
 #include "duckdb/parser/parsed_expression.hpp"
 #include "duckdb/parser/tokens.hpp"
 
@@ -63,6 +64,11 @@ public:
 	                                 const std::function<void(const ParsedExpression &child)> &callback);
 	static void VisitExpressionClassMutable(ParsedExpression &expr, ExpressionClass expr_class,
 	                                        const std::function<void(ParsedExpression &child)> &callback);
+	//! Visit the arguments, the filter and the order of a lambda function. The parameters of a lambda are the last
+	//! entry of lambda_params while its body is visited
+	static void
+	EnumerateLambdaFunctionChildren(FunctionExpression &function, vector<identifier_set_t> &lambda_params,
+	                                const std::function<void(unique_ptr<ParsedExpression> &child)> &callback);
 
 	template <class T>
 	static void VisitExpressionMutable(ParsedExpression &expr, const std::function<void(T &child)> &callback) {

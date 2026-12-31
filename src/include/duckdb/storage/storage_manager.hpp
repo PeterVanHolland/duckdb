@@ -191,6 +191,10 @@ public:
 	void CheckScopedMacrosAreSupported(const CreateInfo &info) const;
 	//! Throws the error for an empty name in a stored expression this version cannot store
 	void ThrowEmptyMemberNamesNotSupported() const;
+	//! The storage version from which a macro is stored without the alias of its database
+	static constexpr StorageVersion MACRO_DATABASE_VERSION_ADDED = StorageVersion::V2_1_0;
+	//! Whether the macros of this database are stored as written
+	bool StoresMacroDatabase() const;
 	//! The storage version from which a stored query can hold a LIMIT BY, which older engines cannot deserialize
 	static constexpr StorageVersion LIMIT_BY_VERSION_ADDED = StorageVersion::V2_1_0;
 	//! Throws when the view, macro or trigger to create stores a query with a LIMIT BY this version cannot store
