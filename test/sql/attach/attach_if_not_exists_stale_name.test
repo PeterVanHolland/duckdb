@@ -1,0 +1,130 @@
+# name: test/sql/attach/attach_if_not_exists_stale_name.test
+# description: ATTACH IF NOT EXISTS under a name that a read-only alias of the file no longer has
+# group: [attach]
+
+# an attach that waits for a name that is gone fails the test
+set query_timeout 10
+
+statement ok
+ATTACH '{TEST_DIR}/attach_stale_name.db' AS setup
+
+statement ok
+CREATE TABLE setup.t(i INTEGER)
+
+statement ok
+DETACH setup
+
+statement ok
+ATTACH '{TEST_DIR}/attach_stale_name.db' AS meta (READ_ONLY)
+
+statement ok
+ATTACH '{TEST_DIR}/attach_stale_name.db' AS x (READ_ONLY)
+
+# a detached name, while two other aliases are attached
+statement ok
+DETACH meta
+
+statement ok
+ATTACH '{TEST_DIR}/attach_stale_name.db' AS reader (READ_ONLY)
+
+statement ok
+ATTACH IF NOT EXISTS '{TEST_DIR}/attach_stale_name.db' AS meta (READ_ONLY)
+
+# the name of an attach that failed
+statement error
+ATTACH '{TEST_DIR}/attach_stale_name.db' AS failed (READ_ONLY, ENCRYPTION_KEY 'key')
+----
+is not encrypted
+
+statement ok
+ATTACH IF NOT EXISTS '{TEST_DIR}/attach_stale_name.db' AS failed (READ_ONLY)
+
+# the old name of a renamed alias
+statement ok
+ALTER DATABASE failed SET ALIAS TO renamed
+
+statement ok
+ATTACH IF NOT EXISTS '{TEST_DIR}/attach_stale_name.db' AS failed (READ_ONLY)
+
+# the name of an attach that was rolled back while another transaction uses the database
+statement ok con1
+BEGIN
+
+statement ok con1
+ATTACH '{TEST_DIR}/attach_stale_name.db' AS rolled (READ_ONLY)
+
+statement ok con2
+BEGIN
+
+query I con2
+SELECT count(*) FROM rolled.t
+----
+0
+
+statement ok con1
+ROLLBACK
+
+statement ok con1
+ATTACH IF NOT EXISTS '{TEST_DIR}/attach_stale_name.db' AS rolled (READ_ONLY)
+
+# the name of a hidden alias that was detached while another transaction uses the database
+statement ok
+ATTACH '{TEST_DIR}/attach_stale_name.db' AS concealed (READ_ONLY, HIDDEN)
+
+query I con2
+SELECT count(*) FROM concealed.t
+----
+0
+
+statement ok
+DETACH concealed
+
+statement ok
+ATTACH IF NOT EXISTS '{TEST_DIR}/attach_stale_name.db' AS concealed (READ_ONLY, HIDDEN)
+
+statement ok con2
+ROLLBACK
+
+statement ok
+DETACH concealed
+
+query I
+SELECT string_agg(database_name, ',' ORDER BY database_name) FROM duckdb_databases()
+WHERE database_name IN ('failed', 'meta', 'reader', 'renamed', 'rolled', 'x')
+----
+failed,meta,reader,renamed,rolled,x
+
+statement ok
+DETACH failed
+
+statement ok
+DETACH meta
+
+statement ok
+DETACH reader
+
+statement ok
+DETACH renamed
+
+statement ok
+DETACH rolled
+
+# a conflicting attach names the alias that is left
+statement error
+ATTACH '{TEST_DIR}/attach_stale_name.db' AS w
+----
+is already attached by database "x"
+
+statement error
+ATTACH IF NOT EXISTS '{TEST_DIR}/attach_stale_name.db' AS meta
+----
+is already attached by database "x"
+
+statement ok
+DETACH x
+
+statement ok
+ATTACH IF NOT EXISTS '{TEST_DIR}/attach_stale_name.db' AS meta
+
+statement ok
+INSERT INTO meta.t VALUES (1)
