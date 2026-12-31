@@ -1,0 +1,40 @@
+# name: test/sql/copy/csv/rejects/csv_rejects_row_errors_behind_range_end.test
+# description: Every error of a row that a scanner finishes behind its scan range is recorded
+# group: [rejects]
+
+require skip_reload
+
+# scan ranges of 1024 bytes, the bad row covers the start of the second range and then the start of the second buffer
+foreach rows 168 679
+
+loop pad 5 9
+
+statement ok
+COPY (SELECT ('12;45' || repeat('6', {pad}) || chr(10) || repeat('12;45' || chr(10), {rows}) || '1;"aa"x;3;4' ||
+	chr(10) || repeat('67;89' || chr(10), 200))::BLOB) TO '{TEST_DIR}/row_errors_range_end.csv' (FORMAT BLOB);
+
+query I
+SELECT count(*) - {rows} FROM read_csv('{TEST_DIR}/row_errors_range_end.csv', auto_detect = false, header = false,
+	delim = ';', new_line = '\n', quote = '"', escape = '"', columns = {'a': 'VARCHAR', 'b': 'VARCHAR'},
+	buffer_size = 4096, max_line_size = 64, store_rejects = true);
+----
+201
+
+query IIIIII
+SELECT line - {rows}, line_byte_position - {pad} - 6 * {rows}, byte_position - {pad} - 6 * {rows}, column_idx,
+	error_type, csv_line
+FROM reject_errors ORDER BY ALL;
+----
+2	7	9	2	UNQUOTED VALUE	1;"aa"x;3;4
+2	7	14	3	TOO MANY COLUMNS	1;"aa"x;3;4
+2	7	16	4	TOO MANY COLUMNS	1;"aa"x;3;4
+
+statement ok
+DROP TABLE reject_scans;
+
+statement ok
+DROP TABLE reject_errors;
+
+endloop
+
+endloop
