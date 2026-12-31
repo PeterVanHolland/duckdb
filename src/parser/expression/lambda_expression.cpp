@@ -4,8 +4,20 @@
 #include "duckdb/common/serializer/deserializer.hpp"
 #include "duckdb/common/serializer/serializer.hpp"
 #include "duckdb/common/types/hash.hpp"
+#include "duckdb/common/string_util.hpp"
 #include "duckdb/parser/expression/columnref_expression.hpp"
+#include "duckdb/function/scalar_macro_function.hpp"
+#include "duckdb/function/table_macro_function.hpp"
+#include "duckdb/parser/constraints/check_constraint.hpp"
+#include "duckdb/parser/expression/constant_expression.hpp"
 #include "duckdb/parser/expression/function_expression.hpp"
+#include "duckdb/parser/expression/subquery_expression.hpp"
+#include "duckdb/parser/parsed_data/alter_table_info.hpp"
+#include "duckdb/parser/parsed_data/create_macro_info.hpp"
+#include "duckdb/parser/parsed_data/create_table_info.hpp"
+#include "duckdb/parser/parsed_data/create_view_info.hpp"
+#include "duckdb/parser/parsed_expression_iterator.hpp"
+#include "duckdb/parser/statement/select_statement.hpp"
 #include "duckdb/main/attached_database.hpp"
 #include "duckdb/storage/storage_manager.hpp"
 
@@ -82,6 +94,176 @@ bool LambdaExpression::IsLambdaParameter(const vector<identifier_set_t> &lambda_
 		}
 	}
 	return false;
+}
+
+static bool IsDoubleArrow(const ParsedExpression &expr) {
+	if (expr.GetExpressionClass() != ExpressionClass::FUNCTION) {
+		return false;
+	}
+	auto &function = expr.Cast<FunctionExpression>();
+	return function.IsOperator() && function.FunctionName() == "->>" && function.GetArguments().size() == 2;
+}
+
+//! Whether left ->> right fails or gives NULL for every row, left is then the key or index of an arrow chain
+static bool IsArrowChainOperand(const ParsedExpression &left, const ParsedExpression &right) {
+	if (left.GetExpressionClass() != ExpressionClass::CONSTANT) {
+		return false;
+	}
+	auto &key = left.Cast<ConstantExpression>().GetLiteral();
+	int64_t index;
+	if (key.kind != LiteralKind::STRING) {
+		// ->> does not bind with an integer literal at its left, a larger number is a JSON scalar
+		return key.TryGetInt64(index);
+	}
+	if (!StringUtil::ValidateJSON(key.text.c_str(), key.text.size()).empty()) {
+		return true;
+	}
+	auto first = key.text[key.text.find_first_not_of(" \t\n\r")];
+	if (first == '{' || first == '[' || right.GetExpressionClass() != ExpressionClass::CONSTANT) {
+		return false;
+	}
+	// a JSON scalar has no members, a path in the syntax of JSON can give the scalar itself or a list
+	auto &path = right.Cast<ConstantExpression>().GetLiteral();
+	if (path.kind != LiteralKind::STRING) {
+		return path.TryGetInt64(index);
+	}
+	return !path.text.empty() && path.text[0] != '$' && path.text[0] != '/';
+}
+
+//! Whether right is b ->> c with a b that the ->> gets no value from
+static bool IsStoredChainOperand(const ParsedExpression &right) {
+	if (!IsDoubleArrow(right)) {
+		return false;
+	}
+	reference<const ParsedExpression> operand = right;
+	optional_ptr<const ParsedExpression> path;
+	while (IsDoubleArrow(operand.get())) {
+		auto &arguments = operand.get().Cast<FunctionExpression>().GetArguments();
+		path = arguments[1].GetExpression();
+		operand = arguments[0].GetExpression();
+	}
+	return IsArrowChainOperand(operand.get(), *path);
+}
+
+unique_ptr<ParsedExpression> LambdaExpression::RestoreStoredChain() const {
+	D_ASSERT(stored_chain);
+	auto chain = Right().Copy();
+	reference<unique_ptr<ParsedExpression>> operand = chain;
+	while (IsDoubleArrow(*operand.get())) {
+		operand = operand.get()->Cast<FunctionExpression>().GetArgumentsMutable()[0].GetExpressionMutable();
+	}
+	operand.get() = make_uniq<LambdaExpression>(Left().Copy(), std::move(operand.get()));
+	return chain;
+}
+
+void LambdaExpression::MarkStoredChains(ParsedExpression &root) {
+	// a work list instead of recursion, the expression tree is user data
+	vector<reference<ParsedExpression>> work;
+	work.emplace_back(root);
+	while (!work.empty()) {
+		auto &current = work.back().get();
+		work.pop_back();
+		if (current.GetExpressionClass() == ExpressionClass::LAMBDA) {
+			auto &arrow = current.Cast<LambdaExpression>();
+			arrow.stored_chain = arrow.syntax_type != LambdaSyntaxType::LAMBDA_KEYWORD && arrow.expr &&
+			                     IsStoredChainOperand(*arrow.expr);
+		} else if (current.GetExpressionClass() == ExpressionClass::SUBQUERY) {
+			auto &subquery = current.Cast<SubqueryExpression>().SubqueryMutable();
+			if (subquery && subquery->node) {
+				MarkStoredChains(*subquery->node);
+			}
+		}
+		ParsedExpressionIterator::EnumerateChildren(current,
+		                                            [&](ParsedExpression &child) { work.emplace_back(child); });
+	}
+}
+
+void LambdaExpression::MarkStoredChains(QueryNode &node) {
+	ParsedExpressionIterator::EnumerateAllQueryNodeChildren(
+	    node, [](unique_ptr<ParsedExpression> &child) { MarkStoredChains(*child); });
+}
+
+void LambdaExpression::MarkStoredChains(ParseInfo &info) {
+	auto mark_default = [](ColumnDefinition &column) {
+		if (column.HasDefaultValue()) {
+			MarkStoredChains(column.DefaultValueMutable());
+		}
+	};
+	if (info.info_type == ParseInfoType::ALTER_INFO) {
+		auto &alter = info.Cast<AlterInfo>();
+		if (alter.type != AlterType::ALTER_TABLE) {
+			return;
+		}
+		auto &alter_table = alter.Cast<AlterTableInfo>();
+		optional_ptr<ParsedExpression> expression;
+		switch (alter_table.alter_table_type) {
+		case AlterTableType::SET_DEFAULT:
+			expression = alter_table.Cast<SetDefaultInfo>().expression.get();
+			break;
+		case AlterTableType::ALTER_COLUMN_TYPE:
+			expression = alter_table.Cast<ChangeColumnTypeInfo>().expression.get();
+			break;
+		case AlterTableType::ADD_COLUMN:
+			mark_default(alter_table.Cast<AddColumnInfo>().new_column);
+			break;
+		case AlterTableType::ADD_FIELD:
+			mark_default(alter_table.Cast<AddFieldInfo>().new_field);
+			break;
+		default:
+			break;
+		}
+		if (expression) {
+			MarkStoredChains(*expression);
+		}
+		return;
+	}
+	if (info.info_type != ParseInfoType::CREATE_INFO) {
+		return;
+	}
+	auto &create = info.Cast<CreateInfo>();
+	switch (create.type) {
+	case CatalogType::VIEW_ENTRY: {
+		auto &query = create.Cast<CreateViewInfo>().query;
+		if (query && query->node) {
+			MarkStoredChains(*query->node);
+		}
+		break;
+	}
+	case CatalogType::MACRO_ENTRY:
+	case CatalogType::TABLE_MACRO_ENTRY:
+		for (auto &macro : create.Cast<CreateMacroInfo>().macros) {
+			if (!macro) {
+				continue;
+			}
+			if (macro->type == MacroType::SCALAR_MACRO) {
+				auto &body = macro->Cast<ScalarMacroFunction>().expression;
+				if (body) {
+					MarkStoredChains(*body);
+				}
+			} else {
+				auto &body = macro->Cast<TableMacroFunction>().query_node;
+				if (body) {
+					MarkStoredChains(*body);
+				}
+			}
+		}
+		break;
+	case CatalogType::TABLE_ENTRY: {
+		auto &table = create.Cast<CreateTableInfo>();
+		for (auto &column : table.columns.Logical()) {
+			mark_default(table.columns.GetColumnMutable(column.Logical()));
+		}
+		for (auto &constraint : table.constraints) {
+			if (constraint && constraint->type == ConstraintType::CHECK &&
+			    constraint->Cast<CheckConstraint>().expression) {
+				MarkStoredChains(*constraint->Cast<CheckConstraint>().expression);
+			}
+		}
+		break;
+	}
+	default:
+		break;
+	}
 }
 
 void LambdaExpression::FinalizeDeserialization(Deserializer &deserializer) {

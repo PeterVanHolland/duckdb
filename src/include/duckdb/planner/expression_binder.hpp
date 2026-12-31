@@ -349,6 +349,8 @@ protected:
 
 	//! Look up the function a call refers to. A call that resolves to a different form is returned in `qualified`.
 	CatalogEntry &BindFunction(const FunctionExpression &function, unique_ptr<FunctionExpression> &qualified);
+	//! Whether the call resolves to a scalar function, looked up in the scope that the bind of the call uses
+	bool BindsScalarFunction(const FunctionExpression &function);
 
 protected:
 	virtual BindResult BindGroupingFunction(const OperatorExpression &op, idx_t depth);

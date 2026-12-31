@@ -1,0 +1,334 @@
+# name: test/sql/storage/bc/test_json_arrow_chain_v2_0.test
+# description: JSON arrow chains that v2.0.0 stored as a -> (b ->> c) are read as the chain
+# group: [bc]
+
+require json
+
+# The database is written with a vector size of 2048.
+require vector_size 2048
+
+# data/storage/json_arrow_chain_v2_0_0.db.gz was written by DuckDB v2.0.0, which parsed j->'a'->>'b' as
+# j -> ('a' ->> 'b'), stored that and turned it into the chain when it bound it
+unzip data/storage/json_arrow_chain_v2_0_0.db.gz {TEST_DIR}/json_arrow_chain_v2_0_0.db
+
+statement ok
+ATTACH '{TEST_DIR}/json_arrow_chain_v2_0_0.db' AS old
+
+# the table macro of the file names its table without the database
+statement ok
+SET search_path = 'old.main'
+
+query I
+SELECT sql FROM duckdb_views() WHERE database_name = 'old' AND view_name = 'v_key'
+----
+CREATE VIEW v_key AS SELECT k, (j -> ('a' ->> 'b')) AS x FROM o;
+
+# a key that is no JSON, a key that is a JSON scalar, an index and two ->> operators
+query ITTTT
+SELECT k, x, (SELECT x FROM v_json_key WHERE k = v.k), (SELECT x FROM v_index WHERE k = v.k),
+       (SELECT x FROM v_two WHERE k = v.k)
+FROM v_key v ORDER BY k
+----
+1	x1	10	p	deep
+2	x2	20	q	deep
+
+# a column without an alias keeps the name that v2.0.0 gave it, v_outer reads it by that name
+query IT
+SELECT k, x FROM v_outer ORDER BY k
+----
+1	x1
+2	x2
+
+# in the body of a lambda
+query IT
+SELECT k, x FROM v_lambda ORDER BY k
+----
+1	[x1]
+2	[x2]
+
+query ITT
+SELECT k, total2024(j), (SELECT x FROM keys() WHERE k = o.k) FROM o ORDER BY k
+----
+1	10	x1
+2	20	x2
+
+query I
+SELECT count(*) FROM o WHERE total2024(j) IS NULL
+----
+0
+
+# what the ->> can extract from stays its operand, here a JSON object and a column
+query TT
+SELECT (SELECT x FROM v_object WHERE k = 1), (SELECT x FROM v_column WHERE k = 1)
+----
+{"b":"x1"}	{"b":"x1"}
+
+# a default and a CHECK constraint
+statement ok
+INSERT INTO d (k) VALUES (1)
+
+query IT
+SELECT k, x FROM d
+----
+1	dflt
+
+statement ok
+INSERT INTO c VALUES (1, '{"a": {"b": "c1"}}')
+
+statement error
+INSERT INTO c VALUES (2, '{"a": {}}')
+----
+CHECK constraint failed
+
+# a statement keeps its parentheses
+statement error
+SELECT j -> ('a' ->> 'b') FROM o
+----
+Malformed JSON
+
+# and is not the chain that the macro stored, which the chain of a statement is
+statement error
+SELECT total2024(j) FROM o GROUP BY j -> ('2024' ->> 'total')
+----
+must appear in the GROUP BY clause
+
+query T
+SELECT total2024(j) FROM o GROUP BY j -> '2024' ->> 'total' ORDER BY 1
+----
+10
+20
+
+# a checkpoint writes the expressions back as they were stored
+statement ok
+CHECKPOINT old
+
+statement ok
+RESET search_path
+
+statement ok
+DETACH old
+
+statement ok
+ATTACH '{TEST_DIR}/json_arrow_chain_v2_0_0.db' AS old
+
+query ITT
+SELECT k, x, old.main.total2024((SELECT j FROM old.o WHERE k = v.k)) FROM old.v_key v ORDER BY k
+----
+1	x1	10
+2	x2	20
+
+query I
+SELECT sql FROM duckdb_views() WHERE database_name = 'old' AND view_name = 'v_key'
+----
+CREATE VIEW v_key AS SELECT k, (j -> ('a' ->> 'b')) AS x FROM o;
+
+statement ok
+DETACH old
+
+# data/storage/json_arrow_chain_wal_v2_0_0.db.gz and .db.wal.gz were written by DuckDB v2.0.0 and checkpointed with
+# the table o only. The write-ahead log holds a view, two macros, a table with a default and a CHECK constraint, and
+# a table with a row that got a default, a column, a struct field and a column type with ALTER TABLE
+unzip data/storage/json_arrow_chain_wal_v2_0_0.db.gz {TEST_DIR}/json_arrow_chain_wal.db
+
+unzip data/storage/json_arrow_chain_wal_v2_0_0.db.wal.gz {TEST_DIR}/json_arrow_chain_wal.db.wal
+
+statement ok
+ATTACH '{TEST_DIR}/json_arrow_chain_wal.db' AS wal
+
+statement ok
+SET search_path = 'wal.main'
+
+query ITTT
+SELECT k, x, total2024((SELECT j FROM o WHERE k = v.k)), (SELECT x FROM keys() WHERE k = v.k) FROM v_key v ORDER BY k
+----
+1	x1	10	x1
+2	x2	20	x2
+
+statement ok
+INSERT INTO d (k) VALUES (1)
+
+query IT
+SELECT k, x FROM d
+----
+1	dflt
+
+# the row that the table had when it was altered and a new one
+statement ok
+INSERT INTO a (k) VALUES (1)
+
+query ITTTT
+SELECT k, x, s, j, y FROM a ORDER BY k
+----
+0	old	{'f': 0, 'g': field}	changed	added
+1	set	NULL	NULL	added
+
+statement ok
+RESET search_path
+
+statement ok
+DETACH wal
+
+# a statement with these parentheses stores the same expression, the cases that the ->> has no value for are
+# the chain once they are read from the file
+statement ok
+ATTACH '{TEST_DIR}/json_arrow_chain_typed.db' AS typed
+
+statement ok
+CREATE TABLE typed.o AS
+SELECT 1 AS k, JSON '{"key": "a", "root": "$"}' AS m,
+       JSON '{"a": {"b": "x1"}, "2024": {"total": 10}, "7": ["first"], "arr": [{"n": "p"}],
+              "s": {"t": "{\"u\": \"deep\"}"}}' AS j
+
+# a JSON scalar in front of a key and of an index, a path in a longer chain inside a subquery, two ->> operators,
+# an empty key in a function call and the path of the root
+statement ok
+CREATE VIEW typed.v_chain AS
+SELECT j -> ('2024' ->> 'total') AS x, j -> ('7' ->> 0) AS i, j -> (('2024' ->> 'total') ->> '$') AS t,
+       (SELECT max(i.j -> 'arr' -> ('$[0]' ->> 'n')) FROM typed.o i) AS n, j -> (('s' ->> 't') ->> 'u') AS u,
+       coalesce(j -> ('' ->> 'b'), 'none') AS e, j -> ('a' ->> '$') AS r
+FROM typed.o
+
+# what the ->> can extract from stays its operand, as does the operand of another operator and of the function ->>
+statement ok
+CREATE VIEW typed.v_kept AS
+SELECT j -> ('{"p": "a"}' ->> 'p') AS obj, j -> (' ["a"]' ->> 0) AS arr, j -> (m ->> 'key') AS col,
+       j -> (1.5 ->> 'b') AS num, j -> ('' || 'a') AS cat, j -> "->>"('2024', 'total') AS fun,
+       list_transform([1], lambda e: '7' ->> 'x') AS lam
+FROM typed.o
+
+# a JSON scalar is its own root, and a path in the syntax of JSON can give it or a list
+statement ok
+CREATE VIEW typed.v_scalar AS
+SELECT j -> ('"a"' ->> '$') AS str, j -> ('"a"' ->> '') AS emp, j -> ('"a"' ->> (m ->> 'root')) AS dyn,
+       j -> ('7' ->> '$[*]') AS wld, typeof(j -> ('7' ->> '/0')) AS ptr, typeof(j -> ('7' ->> NULL)) AS nul,
+       typeof(j -> (340282366920938463463374607431768211456 ->> '$')) AS big
+FROM typed.o
+
+# a default, used with the keyword DEFAULT in a statement that has a macro named like the operator
+statement ok
+CREATE TABLE typed.d (k INTEGER,
+                      x VARCHAR DEFAULT (CAST(JSON '{"2024": {"total": 7}}' -> ('2024' ->> 'total') AS VARCHAR)))
+
+# the keys of an index were computed from the expression as it is written, also where a macro holds it
+statement ok
+CREATE MACRO typed.total(j) AS j -> ('2024' ->> 'total')
+
+statement ok
+CREATE UNIQUE INDEX ix ON typed.o ((coalesce(CAST(j -> ('2024' ->> 'total') AS VARCHAR), CAST(k AS VARCHAR))))
+
+statement ok
+CREATE TABLE typed.p AS SELECT * FROM typed.o
+
+statement ok
+CREATE UNIQUE INDEX ix_macro ON typed.p ((coalesce(CAST(typed.main.total(j) AS VARCHAR), CAST(k AS VARCHAR))))
+
+statement ok
+DETACH typed
+
+statement ok
+ATTACH '{TEST_DIR}/json_arrow_chain_typed.db' AS typed
+
+query TTTTTTT
+SELECT x, i, t, n, u, e, r FROM typed.v_chain
+----
+10	first	10	p	deep	none	{"b":"x1"}
+
+query TTTTTTT
+SELECT obj, arr, col, num, cat, fun, lam FROM typed.v_kept
+----
+{"b":"x1"}	{"b":"x1"}	{"b":"x1"}	NULL	{"b":"x1"}	NULL	[NULL]
+
+query TTTTTTT
+SELECT str, emp, dyn, wld, ptr, nul, big FROM typed.v_scalar
+----
+{"b":"x1"}	{"b":"x1"}	{"b":"x1"}	[]	JSON	JSON	JSON
+
+statement ok
+WITH MACRO "->>"(a, b) AS 'unused' INSERT INTO typed.d VALUES (1, DEFAULT)
+
+query IT
+SELECT k, x FROM typed.d
+----
+1	7
+
+statement error
+INSERT INTO typed.o SELECT * FROM typed.o
+----
+Duplicate key
+
+statement error
+INSERT INTO typed.p SELECT * FROM typed.p
+----
+Duplicate key
+
+statement ok
+DETACH typed
+
+# DuckDB v2.0.0 has no triggers, the body of a trigger is bound as it is written. A lambda with the keyword is no
+# chain and equals the lambda of a statement, a storage version before v1.3.0 stores it as an arrow
+statement ok
+ATTACH '{TEST_DIR}/json_arrow_chain_newer.db' AS newer (STORAGE_VERSION 'v2.0.0')
+
+statement ok
+CREATE TABLE newer.t (k INTEGER)
+
+statement ok
+CREATE TABLE newer.cache (key VARCHAR)
+
+statement ok
+CREATE TRIGGER fill AFTER INSERT ON newer.t REFERENCING NEW TABLE AS new_rows FOR EACH STATEMENT
+INSERT INTO newer.cache
+SELECT coalesce(CAST(JSON '{"2024": {"total": 7}}' -> ('2024' ->> 'total') AS VARCHAR), 'written') FROM new_rows
+
+statement ok
+CREATE MACRO newer.keyword(l) AS list_transform(l, lambda e: '7' ->> 'x')
+
+statement ok
+DETACH newer
+
+statement ok
+ATTACH '{TEST_DIR}/json_arrow_chain_newer.db' AS newer
+
+statement ok
+INSERT INTO newer.t VALUES (1)
+
+query TT
+SELECT key, newer.main.keyword([k]) FROM newer.cache, newer.t GROUP BY key, list_transform([k], lambda e: '7' ->> 'x')
+----
+written	[NULL]
+
+statement ok
+DETACH newer
+
+# a macro with the name of the operator can give a value, with one parameter it is the prefix operator ->>
+statement ok
+ATTACH '{TEST_DIR}/json_arrow_chain_macro.db' AS named
+
+statement ok
+SET search_path = 'named.main'
+
+statement ok
+CREATE MACRO "->>"(x, y) AS 'a', (path) AS 'a'
+
+statement ok
+CREATE VIEW v_macro AS SELECT JSON '{"a": 42}' -> ('b' ->> 'c') AS x, JSON '{"a": 42}' -> (->> 'p') AS y
+
+statement ok
+RESET search_path
+
+statement ok
+DETACH named
+
+statement ok
+ATTACH '{TEST_DIR}/json_arrow_chain_macro.db' AS named
+
+statement ok
+SET search_path = 'named.main'
+
+query TT
+SELECT x, y FROM v_macro
+----
+42	42
+
+statement ok
+RESET search_path

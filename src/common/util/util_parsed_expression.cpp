@@ -740,12 +740,16 @@ bool LambdaExpression::Equals(const ParsedExpression &other) const {
 	if (!ParsedExpression::Equals(expr, other_p.expr)) {
 		return false;
 	}
+	if (stored_chain != other_p.stored_chain) {
+		return false;
+	}
 	return true;
 }
 
 
 unique_ptr<ParsedExpression> LambdaExpression::Copy() const {
 	auto copy = duckdb::unique_ptr<LambdaExpression>(new LambdaExpression());
+	copy->stored_chain = stored_chain;
 	copy->lhs = lhs ? lhs->Copy() : nullptr;
 	copy->expr = expr ? expr->Copy() : nullptr;
 	copy->syntax_type = syntax_type;

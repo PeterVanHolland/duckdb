@@ -26,6 +26,7 @@
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/settings/debug.hpp"
 #include "duckdb/parser/constraints/unique_constraint.hpp"
+#include "duckdb/parser/expression/lambda_expression.hpp"
 #include "duckdb/parser/parsed_data/create_schema_info.hpp"
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/planner/parsed_data/bound_create_table_info.hpp"
@@ -561,6 +562,7 @@ static unique_ptr<CreateInfo> ReadCreateInfo(Deserializer &deserializer, Catalog
 			                              CatalogTypeToString(dependency.entry.type));
 		}
 	}
+	LambdaExpression::MarkStoredChains(*info);
 	return info;
 }
 

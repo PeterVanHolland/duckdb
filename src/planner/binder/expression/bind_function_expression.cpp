@@ -315,6 +315,12 @@ struct CatalogOwnedBindingGuard {
 
 } // namespace
 
+bool ExpressionBinder::BindsScalarFunction(const FunctionExpression &function) {
+	CatalogOwnedBindingGuard catalog_owned_guard(binder, function.IsCatalogOwned());
+	unique_ptr<FunctionExpression> qualified;
+	return BindFunction(function, qualified).type == CatalogType::SCALAR_FUNCTION_ENTRY;
+}
+
 BindResult ExpressionBinder::BindExpression(const FunctionExpression &function_p, idx_t depth) {
 	// the call, its arguments and the macro it may expand to are bound without the WITH clause macros
 	CatalogOwnedBindingGuard catalog_owned_guard(binder, function_p.IsCatalogOwned());

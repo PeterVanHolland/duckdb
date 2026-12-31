@@ -15,6 +15,9 @@
 
 namespace duckdb {
 
+class QueryNode;
+struct ParseInfo;
+
 enum class LambdaSyntaxType : uint8_t { SINGLE_ARROW_STORAGE = 0, SINGLE_ARROW = 1, LAMBDA_KEYWORD = 2 };
 
 //! DuckDB 1.3. introduced a new lambda syntax: lambda x, y: x + y.
@@ -48,6 +51,17 @@ public:
 		return expr;
 	}
 
+	//! Whether this is a -> (b ->> c) of a database file with a b that ->> gets no value from, which is how
+	//! DuckDB 2.0.0 stored the chain a -> b ->> c
+	bool IsStoredChain() const {
+		return stored_chain;
+	}
+	//! Marks such arrows in an info read from a database file or its write-ahead log, in what DuckDB 2.0.0 could
+	//! store there, a view, a macro, a default, a CHECK constraint and the conversion of a column type change
+	static void MarkStoredChains(ParseInfo &info);
+	//! Returns the chain (a -> b) ->> c of a stored a -> (b ->> c)
+	unique_ptr<ParsedExpression> RestoreStoredChain() const;
+
 	//! Returns a vector to the column references in the LHS expression, and fills the error message,
 	//! if the LHS is not a valid lambda parameter list
 	vector<reference<const ParsedExpression>> ExtractColumnRefExpressions(string &error_message) const;
@@ -72,9 +86,14 @@ private:
 	unique_ptr<ParsedExpression> lhs;
 	//! The lambda or JSON expression (RHS)
 	unique_ptr<ParsedExpression> expr;
+	//! Set by MarkStoredChains, not serialized
+	bool stored_chain = false;
 
 private:
 	LambdaExpression();
+
+	static void MarkStoredChains(ParsedExpression &root);
+	static void MarkStoredChains(QueryNode &node);
 };
 
 } // namespace duckdb
