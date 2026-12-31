@@ -29,9 +29,14 @@ public:
 
 public:
 	unique_ptr<CatalogEntry> AlterEntry(CatalogTransaction transaction, AlterInfo &info) override;
+	//! Copies the entry, the copy shares the overloads
+	unique_ptr<TableFunctionCatalogEntry> CopyEntry() const;
 
 private:
 	friend class ExtensionLoader;
 	void FinalizeFunction(TableFunction &function) const;
+	//! A copy of the entry with other overloads, alias and descriptions
+	unique_ptr<TableFunctionCatalogEntry> CopyWith(TableFunctionSet new_functions, Identifier new_alias_of,
+	                                               vector<FunctionDescription> new_descriptions) const;
 };
 } // namespace duckdb

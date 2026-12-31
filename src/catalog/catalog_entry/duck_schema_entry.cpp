@@ -211,7 +211,10 @@ optional_ptr<CatalogEntry> DuckSchemaEntry::CreateTable(CatalogTransaction trans
 }
 
 optional_ptr<CatalogEntry> DuckSchemaEntry::CreateFunction(CatalogTransaction transaction, CreateFunctionInfo &info) {
+	unique_lock<mutex> overload_guard;
 	if (info.on_conflict == OnCreateConflict::ALTER_ON_CONFLICT) {
+		// the overloads are merged into the entry that is found here
+		overload_guard = unique_lock<mutex>(function_overload_lock);
 		// check if the original entry exists
 		auto &catalog_set = GetCatalogSet(info.type);
 		auto current_entry = catalog_set.GetEntry(transaction, info.GetFunctionName());
