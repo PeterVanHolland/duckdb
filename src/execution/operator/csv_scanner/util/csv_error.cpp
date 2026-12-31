@@ -159,6 +159,13 @@ idx_t CSVErrorHandler::GetSize() {
 	return errors.size();
 }
 
+void CSVErrorHandler::RemoveErrorsBehind(idx_t error_count) {
+	lock_guard<mutex> parallel_lock(main_mutex);
+	while (errors.size() > error_count) {
+		errors.pop_back();
+	}
+}
+
 bool IsCSVErrorAcceptedReject(CSVErrorType type) {
 	switch (type) {
 	case CSVErrorType::INVALID_STATE:

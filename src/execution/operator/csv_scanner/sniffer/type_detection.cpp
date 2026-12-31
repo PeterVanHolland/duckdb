@@ -451,6 +451,7 @@ void CSVSniffer::SetUserDefinedDateTimeFormat(CSVStateMachine &candidate) const 
 void CSVSniffer::DetectTypes() {
 	idx_t min_varchar_cols = max_columns_found + 1;
 	idx_t min_errors = NumericLimits<idx_t>::Maximum();
+	optional_ptr<ColumnCountScanner> best_cc;
 	vector<LogicalType> return_types;
 	// check which info candidate leads to the minimum number of non-varchar columns...
 	for (auto &candidate_cc : candidates) {
@@ -498,12 +499,16 @@ void CSVSniffer::DetectTypes() {
 
 		// it's good if the dialect creates more non-varchar columns
 		const bool has_less_varchar_cols = varchar_cols < min_varchar_cols;
+		// quotes do not change the type of text, so quotes that keep every row are good as well
+		const bool prefer_quotes = varchar_cols == min_varchar_cols && candidate_cc->ever_quoted &&
+		                           !best_cc->ever_quoted && candidate_cc->KeepsRows(*best_cc);
 		// but only if we sacrifice < 30% of best_num_cols.
 		const bool acceptable_best_num_cols =
 		    static_cast<double>(info_sql_types_candidates.size()) > static_cast<double>(max_columns_found) * 0.7;
 		const idx_t number_of_errors = candidate->error_handler->GetSize();
 		const bool better_strictness = best_candidate_is_strict ? !candidate->used_unstrictness : true;
-		const bool acceptable_candidate = has_less_varchar_cols && acceptable_best_num_cols && better_strictness;
+		const bool acceptable_candidate =
+		    (has_less_varchar_cols || prefer_quotes) && acceptable_best_num_cols && better_strictness;
 		// If we escaped an unquoted character when strict is false.
 		if (!best_candidate ||
 		    (acceptable_candidate && (!options.ignore_errors.GetValue() || number_of_errors < min_errors))) {
@@ -512,6 +517,7 @@ void CSVSniffer::DetectTypes() {
 			// we have a new best_options candidate
 			best_candidate = std::move(candidate);
 			min_varchar_cols = varchar_cols;
+			best_cc = candidate_cc.get();
 			best_candidate_is_strict = !best_candidate->used_unstrictness;
 			best_sql_types_candidates_per_column_idx = info_sql_types_candidates;
 			for (auto &format_candidate : format_candidates) {
