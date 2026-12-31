@@ -1,0 +1,311 @@
+# name: test/sql/copy/csv/csv_later_file_line_ends.test
+# description: Every CSV file of a list is read with its own line ends when the columns are given
+# group: [csv]
+
+foreach name,line_end,other lf,chr(10),chr(13) crlf,chr(13)||chr(10),chr(10) cr,chr(13),chr(10)
+
+statement ok
+COPY (SELECT replace('id,qty|1,10|2,20|', '|', {line_end})::BLOB) TO '{TEST_DIR}/first_{name}.csv' (FORMAT BLOB);
+
+statement ok
+COPY (SELECT replace('day,qty|3,30|4,40|', '|', {line_end})::BLOB) TO '{TEST_DIR}/later_{name}.csv' (FORMAT BLOB);
+
+statement ok
+COPY (SELECT replace('identifier of the day,qty|3,30|4,40|', '|', {line_end})::BLOB)
+TO '{TEST_DIR}/long_{name}.csv' (FORMAT BLOB);
+
+statement ok
+COPY (SELECT ('5,50' || {line_end})::BLOB) TO '{TEST_DIR}/row_{name}.csv' (FORMAT BLOB);
+
+# a header with another line break behind a backslash in quotes, and one with both line breaks escaped
+statement ok
+COPY (SELECT ('id,"q\x5C' || {other} || 'ty"' || replace('|3,30|4,40|', '|', {line_end}))::BLOB)
+TO '{TEST_DIR}/quoted_{name}.csv' (FORMAT BLOB);
+
+statement ok
+COPY (SELECT replace(concat('i\x5C|d\x5C', {other}, ',qty|3,30|4,40|'), '|', {line_end})::BLOB)
+TO '{TEST_DIR}/escaped_{name}.csv' (FORMAT BLOB);
+
+# an empty line and comments with another line end than the rows, and a first row that is refused
+statement ok
+COPY (SELECT ({other} || replace('3,30|4,40|', '|', {line_end}))::BLOB) TO '{TEST_DIR}/empty_{name}.csv' (FORMAT BLOB);
+
+statement ok
+COPY (SELECT (repeat('# note' || {other}, 3) || replace('day,qty|3,30|4,40|', '|', {line_end}))::BLOB)
+TO '{TEST_DIR}/comments_{name}.csv' (FORMAT BLOB);
+
+statement ok
+COPY (SELECT replace('"3"x,30|4,40|', '|', {line_end})::BLOB) TO '{TEST_DIR}/refused_{name}.csv' (FORMAT BLOB);
+
+# a quote that is left open in the first row, and one more in front of another line break
+statement ok
+COPY (SELECT replace('id,"qty|3,30|4,40|', '|', {line_end})::BLOB) TO '{TEST_DIR}/open_{name}.csv' (FORMAT BLOB);
+
+statement ok
+COPY (SELECT concat(replace('id,"qty|3,30|4,"', '|', {line_end}), {other}, '40"', {line_end})::BLOB)
+TO '{TEST_DIR}/open_twice_{name}.csv' (FORMAT BLOB);
+
+# last rows without a line end, a header behind a comment, an open quote and quotes around another line break
+statement ok
+COPY (SELECT replace('# note|day,qty', '|', {line_end})::BLOB) TO '{TEST_DIR}/no_rows_{name}.csv' (FORMAT BLOB);
+
+statement ok
+COPY (SELECT replace('id,"qty|3,"30', '|', {line_end})::BLOB) TO '{TEST_DIR}/open_end_{name}.csv' (FORMAT BLOB);
+
+statement ok
+COPY (SELECT ('5,"50' || {other} || '"')::BLOB) TO '{TEST_DIR}/single_{name}.csv' (FORMAT BLOB);
+
+# a row with an empty last value and another line break
+statement ok
+COPY (SELECT concat('3,', {other}, '4,50', {line_end})::BLOB) TO '{TEST_DIR}/no_value_{name}.csv' (FORMAT BLOB);
+
+endloop
+
+foreach first lf crlf cr
+
+foreach later lf crlf cr
+
+foreach option header=true skip=1 ignore_errors=true maximum_sample_files=1 new_line=['\n','\r\n','\r']
+
+query II
+SELECT count(*), sum(qty)
+FROM read_csv(['{TEST_DIR}/first_{first}.csv', '{TEST_DIR}/later_{later}.csv'],
+	columns = {'id': 'INTEGER', 'qty': 'INTEGER'}, {option});
+----
+4	100
+
+endloop
+
+# the first row ends at the end of the first buffer or behind some buffers
+foreach file later long
+
+query II
+SELECT count(*), sum(qty)
+FROM read_csv(['{TEST_DIR}/first_{first}.csv', '{TEST_DIR}/{file}_{later}.csv'],
+	columns = {'id': 'INTEGER', 'qty': 'INTEGER'}, header = true, buffer_size = 8, maximum_sample_files = 1);
+----
+4	100
+
+endloop
+
+query II
+SELECT count(*), sum(qty)
+FROM read_csv(['{TEST_DIR}/row_{first}.csv', '{TEST_DIR}/row_{later}.csv'],
+	columns = {'id': 'INTEGER', 'qty': 'INTEGER'}, header = false);
+----
+2	100
+
+query II
+SELECT count(*), sum(qty)
+FROM read_csv(['{TEST_DIR}/row_{first}.csv', '{TEST_DIR}/empty_{later}.csv'],
+	columns = {'id': 'INTEGER', 'qty': 'INTEGER'}, header = false, maximum_sample_files = 1);
+----
+3	120
+
+foreach open_quote,escape error,'"' null_at_line_end,'"' null_at_line_end,'\'
+
+query II
+SELECT count(*), sum(qty)
+FROM read_csv(['{TEST_DIR}/first_{first}.csv', '{TEST_DIR}/quoted_{later}.csv'],
+	columns = {'id': 'INTEGER', 'qty': 'INTEGER'}, header = true, quote = '"', escape = {escape},
+	unterminated_quote = '{open_quote}', maximum_sample_files = 1);
+----
+4	100
+
+endloop
+
+query II
+SELECT count(*), sum(qty)
+FROM read_csv(['{TEST_DIR}/first_{first}.csv', '{TEST_DIR}/escaped_{later}.csv'],
+	columns = {'id': 'INTEGER', 'qty': 'INTEGER'}, header = true, quote = '"', escape = '\', escape_mode = 'anywhere',
+	maximum_sample_files = 1);
+----
+4	100
+
+query II
+SELECT count(*), sum(qty)
+FROM read_csv(['{TEST_DIR}/first_{first}.csv', '{TEST_DIR}/comments_{later}.csv'],
+	columns = {'id': 'INTEGER', 'qty': 'INTEGER'}, header = true, comment = '#', max_line_size = 8,
+	maximum_sample_files = 1);
+----
+4	100
+
+query II
+SELECT count(*), sum(qty)
+FROM read_csv(['{TEST_DIR}/first_{first}.csv', '{TEST_DIR}/no_rows_{later}.csv'],
+	columns = {'id': 'INTEGER', 'qty': 'INTEGER'}, header = true, comment = '#', maximum_sample_files = 1);
+----
+2	30
+
+query II
+SELECT count(*), sum(qty)
+FROM read_csv(['{TEST_DIR}/first_{first}.csv', '{TEST_DIR}/open_{later}.csv'],
+	columns = {'id': 'INTEGER', 'qty': 'INTEGER'}, header = true, quote = '"', unterminated_quote = 'null_at_line_end',
+	maximum_sample_files = 1);
+----
+4	100
+
+query II
+SELECT count(*), sum(qty)
+FROM read_csv(['{TEST_DIR}/row_{first}.csv', '{TEST_DIR}/refused_{later}.csv'],
+	columns = {'id': 'INTEGER', 'qty': 'INTEGER'}, header = false, quote = '"', store_rejects = true,
+	maximum_sample_files = 1);
+----
+2	90
+
+endloop
+
+endloop
+
+# a file with the line end of the first one is read with it
+foreach name lf crlf cr
+
+query II
+SELECT count(*), sum(qty)
+FROM read_csv(['{TEST_DIR}/first_{name}.csv', '{TEST_DIR}/open_twice_{name}.csv'],
+	columns = {'id': 'INTEGER', 'qty': 'INTEGER'}, header = true, quote = '"', unterminated_quote = 'null_at_line_end',
+	maximum_sample_files = 1);
+----
+4	100
+
+query II
+SELECT count(*), sum(qty)
+FROM read_csv(['{TEST_DIR}/first_{name}.csv', '{TEST_DIR}/open_end_{name}.csv'],
+	columns = {'id': 'INTEGER', 'qty': 'INTEGER'}, header = true, quote = '"', unterminated_quote = 'null_at_line_end',
+	maximum_sample_files = 1);
+----
+3	30
+
+query II
+SELECT count(*), sum(qty)
+FROM read_csv(['{TEST_DIR}/row_{name}.csv', '{TEST_DIR}/single_{name}.csv'],
+	columns = {'id': 'INTEGER', 'qty': 'INTEGER'}, header = false, quote = '"', unterminated_quote = 'null_at_line_end',
+	maximum_sample_files = 1);
+----
+2	100
+
+query II
+SELECT count(*), sum(qty)
+FROM read_csv(['{TEST_DIR}/row_{name}.csv', '{TEST_DIR}/no_value_{name}.csv'],
+	columns = {'id': 'INTEGER', 'qty': 'INTEGER'}, header = false, maximum_sample_files = 1);
+----
+3	100
+
+endloop
+
+# a quoted name behind a byte order mark
+statement ok
+COPY (
+	SELECT '\xEF\xBB\xBF'::BLOB || concat('"i', chr(13), chr(10), 'd",qty', replace('|3,30|4,40|', '|', chr(13)))::BLOB
+) TO '{TEST_DIR}/order_mark.csv' (FORMAT BLOB);
+
+foreach first lf crlf cr
+
+query II
+SELECT count(*), sum(qty)
+FROM read_csv(['{TEST_DIR}/first_{first}.csv', '{TEST_DIR}/order_mark.csv'],
+	columns = {'id': 'INTEGER', 'qty': 'INTEGER'}, header = true, quote = '"', ignore_errors = true,
+	maximum_sample_files = 1);
+----
+4	100
+
+endloop
+
+# a look at the start of a file that ends inside a quoted name
+statement ok
+COPY (SELECT concat(repeat('#' || chr(13), 1999990), 'day,"a', chr(13), 'name of more than twenty characters"',
+	replace('|3,30|4,40|', '|', chr(10)))::BLOB)
+TO '{TEST_DIR}/start_name.csv' (FORMAT BLOB);
+
+# one that ends between the two characters of a line break
+statement ok
+COPY (SELECT concat(repeat('#' || chr(10), 1999996), replace('day,qty|3,30|4,40|', '|', chr(13) || chr(10)))::BLOB)
+TO '{TEST_DIR}/start_pair.csv' (FORMAT BLOB);
+
+# two that end in comments, the first one behind a row with an empty last value
+statement ok
+COPY (SELECT replace(concat('day,|3,|', repeat('#|', 2100000), '4,70|'), '|', chr(13))::BLOB)
+TO '{TEST_DIR}/start_rows.csv' (FORMAT BLOB);
+
+statement ok
+COPY (SELECT concat(repeat('#' || chr(13), 2100000), replace('"day",qty|3,30|4,40|', '|', chr(13) || chr(10)))::BLOB)
+TO '{TEST_DIR}/start_comments.csv' (FORMAT BLOB);
+
+# a quoted name of many lines
+statement ok
+COPY (SELECT concat('day,"', repeat('q' || chr(10), 1100000), replace('"|3,30|4,40|', '|', chr(13) || chr(10)))::BLOB)
+TO '{TEST_DIR}/start_lines.csv' (FORMAT BLOB);
+
+# a quote that is never closed
+statement ok
+COPY (SELECT replace(concat('day,"qty|', repeat('#|', 2100000), '3,30|4,40|'), '|', chr(10))::BLOB)
+TO '{TEST_DIR}/start_open.csv' (FORMAT BLOB);
+
+# a file that ends together with the look
+statement ok
+COPY (SELECT replace(concat(repeat('#|', 1999991), 'day,"qty|3,30|4,40'), '|', chr(10))::BLOB)
+TO '{TEST_DIR}/start_whole.csv' (FORMAT BLOB);
+
+foreach first,later lf,name lf,pair crlf,rows crlf,comments crlf,lines crlf,open crlf,whole
+
+query II
+SELECT count(*), sum(qty)
+FROM read_csv(['{TEST_DIR}/first_{first}.csv', '{TEST_DIR}/start_{later}.csv'],
+	columns = {'id': 'INTEGER', 'qty': 'INTEGER'}, header = true, quote = '"', comment = '#',
+	unterminated_quote = 'null_at_line_end', maximum_sample_files = 1);
+----
+4	100
+
+endloop
+
+# a longer maximum line size counts for the look as well
+statement ok
+COPY (SELECT concat('day,', repeat('q', 4100000), replace('|3,30|4,40|', '|', chr(13) || chr(10)))::BLOB)
+TO '{TEST_DIR}/long_name.csv' (FORMAT BLOB);
+
+query II
+SELECT count(*), sum(qty)
+FROM read_csv(['{TEST_DIR}/first_lf.csv', '{TEST_DIR}/long_name.csv'],
+	columns = {'id': 'INTEGER', 'qty': 'INTEGER'}, header = true, max_line_size = 5000000);
+----
+4	100
+
+# the line break behind a quote that opens inside a value stands in quotes
+statement ok
+COPY (SELECT concat('day,q"', chr(10), 'ty"', replace('|3,30|4,40|', '|', chr(13) || chr(10)))::BLOB)
+TO '{TEST_DIR}/quote_in_value.csv' (FORMAT BLOB);
+
+query II
+SELECT count(*), sum(qty)
+FROM read_csv(['{TEST_DIR}/first_lf.csv', '{TEST_DIR}/quote_in_value.csv'],
+	columns = {'id': 'INTEGER', 'qty': 'INTEGER'}, header = true, quote = '"', escape = '\', embedded_quotes = 'toggle',
+	unterminated_quote = 'null_at_line_end', maximum_sample_files = 1);
+----
+4	100
+
+# a line end of two characters is found although the second one also stands in quotes
+statement ok
+COPY (SELECT concat('5,"50', chr(10), '"', chr(13), chr(10))::BLOB) TO '{TEST_DIR}/quoted_row.csv' (FORMAT BLOB);
+
+query II
+SELECT count(*), sum(qty)
+FROM read_csv(['{TEST_DIR}/row_cr.csv', '{TEST_DIR}/quoted_row.csv'],
+	columns = {'id': 'INTEGER', 'qty': 'INTEGER'}, header = false, quote = '"', unterminated_quote = 'null_at_line_end',
+	maximum_sample_files = 1);
+----
+2	100
+
+# a file with two line ends is refused
+statement ok
+COPY (SELECT concat('id,qty', chr(10), replace('3,30|4,40|', '|', chr(13) || chr(10)))::BLOB)
+TO '{TEST_DIR}/two_line_ends.csv' (FORMAT BLOB);
+
+foreach first lf crlf cr
+
+statement error
+FROM read_csv(['{TEST_DIR}/first_{first}.csv', '{TEST_DIR}/two_line_ends.csv'],
+	columns = {'id': 'INTEGER', 'qty': 'INTEGER'}, header = true, maximum_sample_files = 1);
+----
+The CSV Parser state machine reached an invalid state
+
+endloop

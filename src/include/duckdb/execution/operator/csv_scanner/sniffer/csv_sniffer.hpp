@@ -133,6 +133,10 @@ private:
 	shared_ptr<CSVErrorHandler> detection_error_handler;
 	//! Number of lines sniffed in this sniffer
 	idx_t lines_sniffed;
+	//! Whether the first lines of the file end with this line break, or can end with it when it is inherited
+	bool StartReadsWith(NewLineIdentifier new_line, bool inherited) const;
+	//! Replaces the line break of the options, which comes from another file, when it does not fit this file
+	void AdaptNewLine() const;
 	//! Sets the result options
 	void SetResultOptions() const;
 
