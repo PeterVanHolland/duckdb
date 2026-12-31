@@ -236,6 +236,7 @@ shared_ptr<AttachedDatabase> MetaTransaction::GetReferencedDatabaseOwning(const 
 void MetaTransaction::DetachDatabase(AttachedDatabase &database) {
 	lock_guard<mutex> guard(referenced_database_lock);
 	used_databases.erase(database.GetName());
+	detached_databases.insert(database.oid);
 }
 
 AttachedDatabase &MetaTransaction::UseDatabase(shared_ptr<AttachedDatabase> &database) {
@@ -254,6 +255,29 @@ AttachedDatabase &MetaTransaction::UseDatabase(shared_ptr<AttachedDatabase> &dat
 		referenced_databases.emplace(reference<AttachedDatabase>(db_ref), database);
 	}
 	return db_ref;
+}
+
+optional_ptr<AttachedDatabase> MetaTransaction::GetRenamedDatabase(const Identifier &name,
+                                                                   optional_ptr<AttachedDatabase> attached) {
+	lock_guard<mutex> guard(referenced_database_lock);
+	if (attached && referenced_databases.find(*attached) != referenced_databases.end()) {
+		// the transaction uses the database that is attached under the name
+		return nullptr;
+	}
+	optional_ptr<AttachedDatabase> renamed;
+	for (auto &entry : used_databases) {
+		auto &database = entry.second.get();
+		if (!(database.GetName() == name) || detached_databases.count(database.oid) ||
+		    (renamed && RefersToSameObject(*renamed, database))) {
+			continue;
+		}
+		if (renamed) {
+			// two databases of the transaction have the name: the database manager decides
+			return nullptr;
+		}
+		renamed = database;
+	}
+	return renamed;
 }
 
 void MetaTransaction::ModifyDatabase(AttachedDatabase &db, DatabaseModificationType modification) {
