@@ -77,32 +77,29 @@ void CommonSubExpressionOptimizer::CountExpressions(Expression &expr, CSEReplace
 
 	// If we have a function that uses short circuiting, then we can only extract CSEs from the leftmost
 	// side of the argument tree (child_no == 0)
+	const auto save_short_circuit = state.short_circuited;
+	const auto save_inside_try = state.inside_try;
+	bool short_circuits = false;
 	switch (expr.GetExpressionClass()) {
 	case ExpressionClass::BOUND_CONJUNCTION:
-	case ExpressionClass::BOUND_CASE: {
-		// Save the short circuit reference
-		const auto save_short_circuit = state.short_circuited;
-		ExpressionIterator::EnumerateChildren(expr, [&](Expression &child) {
-			CountExpressions(child, state);
-			state.short_circuited = true;
-		});
-		state.short_circuited = save_short_circuit;
+	case ExpressionClass::BOUND_CASE:
+		short_circuits = true;
 		break;
-	}
-	case ExpressionClass::BOUND_OPERATOR: {
-		const auto save_inside_try = state.inside_try;
-		if (expr.GetExpressionType() == ExpressionType::OPERATOR_TRY) {
-			state.inside_try = true;
-		}
-		ExpressionIterator::EnumerateChildren(expr, [&](Expression &child) { CountExpressions(child, state); });
-		state.inside_try = save_inside_try;
+	case ExpressionClass::BOUND_OPERATOR:
+		// a COALESCE evaluates an argument only for the rows whose earlier arguments are NULL
+		short_circuits = expr.GetExpressionType() == ExpressionType::OPERATOR_COALESCE;
+		state.inside_try = state.inside_try || expr.GetExpressionType() == ExpressionType::OPERATOR_TRY;
 		break;
-	}
 	default:
-		// recursively count the children
-		ExpressionIterator::EnumerateChildren(expr, [&](Expression &child) { CountExpressions(child, state); });
 		break;
 	}
+	// recursively count the children
+	ExpressionIterator::EnumerateChildren(expr, [&](Expression &child) {
+		CountExpressions(child, state);
+		state.short_circuited = state.short_circuited || short_circuits;
+	});
+	state.short_circuited = save_short_circuit;
+	state.inside_try = save_inside_try;
 }
 
 void CommonSubExpressionOptimizer::PerformCSEReplacement(unique_ptr<Expression> &expr_ptr, CSEReplacementState &state) {
