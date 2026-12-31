@@ -422,7 +422,7 @@ void CSVSniffer::AnalyzeDialectCandidate(unique_ptr<ColumnCountScanner> scanner,
 						}
 						sniffing_state_machine.dialect_options.skip_rows = options.dialect_options.skip_rows.GetValue();
 					} else if (!options.null_padding.GetValue()) {
-						sniffing_state_machine.dialect_options.skip_rows = dirty_notes;
+						sniffing_state_machine.dialect_options.skip_rows = dirty_notes_minus_comments;
 					}
 					sniffing_state_machine.dialect_options.num_cols = num_cols;
 					lines_sniffed = sniffed_column_counts.result_position;
@@ -495,7 +495,15 @@ void CSVSniffer::AnalyzeDialectCandidate(unique_ptr<ColumnCountScanner> scanner,
 			}
 			sniffing_state_machine.dialect_options.skip_rows = options.dialect_options.skip_rows.GetValue();
 		} else if (!options.null_padding.GetValue()) {
-			sniffing_state_machine.dialect_options.skip_rows = dirty_notes;
+			auto &first_candidate = *successful_candidates.front();
+			const auto &first_dialect = first_candidate.GetStateMachine().dialect_options.state_machine_options;
+			if (dirty_notes_minus_comments < dirty_notes && first_dialect.comment.GetValue() == '\0' &&
+			    first_candidate.FinishedFile() &&
+			    sniffed_column_counts.AnyCommentStartsValue(dirty_notes - empty_lines)) {
+				// The comment can be the text of the value, the first candidate reads the whole file without comments
+				return;
+			}
+			sniffing_state_machine.dialect_options.skip_rows = dirty_notes_minus_comments;
 		}
 		sniffing_state_machine.dialect_options.num_cols = num_cols;
 		lines_sniffed = sniffed_column_counts.result_position;
