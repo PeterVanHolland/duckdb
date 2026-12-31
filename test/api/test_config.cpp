@@ -316,6 +316,31 @@ TEST_CASE("Test deprecated extension options warn when set", "[api]") {
 	REQUIRE(CHECK_COLUMN(result, 0, {1}));
 }
 
+TEST_CASE("Test extension options cannot take the name of a built-in setting", "[api]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto &config = DBConfig::GetConfig(*db.instance);
+	auto threads = con.Query("SELECT current_setting('threads')")->Fetch()->GetValue(0, 0);
+
+	REQUIRE_THROWS_WITH(config.AddExtensionOption("threads", "An option", LogicalType::BIGINT, Value::BIGINT(99)),
+	                    Catch::Contains("An option named") && Catch::Contains("threads") &&
+	                        Catch::Contains("already exists"));
+	// the name in another case, and an alias of a setting
+	REQUIRE_THROWS_WITH(config.AddExtensionOption("THREADS", "An option", LogicalType::BIGINT, Value::BIGINT(99)),
+	                    Catch::Contains("already exists"));
+	REQUIRE_THROWS_WITH(config.AddExtensionOption("memory_limit", "An option", LogicalType::VARCHAR, Value("1GB")),
+	                    Catch::Contains("already exists"));
+	REQUIRE(!config.HasExtensionOption(Identifier("threads")));
+	REQUIRE(!config.HasExtensionOption(Identifier("memory_limit")));
+
+	auto result = con.Query("SELECT current_setting('threads')");
+	REQUIRE(CHECK_COLUMN(result, 0, {threads}));
+	REQUIRE_NO_FAIL(con.Query("SET threads = 1"));
+	result = con.Query("SELECT current_setting('threads'), count(*) FROM duckdb_settings() WHERE name = 'threads'");
+	REQUIRE(CHECK_COLUMN(result, 0, {1}));
+	REQUIRE(CHECK_COLUMN(result, 1, {1}));
+}
+
 TEST_CASE("Test extension option defaults are not user settings", "[api]") {
 	DuckDB db(nullptr);
 	Connection con(db);
