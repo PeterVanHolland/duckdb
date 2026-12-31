@@ -279,20 +279,25 @@ void agg_str(distribution *set, long count, seed_t *seed, char *dest, DBGenConte
 	return;
 }
 
+// keywords and names are ASCII: lowered without the locale of the process, where 'I' need not map to 'i'
+static char dss_tolower(char c) {
+	return (c >= 'A' && c <= 'Z') ? (char)(c - 'A' + 'a') : c;
+}
+
 long dssncasecmp(const char *s1, const char *s2, int n) {
 	for (; n > 0; ++s1, ++s2, --n)
-		if (tolower(*s1) != tolower(*s2))
-			return ((tolower(*s1) < tolower(*s2)) ? -1 : 1);
+		if (dss_tolower(*s1) != dss_tolower(*s2))
+			return ((dss_tolower(*s1) < dss_tolower(*s2)) ? -1 : 1);
 		else if (*s1 == '\0')
 			return (0);
 	return (0);
 }
 
 long dsscasecmp(const char *s1, const char *s2) {
-	for (; tolower(*s1) == tolower(*s2); ++s1, ++s2)
+	for (; dss_tolower(*s1) == dss_tolower(*s2); ++s1, ++s2)
 		if (*s1 == '\0')
 			return (0);
-	return ((tolower(*s1) < tolower(*s2)) ? -1 : 1);
+	return ((dss_tolower(*s1) < dss_tolower(*s2)) ? -1 : 1);
 }
 
 #ifndef STDLIB_HAS_GETOPT
