@@ -14,7 +14,11 @@ namespace duckdb {
 
 optional_ptr<CatalogEntry> CatalogEntryRetriever::GetEntry(const EntryLookupInfo &lookup_info,
                                                            OnEntryNotFound on_entry_not_found) {
-	return ReturnAndCallback(Catalog::GetEntry(*this, lookup_info, on_entry_not_found));
+	if (!at_clause) {
+		return ReturnAndCallback(Catalog::GetEntry(*this, lookup_info, on_entry_not_found));
+	}
+	EntryLookupInfo at_lookup(lookup_info, at_clause);
+	return ReturnAndCallback(Catalog::GetEntry(*this, at_lookup, on_entry_not_found));
 }
 
 LogicalType CatalogEntryRetriever::GetType(const QualifiedName &name, OnEntryNotFound on_entry_not_found) {
