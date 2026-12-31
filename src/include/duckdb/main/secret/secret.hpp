@@ -91,6 +91,8 @@ struct SecretType {
 	string default_provider;
 	//! The extension that registered this secret type
 	string extension;
+	//! Keys redacted for every secret of this type
+	identifier_set_t redact_keys;
 };
 
 enum class SecretSerializationType : uint8_t {
@@ -124,6 +126,13 @@ public:
 	virtual string ToString(SecretDisplayType mode = SecretDisplayType::REDACTED) const;
 	//! Serialize this secret
 	virtual void Serialize(Serializer &serializer) const;
+	//! Prints the secret as a string that also redacts the keys of its type
+	virtual string ToStringForType(SecretDisplayType mode, const identifier_set_t &type_redact_keys) const {
+		return ToString(mode);
+	}
+	//! Redacts the keys in addition to the keys that the secret already redacts
+	virtual void AddRedactedKeys(const identifier_set_t &keys) {
+	}
 
 	virtual unique_ptr<const BaseSecret> Clone() const {
 		D_ASSERT(typeid(BaseSecret) == typeid(*this));
@@ -206,7 +215,11 @@ public:
 
 	//! Print the secret as a key value map in the format 'key1=value;key2=value2'
 	string ToString(SecretDisplayType mode = SecretDisplayType::REDACTED) const override;
+	string ToStringForType(SecretDisplayType mode, const identifier_set_t &type_redact_keys) const override;
 	void Serialize(Serializer &serializer) const override;
+	void AddRedactedKeys(const identifier_set_t &keys) override {
+		redact_keys.insert(keys.begin(), keys.end());
+	}
 
 	//! Tries to get the value at key <key>, depending on error_on_missing will throw or return Value()
 	Value TryGetValue(const Identifier &key, bool error_on_missing = false) const;
