@@ -201,6 +201,8 @@ struct CSVReaderOptions {
 	void ParseOption(ClientContext &context, const Identifier &key, const Value &val);
 	//! Verify options are not conflicting
 	void Verify(MultiFileOptions &file_options);
+	//! The error of a dialect with characters that conflict, or an empty string
+	string DialectError(const CSVStateMachineOptions &dialect) const;
 
 	string ToString(const String &current_file_path) const;
 	//! If the type for column with idx i was manually set

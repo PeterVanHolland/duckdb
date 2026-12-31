@@ -26,84 +26,14 @@
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
 namespace duckdb {
 
-void AreOptionsEqual(char str_1, char str_2, const string &name_str_1, const string &name_str_2) {
-	if (str_1 == '\0' || str_2 == '\0') {
-		return;
-	}
-	if (str_1 == str_2) {
-		throw BinderException("%s must not appear in the %s specification and vice versa", name_str_1, name_str_2);
-	}
-}
-
-void SubstringDetection(char str_1, string &str_2, const string &name_str_1, const string &name_str_2) {
-	if (str_1 == '\0' || str_2.empty()) {
-		return;
-	}
-	if (str_2.find(str_1) != string::npos) {
-		throw BinderException("%s must not appear in the %s specification and vice versa", name_str_1, name_str_2);
-	}
-}
-
-void StringDetection(const string &str_1, const string &str_2, const string &name_str_1, const string &name_str_2) {
-	if (str_1.empty() || str_2.empty()) {
-		return;
-	}
-	if (str_2.find(str_1) != string::npos) {
-		throw BinderException("%s must not appear in the %s specification and vice versa", name_str_1, name_str_2);
-	}
-}
-
 //===--------------------------------------------------------------------===//
 // Bind
 //===--------------------------------------------------------------------===//
 
 void BaseCSVData::Finalize() {
-	auto delimiter_string = options.dialect_options.state_machine_options.delimiter.GetValue();
-
-	// quote and delimiter must not be substrings of each other
-	SubstringDetection(options.dialect_options.state_machine_options.quote.GetValue(), delimiter_string, "QUOTE",
-	                   "DELIMITER");
-
-	// escape and delimiter must not be substrings of each other
-	SubstringDetection(options.dialect_options.state_machine_options.escape.GetValue(), delimiter_string, "ESCAPE",
-	                   "DELIMITER");
-
-	// escape and quote must not be substrings of each other (but can be the same)
-	if (options.dialect_options.state_machine_options.quote != options.dialect_options.state_machine_options.escape) {
-		AreOptionsEqual(options.dialect_options.state_machine_options.quote.GetValue(),
-		                options.dialect_options.state_machine_options.escape.GetValue(), "QUOTE", "ESCAPE");
-	}
-
-	// comment and quote must not be substrings of each other
-	AreOptionsEqual(options.dialect_options.state_machine_options.comment.GetValue(),
-	                options.dialect_options.state_machine_options.quote.GetValue(), "COMMENT", "QUOTE");
-
-	// delimiter and comment must not be substrings of each other
-	SubstringDetection(options.dialect_options.state_machine_options.comment.GetValue(), delimiter_string, "COMMENT",
-	                   "DELIMITER");
-
-	// quote and delimiter must not be substrings of each other
-	SubstringDetection(options.thousands_separator, options.decimal_separator, "THOUSANDS", "DECIMAL_SEPARATOR");
-
-	// null string and delimiter must not be substrings of each other
-	for (auto &null_str : options.null_str) {
-		if (!null_str.empty()) {
-			StringDetection(options.dialect_options.state_machine_options.delimiter.GetValue(), null_str, "DELIMITER",
-			                "NULL");
-
-			// quote and nullstr must not be substrings of each other
-			SubstringDetection(options.dialect_options.state_machine_options.quote.GetValue(), null_str, "QUOTE",
-			                   "NULL");
-
-			// Validate the nullstr against the escape character
-			const char escape = options.dialect_options.state_machine_options.escape.GetValue();
-			// Allow nullstr to be escape character + some non-special character, e.g., "\N" (MySQL default).
-			// In this case, only unquoted occurrences of the nullstr will be recognized as null values.
-			if (null_str.size() == 2 && null_str[0] == escape && null_str[1] != '\0') {
-				continue;
-			}
-			SubstringDetection(escape, null_str, "ESCAPE", "NULL");
-		}
+	const auto error = options.DialectError(options.dialect_options.state_machine_options);
+	if (!error.empty()) {
+		throw BinderException(error);
 	}
 
 	if (!options.prefix.empty() || !options.suffix.empty()) {
