@@ -681,7 +681,7 @@ CatalogPushdownResult RemoteBindAnalyzer::ResolveDDLTarget(const QualifiedName &
 		return CatalogPushdownResult::Unknown();
 	}
 	if (!catalog_name.empty()) {
-		return ResolveRemoteCatalog(catalog_name, RemoteCapability::EXECUTE_STATEMENT);
+		return ResolveRemoteTarget(catalog_name, true, schema_path, target, entry_type);
 	}
 	// no explicit catalog - the statement is only pushed down if the search path resolves it to a remote
 	FindRemoteCatalogsInSearchPath();
@@ -697,7 +697,7 @@ CatalogPushdownResult RemoteBindAnalyzer::ResolveDDLTarget(const QualifiedName &
 		if (resolved != remote_catalog.GetName()) {
 			return CatalogPushdownResult::Unknown();
 		}
-		return ResolveRemoteCatalog(remote_catalog.GetName(), RemoteCapability::EXECUTE_STATEMENT);
+		return ResolveRemoteTarget(remote_catalog.GetName(), false, schema_path, target, entry_type);
 	}
 	if (entry_type == CatalogType::SCHEMA_ENTRY) {
 		// a schema is not looked up as a (catalog, schema, name) triple - only push DROP/ALTER SCHEMA
@@ -709,7 +709,49 @@ CatalogPushdownResult RemoteBindAnalyzer::ResolveDDLTarget(const QualifiedName &
 	if (EntryExistsInLocalCatalog(entry_lookup, schema_path)) {
 		return CatalogPushdownResult::Unknown();
 	}
-	return ResolveRemoteCatalog(remote_catalog.GetName(), RemoteCapability::EXECUTE_STATEMENT);
+	return ResolveRemoteTarget(remote_catalog.GetName(), false, schema_path, target, entry_type);
+}
+
+CatalogPushdownResult RemoteBindAnalyzer::ResolveRemoteTarget(const Identifier &catalog_name, bool names_catalog,
+                                                              const vector<Identifier> &schema_path, DDLTarget target,
+                                                              CatalogType entry_type) {
+	auto result = ResolveRemoteCatalog(catalog_name, RemoteCapability::EXECUTE_STATEMENT);
+	if (!result.catalog || !schema_path.empty() || entry_type == CatalogType::SCHEMA_ENTRY) {
+		return result;
+	}
+	// the pushed statement names no schema, so the remote resolves the entry in its default schema
+	auto &catalog = *result.catalog;
+	// the binder creates an entry in the first schema of the catalog in the search path and looks for an existing
+	// entry, or for the table of a new index, in every one of them
+	bool first_schema_only = target == DDLTarget::NEW_ENTRY && entry_type != CatalogType::INDEX_ENTRY;
+	auto transaction = catalog.GetCatalogTransaction(binder.context);
+	bool in_search_path = false;
+	bool in_default_schema = false;
+	for (auto &search_entry : ClientData::Get(binder.context).catalog_search_path->Get()) {
+		// an entry without a catalog is resolved in the default database, for a target that names no catalog
+		if (names_catalog && search_entry.GetCatalog().empty()) {
+			continue;
+		}
+		if (Catalog::GetCatalogEntry(binder.context, search_entry.GetCatalog()).get() != &catalog) {
+			continue;
+		}
+		in_search_path = true;
+		auto schema = catalog.GetSchema(transaction, search_entry.GetSchemaPath(), OnEntryNotFound::RETURN_NULL);
+		if (schema) {
+			if (!Binder::IsRemoteDefaultSchema(*schema)) {
+				return CatalogPushdownResult::Unknown();
+			}
+			in_default_schema = true;
+		}
+		if (first_schema_only) {
+			break;
+		}
+	}
+	// without a schema of the catalog in the search path the binder uses the default schema of the catalog
+	if (in_search_path ? !in_default_schema : !catalog.GetDefaultSchema()) {
+		return CatalogPushdownResult::Unknown();
+	}
+	return result;
 }
 
 CatalogPushdownResult RemoteBindAnalyzer::VerifyStatementSupport(const SQLStatement &statement,
