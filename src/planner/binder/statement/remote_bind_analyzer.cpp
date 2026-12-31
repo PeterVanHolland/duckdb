@@ -726,6 +726,17 @@ CatalogPushdownResult RemoteBindAnalyzer::VerifyStatementSupport(const SQLStatem
 }
 
 CatalogPushdownResult RemoteBindAnalyzer::RewriteCreateInfo(CreateInfo &info, const CatalogPushdownResult &target) {
+	if ((info.type == CatalogType::VIEW_ENTRY || info.type == CatalogType::TYPE_ENTRY) &&
+	    target.reference_type == CatalogReferenceType::SINGLE_REMOTE_CATALOG) {
+		bool names_foreign_table = false;
+		try {
+			binder.EnumerateForeignTables(info, [&](const TableRef &, CatalogEntry &) { names_foreign_table = true; });
+		} catch (std::exception &) {
+			// let the real bind report the error
+			return CatalogPushdownResult::Unknown();
+		}
+		return names_foreign_table ? CatalogPushdownResult::Unknown() : CatalogPushdownResult::NoCatalogReference();
+	}
 	if (info.type != CatalogType::TABLE_ENTRY) {
 		return CatalogPushdownResult::NoCatalogReference();
 	}
@@ -734,7 +745,7 @@ CatalogPushdownResult RemoteBindAnalyzer::RewriteCreateInfo(CreateInfo &info, co
 		return CatalogPushdownResult::NoCatalogReference();
 	}
 	// CREATE TABLE AS - the query is evaluated once, so it is analyzed like any other query. Everything
-	// else a CREATE carries (column types and defaults, constraints, view / macro bodies, ...) is shipped
+	// else a CREATE carries (column types and defaults, constraints, macro bodies, ...) is shipped
 	// verbatim: whether the statement can be pushed is decided by the target catalog alone
 	RemoteBindAnalyzer child_analyzer(this);
 	auto result = child_analyzer.Rewrite(*table_info.query->node);

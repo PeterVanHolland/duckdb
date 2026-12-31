@@ -644,6 +644,126 @@ TEST_CASE("The binder pushes down remote statements", "[api]") {
 	       false});
 }
 
+TEST_CASE("A stored query of a remote catalog only names tables of that catalog", "[api]") {
+	DBConfig config;
+	StorageExtension::Register(config, "test_binding", make_shared_ptr<BindingTestStorageExtension>());
+	StorageExtension::Register(config, "test_time_travel", make_shared_ptr<TimeTravelTestStorageExtension>());
+	DuckDB db(nullptr, &config);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("ATTACH 'test' AS s (TYPE test_binding)"));
+	REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers = 'remote_pushdown'"));
+	REQUIRE_NO_FAIL(con.Query("CREATE SCHEMA s.app"));
+	for (auto &table : {"s.tbl", "s.tmp_view", "s.local_tbl", "s.app.orders"}) {
+		REQUIRE_NO_FAIL(con.Query("CREATE TABLE " + string(table) + " AS SELECT 'remote' AS k"));
+	}
+	REQUIRE_NO_FAIL(con.Query("CREATE VIEW s.existing AS SELECT k FROM s.tbl"));
+	// the session has tables of the same names
+	for (auto &database : {"app", "ambiguous", "recurring"}) {
+		REQUIRE_NO_FAIL(con.Query("ATTACH ':memory:' AS " + string(database)));
+	}
+	REQUIRE_NO_FAIL(con.Query("ATTACH 'test' AS versioned (TYPE test_time_travel)"));
+	REQUIRE_NO_FAIL(con.Query("CREATE SCHEMA memory.ambiguous"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TEMP TABLE tbl AS SELECT 'local' AS k"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TEMP VIEW tmp_view AS SELECT 'local' AS k"));
+	for (auto &table : {"memory.local_tbl", "app.orders", "recurring.tbl", "versioned.local_tbl"}) {
+		REQUIRE_NO_FAIL(con.Query("CREATE TABLE " + string(table) + " AS SELECT 'local' AS k"));
+	}
+
+	const vector<string> refused = {
+	    "CREATE VIEW s.v AS SELECT k FROM tbl",
+	    "CREATE OR REPLACE VIEW s.existing AS SELECT k FROM tbl",
+	    "CREATE VIEW IF NOT EXISTS s.v AS SELECT k FROM tbl",
+	    "CREATE VIEW s.v WITH (DEFER_BINDING) AS SELECT k FROM tbl",
+	    "CREATE VIEW s.v AS SELECT k FROM tmp_view",
+	    "CREATE VIEW s.app.v AS SELECT k FROM local_tbl",
+	    "CREATE VIEW s.v AS SELECT k FROM memory.main.local_tbl",
+	    "CREATE VIEW s.v AS SELECT k FROM app.orders",
+	    "CREATE VIEW s.v AS SELECT a.k FROM s.tbl a JOIN tbl b ON a.k <> b.k",
+	    "CREATE VIEW s.v AS SELECT k FROM s.tbl WHERE k NOT IN (SELECT k FROM tbl)",
+	    "CREATE VIEW s.v AS SELECT unknown_function(k), (SELECT max(k) FROM tbl) FROM s.tbl",
+	    "CREATE VIEW s.v AS SELECT k FROM s.tbl UNION ALL SELECT k FROM tbl",
+	    "CREATE VIEW s.v AS FROM (PIVOT tbl ON k IN ('local', 'remote') USING count(*))",
+	    "CREATE VIEW s.v AS WITH RECURSIVE tbl AS (SELECT 'a' AS k UNION SELECT k FROM main.tbl) SELECT k FROM tbl",
+	    "CREATE VIEW s.v AS WITH tbl AS (SELECT 1 AS k) SELECT k FROM recurring.tbl",
+	    "CREATE VIEW s.v AS WITH tbl AS (SELECT k FROM tbl) SELECT k FROM tbl",
+	    "CREATE VIEW s.v AS WITH a AS (SELECT k FROM tbl), tbl AS (SELECT 1 AS k) SELECT k FROM a",
+	    "CREATE VIEW s.v AS WITH RECURSIVE tbl AS (SELECT k FROM tbl UNION SELECT k FROM tbl) SELECT k FROM tbl",
+	    "CREATE VIEW s.v AS WITH MACRO m() AS (SELECT max(k) FROM tbl) SELECT m() AS k",
+	    "CREATE VIEW s.v AS WITH MACRO m(x) AS (SELECT max(k) FROM tbl) SELECT k.m() AS k FROM s.tbl",
+	    "CREATE VIEW s.v AS WITH MACRO current_date() AS (SELECT max(k) FROM tbl) SELECT current_date AS k",
+	    "CREATE VIEW s.v AS WITH MACRO m(x) AS max(x) || (SELECT max(k) FROM tbl) SELECT m(k) OVER () FROM s.tbl",
+	    "CREATE VIEW s.v AS WITH MACRO m() AS (SELECT max(k) FROM tbl), MACRO m() AS TABLE (SELECT 1 AS k) SELECT m()",
+	    "CREATE VIEW s.v AS WITH MACRO m() AS TABLE (FROM tbl), a AS (FROM m()), tbl AS (SELECT 1 AS k) FROM a",
+	    "CREATE VIEW s.v AS WITH MACRO m() AS TABLE (FROM tbl) FROM (WITH tbl AS (SELECT 1 AS k) FROM m()), m()",
+	    "CREATE VIEW s.v AS WITH MACRO m() AS h(), MACRO h() AS 1 SELECT m() AS k, "
+	    "(WITH MACRO h() AS (SELECT max(k) FROM tbl) SELECT m()) AS l",
+	    "CREATE VIEW s.v AS WITH MACRO h() AS 1, "
+	    "MACRO m(x) AS TABLE (WITH MACRO h() AS (SELECT max(k) FROM tbl) SELECT x) FROM m(h())",
+	    "CREATE VIEW s.v AS WITH MACRO m() AS h(), "
+	    "MACRO h() AS (WITH MACRO h() AS (SELECT max(k) FROM tbl) SELECT m()) SELECT m() AS k",
+	};
+	const vector<string> accepted = {
+	    "CREATE VIEW s.v AS SELECT k FROM s.tbl",
+	    "CREATE VIEW s.v AS SELECT k FROM local_tbl",
+	    "CREATE VIEW s.v AS SELECT k FROM s.app.orders",
+	    "CREATE VIEW s.v AS SELECT table_name AS k FROM information_schema.tables",
+	    "CREATE VIEW s.v AS WITH tbl AS (SELECT 1 AS k) SELECT k FROM tbl WHERE k IN (SELECT k FROM tbl)",
+	    "CREATE VIEW s.v AS WITH tbl AS (SELECT 1 AS k), a AS (SELECT k FROM tbl) SELECT k FROM a",
+	    "CREATE VIEW s.v AS WITH RECURSIVE tbl AS (SELECT 1 AS k UNION ALL SELECT k + 1 FROM tbl WHERE k < 3) FROM tbl",
+	    "CREATE VIEW s.v AS WITH RECURSIVE tbl(k, n) USING KEY (k) AS (SELECT 1, 1 UNION SELECT k, n + 1 "
+	    "FROM recurring.tbl WHERE n < 3) FROM tbl",
+	    "CREATE VIEW s.v AS WITH MACRO m() AS TABLE (FROM tbl) FROM (WITH tbl AS (SELECT 1 AS k) FROM m())",
+	    "CREATE VIEW s.v AS WITH MACRO m() AS TABLE (WITH tbl AS (SELECT 1 AS k) FROM tbl) FROM m(), m()",
+	};
+	const vector<string> without_effect = {
+	    "CREATE VIEW IF NOT EXISTS s.existing AS SELECT k FROM tbl",
+	    "CREATE VIEW IF NOT EXISTS s.existing WITH (DEFER_BINDING) AS SELECT k FROM tbl",
+	};
+	auto check = [&](const string &sql, idx_t pushed, const string &error) {
+		REQUIRE_NO_FAIL(con.Query("BEGIN TRANSACTION"));
+		auto outcome = RunQuery(con, sql);
+		con.Query("ROLLBACK");
+		INFO(sql << "\n" << outcome.result);
+		REQUIRE(outcome.pushed.size() == pushed);
+		REQUIRE(StringUtil::StartsWith(outcome.result, "ERROR") == !error.empty());
+		REQUIRE(StringUtil::Contains(outcome.result, error));
+	};
+	const string foreign_table = "in remote database \"s\" cannot read";
+	auto check_views = [&](bool pushdown) {
+		for (auto &sql : refused) {
+			check(sql, 0, foreign_table);
+		}
+		for (auto &sql : accepted) {
+			check(sql, pushdown ? 1 : 0, "");
+		}
+		for (auto &sql : without_effect) {
+			check(sql, 0, "");
+		}
+		check("CREATE VIEW memory.v AS SELECT a.k FROM s.tbl a, app.orders b", 0, "");
+		REQUIRE_NO_FAIL(con.Query("USE s"));
+		check("CREATE VIEW v AS SELECT k FROM tbl", 0, foreign_table);
+		REQUIRE_NO_FAIL(con.Query("USE versioned"));
+		check("CREATE VIEW s.v AS SELECT k FROM local_tbl AT (VERSION => 1)", 0, foreign_table);
+		REQUIRE_NO_FAIL(con.Query("USE memory.ambiguous"));
+		check("CREATE VIEW s.v AS SELECT k FROM ambiguous.tbl", 0, "Ambiguous reference");
+		check("CREATE VIEW IF NOT EXISTS s.existing AS SELECT k FROM ambiguous.tbl", 0, "");
+		REQUIRE_NO_FAIL(con.Query("USE memory"));
+	};
+	check_views(false);
+	check("CREATE VIEW s.v AS WITH MACRO m() AS TABLE (FROM m()) FROM m()", 0, "infinite recursion");
+	REQUIRE_NO_FAIL(con.Query("RESET disabled_optimizers"));
+	check_views(true);
+
+	// the labels of an enum are read once, so the query does not have to run on the remote
+	auto outcome = RunQuery(con, "CREATE TYPE s.local_labels AS ENUM (SELECT k FROM tbl)");
+	REQUIRE(outcome.pushed.empty());
+	outcome = RunQuery(con, "CREATE TYPE s.remote_labels AS ENUM (SELECT k FROM s.tbl)");
+	REQUIRE(outcome.pushed == vector<string> {"STATEMENT: CREATE TYPE remote_labels AS ENUM (SELECT k FROM tbl);"});
+	REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers = 'remote_pushdown'"));
+	auto result = con.Query("SELECT enum_first(NULL::s.local_labels)");
+	REQUIRE(CHECK_COLUMN(result, 0, {"local"}));
+}
+
 TEST_CASE("Time travel scans cannot prove that a column has the current table's complete key domain",
           "[api][optimizer]") {
 	DBConfig config;
