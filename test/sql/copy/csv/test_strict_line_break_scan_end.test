@@ -1,0 +1,229 @@
+# name: test/sql/copy/csv/test_strict_line_break_scan_end.test
+# description: A strict read of a \r\n file refuses a line break that is not a \r\n where a buffer or a scan ends
+# group: [csv]
+
+# every buffer is the boundary of a scan of its own in the parallel reads
+statement ok
+SET threads=4
+
+# a carriage return alone behind a value
+statement ok
+COPY (SELECT ('1;2' || chr(13) || chr(10) || '3;456' || chr(13) || '7;8' || chr(13) || chr(10))::BLOB)
+TO '{TEST_DIR}/strict_cr_value.csv' (FORMAT BLOB);
+
+# a carriage return alone behind a delimiter
+statement ok
+COPY (SELECT ('1;2' || chr(13) || chr(10) || '3456;' || chr(13) || '7;8' || chr(13) || chr(10))::BLOB)
+TO '{TEST_DIR}/strict_cr_delimiter.csv' (FORMAT BLOB);
+
+# a carriage return alone behind a complete line break
+statement ok
+COPY (SELECT ('1;2' || chr(13) || chr(10) || '3;4' || chr(13) || chr(10) || chr(13) || '7;8' || chr(13)
+|| chr(10))::BLOB) TO '{TEST_DIR}/strict_cr_break.csv' (FORMAT BLOB);
+
+# a line feed alone behind a line break, the buffer of 11 bytes ends between the carriage return and its line feed
+statement ok
+COPY (SELECT ('1;2' || chr(13) || chr(10) || '3;456' || chr(13) || chr(10) || chr(10) || '7;8' || chr(13)
+|| chr(10))::BLOB) TO '{TEST_DIR}/strict_lf_split.csv' (FORMAT BLOB);
+
+# a line feed alone behind a line break that ends the buffer of 11 bytes
+statement ok
+COPY (SELECT ('1;2' || chr(13) || chr(10) || '3;45' || chr(13) || chr(10) || chr(10) || '5;6' || chr(13) || chr(10)
+|| '7;8' || chr(13) || chr(10))::BLOB) TO '{TEST_DIR}/strict_lf_break.csv' (FORMAT BLOB);
+
+# a line feed alone behind a line break that ends the buffer of 11 bytes, as the last byte of the file
+statement ok
+COPY (SELECT ('1;2' || chr(13) || chr(10) || '3;45' || chr(13) || chr(10) || chr(10))::BLOB)
+TO '{TEST_DIR}/strict_lf_file_end.csv' (FORMAT BLOB);
+
+# the buffer of 11 bytes ends behind a delimiter, a line break and a line feed alone follow
+statement ok
+COPY (SELECT ('1;2' || chr(13) || chr(10) || '34567;' || chr(13) || chr(10) || chr(10) || '7;8' || chr(13)
+|| chr(10))::BLOB) TO '{TEST_DIR}/strict_lf_delimiter.csv' (FORMAT BLOB);
+
+# the buffer of 11 bytes ends behind a delimiter, two carriage returns follow
+statement ok
+COPY (SELECT ('1;2' || chr(13) || chr(10) || '34567;' || chr(13) || chr(13) || chr(10) || '7;8' || chr(13)
+|| chr(10))::BLOB) TO '{TEST_DIR}/strict_cr_cr.csv' (FORMAT BLOB);
+
+foreach file cr_value cr_delimiter cr_break lf_split lf_break lf_file_end lf_delimiter cr_cr
+
+# one buffer
+statement error
+SELECT * FROM read_csv('{TEST_DIR}/strict_{file}.csv', auto_detect=false, header=false, delim=';', quote='',
+escape='', new_line='\r\n', columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, parallel=false)
+----
+The CSV Parser state machine reached an invalid state
+
+# the carriage returns alone are the last byte of the first buffer, the line feeds alone the first or the second
+# byte of the second one
+foreach parallel false true
+
+statement error
+SELECT * FROM read_csv('{TEST_DIR}/strict_{file}.csv', auto_detect=false, header=false, delim=';', quote='',
+escape='', new_line='\r\n', columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, max_line_size=11, buffer_size=11,
+parallel={parallel})
+----
+The CSV Parser state machine reached an invalid state
+
+endloop
+
+endloop
+
+# a parallel scan ends behind the carriage return alone, which starts an empty line behind a split line break
+statement ok
+COPY (SELECT ('1;2' || chr(13) || chr(10) || '3;456' || chr(13) || chr(10) || chr(13) || '7;8' || chr(13)
+|| chr(10))::BLOB) TO '{TEST_DIR}/strict_cr_empty_line.csv' (FORMAT BLOB);
+
+# the carriage return alone starts the second buffer behind a delimiter
+statement ok
+COPY (SELECT ('1;2' || chr(13) || chr(10) || '34567;' || chr(13) || '7;8' || chr(13) || chr(10))::BLOB)
+TO '{TEST_DIR}/strict_cr_buffer_start.csv' (FORMAT BLOB);
+
+# the carriage return alone ends the row whose last value crosses the buffer end
+statement ok
+COPY (SELECT ('1;2' || chr(13) || chr(10) || '3;45678' || chr(13) || '9;0' || chr(13) || chr(10))::BLOB)
+TO '{TEST_DIR}/strict_cr_value_crosses.csv' (FORMAT BLOB);
+
+foreach file cr_empty_line cr_buffer_start cr_value_crosses
+
+foreach options parallel=false max_line_size=11,buffer_size=11,parallel=false max_line_size=11,buffer_size=11
+
+statement error
+SELECT * FROM read_csv('{TEST_DIR}/strict_{file}.csv', auto_detect=false, header=false, delim=';', quote='',
+escape='', new_line='\r\n', columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, {options})
+----
+The CSV Parser state machine reached an invalid state
+
+endloop
+
+endloop
+
+# four scan ranges of 11 bytes in a buffer, a line feed alone follows the line break of the row at the start of the
+# second one
+statement ok
+COPY (SELECT ('1;2' || chr(13) || chr(10) || '3;45' || chr(13) || chr(10) || '6;7' || chr(13) || chr(10) || chr(10)
+|| '8;9' || chr(13) || chr(10) || 'c;d' || chr(13) || chr(10) || 'e;f' || chr(13) || chr(10))::BLOB)
+TO '{TEST_DIR}/strict_lf_range_start.csv' (FORMAT BLOB);
+
+# the row that crosses the start of the second scan range ends at a carriage return alone
+statement ok
+COPY (SELECT ('1;2' || chr(13) || chr(10) || '3;4' || chr(13) || chr(10) || '5;6789' || chr(13) || 'a;b' || chr(13)
+|| chr(10) || 'c;d' || chr(13) || chr(10) || 'e;f' || chr(13) || chr(10))::BLOB)
+TO '{TEST_DIR}/strict_cr_range_start.csv' (FORMAT BLOB);
+
+foreach file lf_range_start cr_range_start
+
+foreach options parallel=false max_line_size=11,buffer_size=44,parallel=false max_line_size=11,buffer_size=44
+
+statement error
+SELECT * FROM read_csv('{TEST_DIR}/strict_{file}.csv', auto_detect=false, header=false, delim=';', quote='',
+escape='', new_line='\r\n', columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, {options})
+----
+The CSV Parser state machine reached an invalid state
+
+endloop
+
+endloop
+
+foreach parallel false true
+
+# an invalid state is not an error that can be ignored
+statement error
+SELECT * FROM read_csv('{TEST_DIR}/strict_cr_value.csv', auto_detect=false, header=false, delim=';', quote='',
+escape='', new_line='\r\n', columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, max_line_size=11, buffer_size=11,
+parallel={parallel}, ignore_errors=true)
+----
+The CSV Parser state machine reached an invalid state
+
+# a read that is not strict takes the carriage return as a line break
+query II
+SELECT * FROM read_csv('{TEST_DIR}/strict_cr_value.csv', auto_detect=false, header=false, delim=';', quote='',
+escape='', new_line='\r\n', columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, max_line_size=11, buffer_size=11,
+parallel={parallel}, strict_mode=false) ORDER BY a
+----
+1	2
+3	456
+7	8
+
+endloop
+
+# valid files, the buffer of 11 bytes ends between a carriage return and its line feed
+statement ok
+COPY (SELECT ('1;2' || chr(13) || chr(10) || '3;456' || chr(13) || chr(10) || '7;8' || chr(13) || chr(10))::BLOB)
+TO '{TEST_DIR}/strict_split_line_break.csv' (FORMAT BLOB);
+
+# an empty line behind that line break
+statement ok
+COPY (SELECT ('1;2' || chr(13) || chr(10) || '3;456' || chr(13) || chr(10) || chr(13) || chr(10) || '7;8' || chr(13)
+|| chr(10))::BLOB) TO '{TEST_DIR}/strict_split_line_break_empty_line.csv' (FORMAT BLOB);
+
+# the state machine accepts a quote behind a carriage return
+statement ok
+COPY (SELECT ('1;2' || chr(13) || chr(10) || '3;456' || chr(13) || '"7";8' || chr(13) || chr(10))::BLOB)
+TO '{TEST_DIR}/strict_cr_quote.csv' (FORMAT BLOB);
+
+foreach file split_line_break split_line_break_empty_line cr_quote
+
+query II
+SELECT * FROM read_csv('{TEST_DIR}/strict_{file}.csv', auto_detect=false, header=false, delim=';', quote='"',
+escape='', new_line='\r\n', columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, parallel=false)
+----
+1	2
+3	456
+7	8
+
+foreach parallel false true
+
+query II
+SELECT * FROM read_csv('{TEST_DIR}/strict_{file}.csv', auto_detect=false, header=false, delim=';', quote='"',
+escape='', new_line='\r\n', columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, max_line_size=11, buffer_size=11,
+parallel={parallel}) ORDER BY a
+----
+1	2
+3	456
+7	8
+
+endloop
+
+endloop
+
+# four scan ranges of 11 bytes in a buffer, an empty line follows the line break of the row at the start of the
+# second one
+statement ok
+COPY (SELECT ('1;2' || chr(13) || chr(10) || '3;45' || chr(13) || chr(10) || '6;7' || chr(13) || chr(10) || chr(13)
+|| chr(10) || '8;9' || chr(13) || chr(10) || 'c;d' || chr(13) || chr(10) || 'e;f' || chr(13) || chr(10))::BLOB)
+TO '{TEST_DIR}/strict_empty_line_range_start.csv' (FORMAT BLOB);
+
+foreach parallel false true
+
+query II
+SELECT * FROM read_csv('{TEST_DIR}/strict_empty_line_range_start.csv', auto_detect=false, header=false, delim=';',
+quote='', escape='', new_line='\r\n', columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, max_line_size=11, buffer_size=44,
+parallel={parallel}) ORDER BY a
+----
+1	2
+3	45
+6	7
+8	9
+c	d
+e	f
+
+endloop
+
+# the line feed of the last line break is the only byte of the second buffer
+statement ok
+COPY (SELECT ('1;2' || chr(13) || chr(10) || '3;456' || chr(13) || chr(10))::BLOB)
+TO '{TEST_DIR}/strict_split_line_break_file_end.csv' (FORMAT BLOB);
+
+foreach parallel false true
+
+query II
+SELECT * FROM read_csv('{TEST_DIR}/strict_split_line_break_file_end.csv', auto_detect=false, header=false, delim=';',
+quote='', escape='', new_line='\r\n', columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, max_line_size=11, buffer_size=11,
+parallel={parallel}) ORDER BY a
+----
+1	2
+3	456
+
+endloop
