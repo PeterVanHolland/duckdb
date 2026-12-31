@@ -26,6 +26,12 @@
       ]
     },
     {
+      "reason": "Explaining an EXECUTE binds the prepared statement again, the fixture executes cached plans after a rename",
+      "paths": [
+        "test/sql/attach/attach_alias_stays_in_transaction.test"
+      ]
+    },
+    {
       "reason": "Planning the explained statement draws a second sample seed, which moves the seeded sequence on",
       "paths": [
         "test/sql/function/numeric/setseed_pinned_values.test"

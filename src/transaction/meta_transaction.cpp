@@ -279,11 +279,47 @@ shared_ptr<AttachedDatabase> MetaTransaction::GetReferencedDatabaseOwning(const 
 void MetaTransaction::DetachDatabase(AttachedDatabase &database) {
 	lock_guard<mutex> guard(referenced_database_lock);
 	used_databases.erase(database.GetName());
+	detached_databases.insert(database.oid);
 }
 
 AttachedDatabase &MetaTransaction::UseDatabase(shared_ptr<AttachedDatabase> &database) {
-	auto &db_ref = *database;
 	lock_guard<mutex> guard(referenced_database_lock);
+	return UseDatabaseInternal(database);
+}
+
+void MetaTransaction::UseListedDatabases(vector<shared_ptr<AttachedDatabase>> &databases) {
+	lock_guard<mutex> guard(referenced_database_lock);
+	identifier_map_t<optional_ptr<AttachedDatabase>> renamed_databases;
+	bool has_renamed_databases = false;
+	for (auto &database : databases) {
+		auto &name = database->GetName();
+		optional_ptr<AttachedDatabase> named;
+		auto used_entry = used_databases.find(name);
+		if (used_entry != used_databases.end()) {
+			named = used_entry->second.get();
+		} else if (referenced_databases.find(*database) == referenced_databases.end()) {
+			if (!has_renamed_databases) {
+				// only a database that is new to the transaction can have the name of a renamed one
+				renamed_databases = GetRenamedDatabases(nullptr);
+				has_renamed_databases = true;
+			}
+			auto renamed = renamed_databases.find(name);
+			if (renamed != renamed_databases.end()) {
+				named = renamed->second;
+			}
+		}
+		if (named && !RefersToSameObject(*named, *database)) {
+			throw TransactionException(
+			    "Database name %s was already used by a different database in this transaction - commit or roll back "
+			    "the transaction to list the database that has the name now",
+			    name);
+		}
+		UseDatabaseInternal(database);
+	}
+}
+
+AttachedDatabase &MetaTransaction::UseDatabaseInternal(shared_ptr<AttachedDatabase> &database) {
+	auto &db_ref = *database;
 	auto entry = referenced_databases.find(db_ref);
 	if (entry == referenced_databases.end()) {
 		auto used_entry = used_databases.emplace(db_ref.GetName(), db_ref);
@@ -297,6 +333,36 @@ AttachedDatabase &MetaTransaction::UseDatabase(shared_ptr<AttachedDatabase> &dat
 		referenced_databases.emplace(reference<AttachedDatabase>(db_ref), database);
 	}
 	return db_ref;
+}
+
+identifier_map_t<optional_ptr<AttachedDatabase>>
+MetaTransaction::GetRenamedDatabases(optional_ptr<const Identifier> name) {
+	identifier_map_t<optional_ptr<AttachedDatabase>> result;
+	for (auto &entry : used_databases) {
+		auto &database = entry.second.get();
+		if (detached_databases.count(database.oid) || (name && !(database.GetName() == *name))) {
+			continue;
+		}
+		auto renamed = result.emplace(database.GetName(), &database);
+		if (!renamed.second && renamed.first->second && !RefersToSameObject(*renamed.first->second, database)) {
+			// null marks a name that two databases of the transaction have
+			renamed.first->second = nullptr;
+		}
+	}
+	return result;
+}
+
+optional_ptr<AttachedDatabase> MetaTransaction::GetRenamedDatabase(const Identifier &name,
+                                                                   optional_ptr<AttachedDatabase> attached) {
+	lock_guard<mutex> guard(referenced_database_lock);
+	if (attached && referenced_databases.find(*attached) != referenced_databases.end()) {
+		// the transaction uses the database that is attached under the name
+		return nullptr;
+	}
+	// the database manager decides when two databases of the transaction have the name
+	auto renamed_databases = GetRenamedDatabases(name);
+	auto renamed = renamed_databases.find(name);
+	return renamed == renamed_databases.end() ? nullptr : renamed->second;
 }
 
 void MetaTransaction::ModifyDatabase(ClientContext &context, AttachedDatabase &db,

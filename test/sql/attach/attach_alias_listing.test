@@ -1,0 +1,170 @@
+# name: test/sql/attach/attach_alias_listing.test
+# description: A catalog listing shows no database under a name that means another database of the transaction
+# group: [attach]
+
+statement ok
+ATTACH '{TEST_DIR}/alias_listing_other.db' AS other
+
+statement ok
+CREATE TABLE other.t AS SELECT 7 AS i
+
+statement ok
+DETACH other
+
+statement ok
+ATTACH '{TEST_DIR}/alias_listing_first.db' AS spare
+
+statement ok
+CREATE TABLE spare.t AS SELECT 1 AS i
+
+statement ok con1
+BEGIN
+
+query I con1
+SELECT i FROM spare.t
+----
+1
+
+statement ok con2
+ALTER DATABASE spare SET ALIAS TO lake2
+
+# the database of the transaction is listed under its new name
+query I con1
+SELECT count(*) FROM duckdb_tables() WHERE database_name = 'lake2' AND table_name = 't'
+----
+1
+
+statement ok con2
+ATTACH OR REPLACE '{TEST_DIR}/alias_listing_other.db' AS lake2
+
+query I con1
+SELECT i FROM lake2.t
+----
+1
+
+query I con1
+SELECT i FROM lake2.t
+----
+1
+
+# a listing does not give the name to the replacement
+statement error con1
+SELECT count(*) FROM duckdb_tables() WHERE database_name = 'lake2' AND table_name = 't'
+----
+Database name "lake2" was already used by a different database in this transaction
+
+statement ok con1
+ROLLBACK
+
+query I con1
+SELECT i FROM lake2.t
+----
+7
+
+query I con1
+SELECT count(*) FROM duckdb_tables() WHERE database_name = 'lake2' AND table_name = 't'
+----
+1
+
+statement ok
+DETACH lake2
+
+# two databases swap a name while a transaction uses both
+statement ok
+ATTACH '{TEST_DIR}/alias_listing_first.db' AS spare
+
+statement ok
+ATTACH '{TEST_DIR}/alias_listing_second.db' AS second
+
+statement ok
+CREATE TABLE second.u AS SELECT 2 AS i
+
+statement ok con1
+BEGIN
+
+query I con1
+SELECT i FROM spare.t
+----
+1
+
+query I con1
+SELECT i FROM second.u
+----
+2
+
+statement ok con2
+ALTER DATABASE spare SET ALIAS TO moved
+
+statement ok con2
+ALTER DATABASE second SET ALIAS TO spare
+
+query I con1
+SELECT i FROM spare.t
+----
+1
+
+# the name means the first database in the transaction, the tables of the second are not listed under it
+statement error con1
+SELECT database_name, table_name FROM duckdb_tables()
+----
+Database name "spare" was already used by a different database in this transaction
+
+statement ok con1
+ROLLBACK
+
+query II con1
+SELECT database_name, table_name FROM duckdb_tables() WHERE database_name IN ('spare', 'moved') ORDER BY ALL
+----
+moved	t
+spare	u
+
+# a listing without a filter meets the same name
+statement ok con1
+BEGIN
+
+query I con1
+SELECT i FROM spare.u
+----
+2
+
+statement ok con2
+ALTER DATABASE spare SET ALIAS TO second
+
+statement ok con2
+ALTER DATABASE moved SET ALIAS TO spare
+
+statement error con1
+SELECT count(*) FROM information_schema.tables
+----
+Database name "spare" was already used by a different database in this transaction
+
+statement ok con1
+ROLLBACK
+
+statement ok con1
+BEGIN
+
+query I con1
+SELECT i FROM second.u
+----
+2
+
+statement ok con2
+ALTER DATABASE second SET ALIAS TO third
+
+statement ok con2
+ALTER DATABASE spare SET ALIAS TO second
+
+statement error con1
+SHOW ALL TABLES
+----
+Database name "second" was already used by a different database in this transaction
+
+statement ok con1
+ROLLBACK
+
+query II con1
+SELECT database_name, table_name FROM duckdb_tables() WHERE database_name IN ('second', 'third') ORDER BY ALL
+----
+second	t
+third	u

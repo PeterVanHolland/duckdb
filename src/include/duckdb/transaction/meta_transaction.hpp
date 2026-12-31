@@ -118,11 +118,21 @@ public:
 		return all_transactions;
 	}
 	optional_ptr<AttachedDatabase> GetReferencedDatabase(const Identifier &name);
+	//! The one database with an entry here whose current name is `name`, unless the transaction detached it or uses
+	//! `attached`. The caller holds the lock of the database manager, which protects the names
+	optional_ptr<AttachedDatabase> GetRenamedDatabase(const Identifier &name, optional_ptr<AttachedDatabase> attached);
 	shared_ptr<AttachedDatabase> GetReferencedDatabaseOwning(const Identifier &name);
 	AttachedDatabase &UseDatabase(shared_ptr<AttachedDatabase> &database);
+	//! Use the databases of a catalog listing, throws if a listed name refers to another database of the transaction.
+	//! The caller holds the lock of the database manager
+	void UseListedDatabases(vector<shared_ptr<AttachedDatabase>> &databases);
 	void DetachDatabase(AttachedDatabase &database);
 
 private:
+	//! UseDatabase for a caller that holds referenced_database_lock
+	AttachedDatabase &UseDatabaseInternal(shared_ptr<AttachedDatabase> &database);
+	//! The databases in use that the transaction did not detach by current name, only those named `name` if given
+	identifier_map_t<optional_ptr<AttachedDatabase>> GetRenamedDatabases(optional_ptr<const Identifier> name);
 	friend class SecretManager;
 
 	//! Lock to prevent all_transactions and transactions from getting out of sync.
@@ -157,6 +167,8 @@ private:
 	bool rollback_vote = false;
 	//! The identifier the transaction was exported under
 	string share_id;
+	//! The oids of the databases that this transaction detached or replaced itself.
+	unordered_set<idx_t> detached_databases;
 	//! Secrets that only live for the duration of this transaction.
 	unique_ptr<SecretStorage> transaction_secret_storage;
 };
