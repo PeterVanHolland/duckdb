@@ -1,0 +1,104 @@
+# name: test/sql/copy/parquet/parquet_metadata_many_files.test
+# description: The metadata functions keep the order of many small files without the buffers of a batch per file
+# group: [parquet]
+
+require parquet
+
+statement ok
+SET threads = 4
+
+# one file of two rows for every value of p
+statement ok
+COPY (SELECT i AS id, i % 1000 AS p FROM range(2000) t(i)) TO '{TEST_DIR}/metadata_many_files'
+(FORMAT parquet, PARTITION_BY (p))
+
+statement ok
+SET VARIABLE files = (SELECT list(file ORDER BY file) FROM glob('{TEST_DIR}/metadata_many_files/**/*.parquet'))
+
+query I
+SELECT len(getvariable('files'))
+----
+1000
+
+statement ok
+SET memory_limit = '200MB'
+
+# a table of the full metadata fits, and its rows are in the order of the files
+statement ok
+CREATE TABLE full_metadata AS SELECT * FROM parquet_full_metadata(getvariable('files'))
+
+query I
+SELECT list(parquet_file_metadata[1].file_name ORDER BY rowid) = getvariable('files') FROM full_metadata
+----
+true
+
+# so are the rows of the functions with one row per file, per column and per schema element
+statement ok
+CREATE TABLE file_metadata AS SELECT * FROM parquet_file_metadata(getvariable('files'))
+
+query I
+SELECT list(file_name ORDER BY rowid) = getvariable('files') FROM file_metadata
+----
+true
+
+statement ok
+CREATE TABLE column_metadata AS SELECT * FROM parquet_metadata(getvariable('files'))
+
+query I
+SELECT list(file_name ORDER BY rowid) = getvariable('files') FROM column_metadata
+----
+true
+
+statement ok
+CREATE TABLE schema_elements AS SELECT * FROM parquet_schema(getvariable('files'))
+
+query II
+SELECT count(*), list(file_name ORDER BY rowid) = list(file_name ORDER BY file_name) FROM schema_elements
+----
+2000	true
+
+# a few files still get a batch each
+statement ok
+CREATE TABLE few_files AS SELECT * FROM parquet_file_metadata(getvariable('files')[:3])
+
+query I
+SELECT list(file_name ORDER BY rowid) = getvariable('files')[:3] FROM few_files
+----
+true
+
+# files of 700 columns, a third of them without rows, so that the rows of a file end in the next chunk
+statement ok
+SET VARIABLE wide_sql = (
+	SELECT 'SELECT ' || string_agg('i AS c' || j, ', ' ORDER BY j) || ' FROM range(3) t(i)' FROM range(700) t(j)
+)
+
+statement ok
+CREATE TABLE wide AS FROM query(getvariable('wide_sql'))
+
+loop i 0 12
+
+statement ok
+COPY (FROM wide WHERE c0 < {i} % 3) TO '{TEST_DIR}/metadata_wide_{i}.parquet'
+
+endloop
+
+statement ok
+SET VARIABLE wide_files = (SELECT list(file ORDER BY file) FROM glob('{TEST_DIR}/metadata_wide_*.parquet'))
+
+statement ok
+CREATE TABLE wide_columns AS SELECT * FROM parquet_metadata(getvariable('wide_files'))
+
+query III
+SELECT count(*), list(file_name ORDER BY rowid) = list(file_name ORDER BY file_name),
+	list(column_id ORDER BY rowid) = list(column_id ORDER BY file_name, column_id)
+FROM wide_columns
+----
+5600	true	true
+
+statement ok
+CREATE TABLE wide_schema AS SELECT * FROM parquet_schema(getvariable('wide_files'))
+
+query II
+SELECT count(*), list(file_name ORDER BY rowid) = list(file_name ORDER BY file_name) FROM wide_schema
+----
+8412	true
