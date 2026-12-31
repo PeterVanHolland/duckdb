@@ -1658,6 +1658,60 @@ TEST_CASE("Path one-off tests", "[file_system]") {
 	CHECK(Path::FromString("a").Join(std::vector<string>({"b", "c"})).ToString() == "a/b/c");
 }
 
+#ifndef _WIN32
+TEST_CASE("Listing and glob keep a backslash in the name of a file or directory", "[file_system]") {
+	auto &fs = TestLocalFileSystem();
+	auto directory = TestCreatePath("backslash_names");
+	if (fs.DirectoryExists(directory)) {
+		fs.RemoveDirectory(directory);
+	}
+	fs.CreateDirectory(directory);
+	auto sub_directory = directory + R"(/\sub)";
+	fs.CreateDirectory(sub_directory);
+	CreateDummyFile(directory + R"(/a\b.csv)");
+	CreateDummyFile(directory + R"(/\c.csv)");
+	CreateDummyFile(sub_directory + R"(/d\e.csv)");
+	CreateDummyFile(sub_directory + "/plain.csv");
+	fs.CreateDirectory(sub_directory + "/mid");
+	CreateDummyFile(sub_directory + "/mid/f.csv");
+
+	vector<string> names;
+	REQUIRE(fs.ListFiles(directory, [&](const string &name, bool is_directory) {
+		REQUIRE(is_directory == (name == R"(\sub)"));
+		names.push_back(name);
+	}));
+	std::sort(names.begin(), names.end());
+	REQUIRE(names == vector<string>({R"(\c.csv)", R"(\sub)", R"(a\b.csv)"}));
+
+	REQUIRE(fs.Glob(directory + "/*.csv").size() == 2);
+	// a literal component below a listed directory
+	auto below = fs.Glob(directory + "/*/plain.csv");
+	REQUIRE(below.size() == 1);
+	REQUIRE(below[0].path == sub_directory + "/plain.csv");
+	REQUIRE(fs.Glob(directory + "/*/mid/*.csv").size() == 1);
+	REQUIRE(fs.Glob(directory + "/*/mid/f.csv").size() == 1);
+	REQUIRE(fs.Glob(directory + "/**/plain.csv").size() == 1);
+	REQUIRE(fs.Glob(directory + "/**/mid/*.csv").size() == 1);
+	REQUIRE(fs.Glob(directory + "/*/**/plain.csv").size() == 1);
+	auto crawled = fs.Glob(directory + "/**");
+	REQUIRE(crawled.size() == 5);
+	for (auto &file : crawled) {
+		REQUIRE(fs.FileExists(file.path));
+	}
+	// a glob below the working directory names the files without a prefix
+	auto working_directory = FileSystem::GetWorkingDirectory();
+	TestChangeDirectory(directory);
+	auto relative = fs.Glob("*.csv");
+	TestChangeDirectory(working_directory);
+	REQUIRE(relative.size() == 2);
+	for (auto &file : relative) {
+		REQUIRE(file.path.find('/') == string::npos);
+	}
+	fs.RemoveDirectory(directory);
+	REQUIRE(!fs.DirectoryExists(directory));
+}
+#endif
+
 #ifdef _WIN32
 TEST_CASE("Check path canonicalization on Windows", "[file_system]") {
 	auto &fs = TestLocalFileSystem();
