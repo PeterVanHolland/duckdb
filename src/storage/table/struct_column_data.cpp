@@ -121,7 +121,7 @@ void StructColumnData::InitializeScan(ColumnScanState &state) {
 }
 
 void StructColumnData::InitializeScanWithOffset(ColumnScanState &state, idx_t row_idx) {
-	D_ASSERT(row_idx < count);
+	D_ASSERT(row_idx <= count);
 	state.offset_in_column = row_idx;
 	state.current = nullptr;
 

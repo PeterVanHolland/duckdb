@@ -140,6 +140,8 @@ private:
 	mutex deleted_tables_lock;
 	//! The tables the transaction deleted committed rows from
 	reference_set_t<DataTableInfo> deleted_tables;
+	//! The tables that the commit appends to
+	vector<reference<DuckTableEntry>> appended_tables;
 	//! Guards checkpoint_lock and vacuum_lock (statements of the transaction can run concurrently)
 	mutex lock_keys_lock;
 	//! Lock that prevents checkpoints from starting

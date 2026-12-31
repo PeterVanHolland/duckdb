@@ -777,7 +777,7 @@ TEST_CASE("ColumnData::Select lazily skips unmatched segments across boundaries"
 		column.InitializeScan(state);
 		Vector result(LogicalType::VARCHAR);
 		SelectionVector empty_sel;
-		column.Select(TransactionData::Unversioned(), 0, state, result, empty_sel, 0);
+		column.Select(TransactionData::Unversioned(), 0, state, result, STANDARD_VECTOR_SIZE, empty_sel, 0);
 		REQUIRE(result.size() == 0);
 		REQUIRE(state.offset_in_column == STANDARD_VECTOR_SIZE);
 		REQUIRE_FALSE(state.initialized);
@@ -790,7 +790,7 @@ TEST_CASE("ColumnData::Select lazily skips unmatched segments across boundaries"
 		result.Initialize();
 		SelectionVector next_sel(1);
 		next_sel.set_index(0, 5);
-		column.Select(TransactionData::Unversioned(), 1, state, result, next_sel, 1);
+		column.Select(TransactionData::Unversioned(), 1, state, result, STANDARD_VECTOR_SIZE, next_sel, 1);
 		REQUIRE(result.size() == 1);
 		REQUIRE(result.GetValue(0) == Value(expected_string(STANDARD_VECTOR_SIZE + 5)));
 	}
@@ -803,7 +803,7 @@ TEST_CASE("ColumnData::Select lazily skips unmatched segments across boundaries"
 		Vector result(LogicalType::VARCHAR);
 		SelectionVector sel(1);
 		sel.set_index(0, 0);
-		column.Select(TransactionData::Unversioned(), 0, state, result, sel, 1);
+		column.Select(TransactionData::Unversioned(), 0, state, result, STANDARD_VECTOR_SIZE, sel, 1);
 		REQUIRE(result.size() == 1);
 		REQUIRE(result.GetValue(0) == Value(expected_string(0)));
 		REQUIRE(state.offset_in_column == STANDARD_VECTOR_SIZE);
@@ -816,7 +816,7 @@ TEST_CASE("ColumnData::Select lazily skips unmatched segments across boundaries"
 
 		result.Initialize();
 		sel.set_index(0, 7);
-		column.Select(TransactionData::Unversioned(), 1, state, result, sel, 1);
+		column.Select(TransactionData::Unversioned(), 1, state, result, STANDARD_VECTOR_SIZE, sel, 1);
 		REQUIRE(result.size() == 1);
 		REQUIRE(result.GetValue(0) == Value(expected_string(STANDARD_VECTOR_SIZE + 7)));
 	}
@@ -830,7 +830,7 @@ TEST_CASE("ColumnData::Select lazily skips unmatched segments across boundaries"
 		const idx_t target_row = segs[2]->GetRowStart() + 1;
 		SelectionVector sel(1);
 		sel.set_index(0, target_row);
-		column.Select(TransactionData::Unversioned(), 0, state, result, sel, 1);
+		column.Select(TransactionData::Unversioned(), 0, state, result, STANDARD_VECTOR_SIZE, sel, 1);
 		REQUIRE(result.size() == 1);
 		REQUIRE(result.GetValue(0) == Value(expected_string(target_row)));
 		REQUIRE(state.offset_in_column == STANDARD_VECTOR_SIZE);
@@ -859,7 +859,7 @@ TEST_CASE("ColumnData::Select lazily skips unmatched segments across boundaries"
 		for (idx_t i = 0; i < rows.size(); i++) {
 			sel.set_index(i, rows[i]);
 		}
-		column.Select(TransactionData::Unversioned(), 0, state, result, sel, rows.size());
+		column.Select(TransactionData::Unversioned(), 0, state, result, STANDARD_VECTOR_SIZE, sel, rows.size());
 		REQUIRE(result.size() == rows.size());
 		REQUIRE(state.offset_in_column == STANDARD_VECTOR_SIZE);
 		REQUIRE_FALSE(state.initialized);
@@ -876,7 +876,7 @@ TEST_CASE("ColumnData::Select lazily skips unmatched segments across boundaries"
 		result.Initialize();
 		SelectionVector next_sel(1);
 		next_sel.set_index(0, 11);
-		column.Select(TransactionData::Unversioned(), 1, state, result, next_sel, 1);
+		column.Select(TransactionData::Unversioned(), 1, state, result, STANDARD_VECTOR_SIZE, next_sel, 1);
 		REQUIRE(result.size() == 1);
 		REQUIRE(result.GetValue(0) == Value(expected_string(STANDARD_VECTOR_SIZE + 11)));
 		REQUIRE(state.previous_states.empty());

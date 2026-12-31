@@ -115,7 +115,8 @@ DataTable::DataTable(ClientContext &context, DataTable &parent, ColumnDefinition
 	default_executor.AddExpression(default_value);
 
 	// prevent any new tuples from being added to the parent
-	lock_guard<mutex> parent_lock(parent.append_lock);
+	unique_lock<mutex> parent_lock;
+	parent.LockBetweenCommits(parent_lock).unlock();
 
 	this->row_groups = parent.row_groups->AddColumn(context, new_column, default_executor);
 
@@ -148,7 +149,8 @@ DataTable::DataTable(ClientContext &context, DataTable &parent, idx_t removed_co
     : db(parent.db), info(parent.info), version(DataTableVersion::MAIN_TABLE) {
 	// prevent any new tuples from being added to the parent
 	auto &local_storage = LocalStorage::Get(context, db);
-	lock_guard<mutex> parent_lock(parent.append_lock);
+	unique_lock<mutex> parent_lock;
+	parent.LockBetweenCommits(parent_lock).unlock();
 
 	for (auto &column_def : parent.column_definitions) {
 		column_definitions.emplace_back(column_def.Copy());
@@ -203,7 +205,8 @@ DataTable::DataTable(ClientContext &context, DataTable &parent, BoundConstraint 
 	// lock, so they finish before the table is replaced or see the replaced table. It is taken before the append
 	// lock, as publishing an index does, and the locks of the storage are only tried while it is held.
 	auto index_key = local_storage.LockNewIndexExclusive(parent);
-	lock_guard<mutex> parent_lock(parent.append_lock);
+	unique_lock<mutex> parent_lock;
+	parent.LockBetweenCommits(parent_lock).unlock();
 	// publishing needs this lock and fails once the parent is ALTERED, so no index appears after this count
 	if (max_index_count.IsValid() && info->indexes.CountBuiltIndexes() > max_index_count.GetIndex()) {
 		throw DependencyException("Cannot alter entry %s because there are entries that depend on it.",
@@ -235,7 +238,8 @@ DataTable::DataTable(ClientContext &context, DataTable &parent, idx_t changed_id
 	// Function state can acquire transaction locks. Initialize it before taking the append lock.
 	ExpressionExecutor cast_executor(context, cast_expr);
 	// prevent any tuples from being added to the parent
-	lock_guard<mutex> parent_lock(parent.append_lock);
+	unique_lock<mutex> parent_lock;
+	parent.LockBetweenCommits(parent_lock).unlock();
 	for (auto &column_def : parent.column_definitions) {
 		column_definitions.emplace_back(column_def.Copy());
 	}
@@ -435,23 +439,27 @@ bool DataTable::HasUniqueIndexes() const {
 	return info->indexes.HasUniqueIndexes();
 }
 
-unique_lock<mutex> DataTable::LockMainTableForIndex(unique_lock<mutex> &table_lock) {
+unique_lock<mutex> DataTable::LockBetweenCommits(unique_lock<mutex> &table_lock) {
 	while (true) {
 		auto commit_lock = db.GetStorageManager().GetCommitLock();
 		// an ALTER holds the append lock while replacing the table: don't wait for it under the commit lock
 		table_lock = unique_lock<mutex>(append_lock, std::try_to_lock);
-		if (!table_lock.owns_lock()) {
-			commit_lock.unlock();
-			lock_guard<mutex> wait_for_alter(append_lock);
-			continue;
+		if (table_lock.owns_lock()) {
+			return commit_lock;
 		}
-		if (!IsMainTable()) {
-			// commits to the new table cannot maintain an index on the old columns
-			throw TransactionException(
-			    "Transaction conflict: cannot add an index to a table that has been altered or dropped");
-		}
-		return commit_lock;
+		commit_lock.unlock();
+		lock_guard<mutex> wait_for_alter(append_lock);
 	}
+}
+
+unique_lock<mutex> DataTable::LockMainTableForIndex(unique_lock<mutex> &table_lock) {
+	auto commit_lock = LockBetweenCommits(table_lock);
+	if (!IsMainTable()) {
+		// commits to the new table cannot maintain an index on the old columns
+		throw TransactionException(
+		    "Transaction conflict: cannot add an index to a table that has been altered or dropped");
+	}
+	return commit_lock;
 }
 
 shared_ptr<IndexEntry> DataTable::AddBuildingIndex(ClientContext &context, DuckTransaction &transaction,
@@ -1402,6 +1410,12 @@ void DataTable::WriteToLog(WriteAheadLog &log, idx_t row_start, idx_t count,
 void DataTable::CommitAppend(transaction_t commit_id, idx_t row_start, idx_t count) {
 	lock_guard<mutex> lock(append_lock);
 	row_groups->CommitAppend(commit_id, row_start, count);
+}
+
+void DataTable::PublishAppends() {
+	// a checkpoint must not replace the row groups meanwhile
+	lock_guard<mutex> lock(append_lock);
+	row_groups->PublishAppends();
 }
 
 void DataTable::RevertAppendInternal(idx_t start_row) {

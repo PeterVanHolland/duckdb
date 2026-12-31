@@ -1515,6 +1515,8 @@ void WriteAheadLogDeserializer::ReplayRowGroupData() {
 		}
 	}
 	storage.MergeStorage(new_row_groups, nullptr);
+	// the deletes of the same transaction look the rows up
+	storage.PublishAppends();
 }
 
 void WriteAheadLogDeserializer::ReplayDelete() {

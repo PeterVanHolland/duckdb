@@ -1,0 +1,96 @@
+# name: test/sql/parallelism/interquery/concurrent_failed_commit_appends.test_slow
+# description: Scans beside failing commits do not count the rows that these commits take back
+# group: [interquery]
+
+require skip_reload
+
+# after a checkpoint the commits would append a row group of their own
+statement ok
+SET wal_autocheckpoint = '1TB'
+
+# the last row group ends with a full vector, so the rows of the commits begin a new one
+statement ok
+CREATE TABLE t AS SELECT range AS a FROM range(122880 + 2048)
+
+statement ok
+SET GLOBAL debug_force_commit_failure = true
+
+concurrentloop threadid 0 6
+
+loop i 0 300
+
+onlyif threadid>=2
+query I
+SELECT count(*) FROM t WHERE a >= 122880
+----
+2048
+
+# the last row group holds one row less than the limit
+onlyif threadid>=2
+query III
+SELECT count(*), min(a), max(a) FROM (SELECT a FROM t ORDER BY a DESC LIMIT 2049)
+----
+2049	122879	124927
+
+endloop
+
+loop i 0 5000
+
+onlyif threadid<2
+statement error
+INSERT INTO t VALUES (1000000)
+----
+Forced commit failure
+
+endloop
+
+endloop
+
+statement ok
+SET GLOBAL debug_force_commit_failure = false
+
+# the rows of the commits go into the last vector of a small table and into new segments of its columns
+foreach value i concat('text',i) [i,i+1] if(i<600,[],[i]) struct_pack(x:=i,y:=[i]) [i,i,i]::INTEGER[3]
+
+statement ok
+CREATE OR REPLACE TABLE small AS SELECT i AS a, {value} AS b, i AS c FROM range(600) r(i)
+
+statement ok
+SET GLOBAL debug_force_commit_failure = true
+
+concurrentloop threadid 0 6
+
+loop i 0 1000
+
+onlyif threadid>=2
+query II
+SELECT count(b), sum(c) FROM small WHERE a % 7 = 3
+----
+86	25843
+
+onlyif threadid>=2
+query II
+SELECT count(b), sum(c) FROM small WHERE a % 7 = 9
+----
+0	NULL
+
+onlyif threadid>=2
+query I
+SELECT count(*) > 0 FROM pragma_storage_info('small')
+----
+true
+
+onlyif threadid<2
+statement error
+INSERT INTO small SELECT i, {value}, i FROM range(1400) r(i)
+----
+Forced commit failure
+
+endloop
+
+endloop
+
+statement ok
+SET GLOBAL debug_force_commit_failure = false
+
+endloop
