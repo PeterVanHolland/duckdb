@@ -63,6 +63,8 @@ GlobalUserSettings &GlobalUserSettings::operator=(const GlobalUserSettings &othe
 	settings_map = other.settings_map;
 	extension_parameters = other.extension_parameters;
 	settings_version = other.settings_version.load();
+	// the caches of the old settings can have the same version
+	uuid = UUID::GenerateRandomUUID();
 	return *this;
 }
 
