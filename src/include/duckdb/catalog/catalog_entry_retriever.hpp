@@ -70,7 +70,8 @@ public:
 	          OnEntryNotFound on_entry_not_found = OnEntryNotFound::THROW_EXCEPTION);
 
 	const CatalogSearchPath &GetSearchPath() const;
-	void SetSearchPath(vector<CatalogSearchEntry> entries);
+	//! With before_temporary the entries are searched in front of the temporary schema
+	void SetSearchPath(vector<CatalogSearchEntry> entries, bool before_temporary = false);
 
 	void SetCallback(catalog_entry_callback_t callback);
 	catalog_entry_callback_t GetCallback();

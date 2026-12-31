@@ -1,0 +1,75 @@
+# name: test/sql/catalog/view/view_catalog_alias_temporary.test
+# description: Test that a view reads the entries of its own catalog beside temporary entries of their names
+# group: [view]
+
+statement ok
+ATTACH '{TEST_DIR}/view_catalog_alias_temporary.db' AS db1;
+
+statement ok
+CREATE TABLE db1.t AS SELECT 1 AS i, 2 AS j;
+
+statement ok
+CREATE MACRO db1.m() AS 1;
+
+statement ok
+CREATE SCHEMA db1.s1;
+
+statement ok
+CREATE VIEW db1.v AS SELECT i FROM db1.t;
+
+statement ok
+CREATE VIEW db1.s1.v_schema AS SELECT i FROM db1.main.t;
+
+statement ok
+CREATE VIEW db1.v_macro AS SELECT db1.m() AS i;
+
+statement ok
+CREATE VIEW db1.v_name AS SELECT i FROM t;
+
+statement ok
+CREATE TEMP TABLE t AS SELECT 99 AS i;
+
+statement ok
+CREATE TEMP MACRO m() AS 99;
+
+statement ok
+CREATE TEMP TABLE only_temporary AS SELECT 5 AS i;
+
+# a view created beside the temporary table binds the table of its catalog
+statement ok
+CREATE VIEW db1.v_beside AS SELECT j FROM db1.t;
+
+query IIIII
+SELECT (SELECT i FROM db1.v), (SELECT i FROM db1.s1.v_schema), (SELECT i FROM db1.v_macro),
+       (SELECT i FROM db1.v_name), (SELECT j FROM db1.v_beside);
+----
+1	1	1	1	2
+
+# a statement and a temporary view still find the temporary entries first, also below a view of the catalog
+statement ok
+USE db1;
+
+statement ok
+CREATE TEMP VIEW temporary_view AS SELECT i FROM t;
+
+statement ok
+CREATE VIEW v_temporary AS SELECT (SELECT i FROM only_temporary) AS a, (SELECT i FROM temporary_view) AS b;
+
+query IIII
+SELECT (SELECT i FROM t), m(), a, b FROM v_temporary;
+----
+99	99	5	99
+
+statement ok
+RESET search_path;
+
+statement ok
+DETACH db1;
+
+statement ok
+ATTACH '{TEST_DIR}/view_catalog_alias_temporary.db' AS db2;
+
+query III
+SELECT (SELECT i FROM db2.v), (SELECT i FROM db2.s1.v_schema), (SELECT i FROM db2.v_macro);
+----
+1	1	1
