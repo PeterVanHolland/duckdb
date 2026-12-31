@@ -1,0 +1,80 @@
+# name: test/sql/catalog/function/test_macro_schema_call_in_view.test
+# description: Test a macro that calls a function through its schema, in a view that is read from another database
+# group: [function]
+
+statement ok
+ATTACH ':memory:' AS db1
+
+statement ok
+ATTACH ':memory:' AS db2
+
+statement ok
+CREATE SCHEMA db1.s
+
+# the macro has the name of a function of the system catalog
+statement ok
+CREATE MACRO db1.s.sign(x) AS x + 1000
+
+statement ok
+USE db1
+
+statement ok
+CREATE MACRO db1.s.calls_sign(x) AS s.sign(x)
+
+statement ok
+CREATE MACRO db1.s.calls_twice(x) AS s.calls_sign(x) + 1
+
+statement ok
+CREATE MACRO db1.s.sign_table(x) AS TABLE (SELECT s.calls_sign(x) AS a)
+
+statement ok
+CREATE VIEW db1.s.v AS SELECT s.calls_sign(1) AS a, s.calls_twice(1) AS b
+
+statement ok
+CREATE VIEW db1.s.table_v AS SELECT * FROM s.sign_table(1)
+
+query II
+SELECT * FROM db1.s.v
+----
+1001	1002
+
+query I
+SELECT * FROM db1.s.table_v
+----
+1001
+
+statement ok
+USE db2
+
+# the body of the macro finds the schema next to the view
+query II
+SELECT * FROM db1.s.v
+----
+1001	1002
+
+query I
+SELECT * FROM db1.s.table_v
+----
+1001
+
+# outside of a view the body is resolved where the macro is called
+statement error
+SELECT db1.s.calls_sign(1)
+----
+Referenced column "s" was not found
+
+statement ok
+CREATE SCHEMA db2.s
+
+statement ok
+CREATE MACRO db2.s.sign(x) AS x + 5
+
+query I
+SELECT db1.s.calls_sign(1)
+----
+6
+
+query II
+SELECT * FROM db1.s.v
+----
+1001	1002
