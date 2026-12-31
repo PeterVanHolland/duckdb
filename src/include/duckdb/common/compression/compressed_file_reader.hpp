@@ -246,6 +246,9 @@ private:
 	//! Where decoding the next block in order got: a decode that waits for reads in the middle of a block is continued
 	//! by the next call
 	InOrderBlockProgress in_order_block;
+	//! The byte decoded past the last full block, which starts the next block
+	data_t in_order_next_byte = 0;
+	bool in_order_has_next_byte = false;
 	//! The decompressed size of the file, once decoding in order reached its end
 	optional_idx in_order_decompressed_size;
 

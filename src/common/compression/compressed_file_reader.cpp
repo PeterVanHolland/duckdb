@@ -910,6 +910,11 @@ CompressedFileReader::DecodeStep CompressedFileReader::DecodeInOrder(ReaderGuard
 			}
 			in_order_decoder->StartStream();
 		}
+		if (in_order_has_next_byte) {
+			buffer[0] = in_order_next_byte;
+			in_order_block.produced = 1;
+			in_order_has_next_byte = false;
+		}
 		in_order_block.started = true;
 	}
 	in_order_busy = true;
@@ -920,8 +925,19 @@ CompressedFileReader::DecodeStep CompressedFileReader::DecodeInOrder(ReaderGuard
 	bool failed = false;
 	BlockDecodeState state(*in_order_decoder, buffer, in_order_block.skip, block_size);
 	state.produced = in_order_block.produced;
+	// a byte past a full block tells whether the stream ends with it
+	data_t next_byte = 0;
+	BlockDecodeState next_byte_state(*in_order_decoder, &next_byte, 0, 1);
+	auto decode = [&](const_data_ptr_t &in, const_data_ptr_t in_end, bool is_last) {
+		while (!next_byte_state.Full()) {
+			auto &target = state.Full() ? next_byte_state : state;
+			if (!target.Decode(in, in_end, is_last)) {
+				break;
+			}
+		}
+	};
 	try {
-		while (!state.Full()) {
+		while (!next_byte_state.Full()) {
 			if (in_order_decoder->Finished()) {
 				// the stream ended with the file
 				reached_end = true;
@@ -931,11 +947,11 @@ CompressedFileReader::DecodeStep CompressedFileReader::DecodeInOrder(ReaderGuard
 				// the input ran out: drain the decoder, which checks that the stream ended
 				guard.unlock();
 				const_data_ptr_t no_input = nullptr;
-				while (!state.Full() && state.Decode(no_input, no_input, true)) {
-				}
+				decode(no_input, no_input, true);
 				guard.lock();
-				reached_end = in_order_decoder->Finished();
-				if (!state.Full() && !reached_end) {
+				// a decoder that finished with the byte past the block ends the stream in the next block
+				reached_end = in_order_decoder->Finished() && !next_byte_state.Full();
+				if (!next_byte_state.Full() && !reached_end) {
 					throw IOException("Failed to decompress \"%s\": the decoder made no progress", GetPath());
 				}
 				break;
@@ -954,10 +970,9 @@ CompressedFileReader::DecodeStep CompressedFileReader::DecodeInOrder(ReaderGuard
 			const_data_ptr_t in = data + (position - chunk->offset);
 			const_data_ptr_t in_end = data + chunk->size;
 			const bool is_last = chunk->End() >= file_size;
-			while (!state.Full() && state.Decode(in, in_end, is_last)) {
-			}
+			decode(in, in_end, is_last);
 			position = chunk->offset + NumericCast<idx_t>(in - data);
-			if (!state.Full() && !in_order_decoder->Finished() && in != in_end) {
+			if (!next_byte_state.Full() && !in_order_decoder->Finished() && in != in_end) {
 				throw IOException("Failed to decompress \"%s\": the decoder made no progress", GetPath());
 			}
 			guard.lock();
@@ -984,6 +999,10 @@ CompressedFileReader::DecodeStep CompressedFileReader::DecodeInOrder(ReaderGuard
 	}
 	in_order_block = InOrderBlockProgress();
 	in_order_next_block = block_idx + 1;
+	if (next_byte_state.Full()) {
+		in_order_next_byte = next_byte;
+		in_order_has_next_byte = true;
+	}
 	if (reached_end) {
 		in_order_decompressed_size = block_start + state.produced;
 	}
@@ -1000,6 +1019,7 @@ void CompressedFileReader::Reset() {
 	next_read_offset = 0;
 	decoded_sizes.clear();
 	in_order_block = InOrderBlockProgress();
+	in_order_has_next_byte = false;
 	first_undecoded_block = 0;
 	progress.store(0, std::memory_order_relaxed);
 	if (in_order_compressed_start.IsValid()) {
