@@ -75,6 +75,8 @@ public:
 	//! Acquire a shared checkpoint lock for a statement, or return an empty key if this transaction already holds one.
 	StorageLockKey GetCheckpointLockForStatement();
 	void SetModifications(DatabaseModificationType type) override;
+	//! Keeps vacuums from starting until the transaction ends. Returns false when one is running.
+	bool TryPreventVacuum();
 
 	bool ShouldWriteToWAL(AttachedDatabase &db);
 	ErrorData PreFlushOptimisticBlocks(ClientContext &context, AttachedDatabase &db) noexcept;
@@ -140,6 +142,8 @@ private:
 	mutex deleted_tables_lock;
 	//! The tables the transaction deleted committed rows from
 	reference_set_t<DataTableInfo> deleted_tables;
+	//! The tables that the commit appends to
+	vector<reference<DuckTableEntry>> appended_tables;
 	//! Guards checkpoint_lock and vacuum_lock (statements of the transaction can run concurrently)
 	mutex lock_keys_lock;
 	//! Lock that prevents checkpoints from starting

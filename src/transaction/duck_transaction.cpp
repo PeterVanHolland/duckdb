@@ -140,6 +140,7 @@ void DuckTransaction::PushAppend(DuckTableEntry &table_entry, idx_t start_row, i
 	append_info->table = &table_entry;
 	append_info->start_row = start_row;
 	append_info->count = row_count;
+	appended_tables.push_back(table_entry);
 }
 
 UndoBufferReference DuckTransaction::CreateUpdateInfo(DuckTableEntry &table_entry, idx_t type_size, idx_t capacity,
@@ -318,6 +319,9 @@ ErrorData DuckTransaction::Commit(AttachedDatabase &db, CommitInfo &commit_info,
 			commit_info.wal_sync_offset = commit_state->FlushCommit(commit_info.commit_id, sync_now);
 		}
 		drop_state.FinalizeCommit(manager.Cast<DuckTransactionManager>());
+		for (auto &table : appended_tables) {
+			table.get().GetStorage().PublishAppends();
+		}
 		return ErrorData();
 	} catch (std::exception &ex) {
 		// Record the error and run RevertCommit() outside this try-catch: RevertCommit() iterates the
@@ -397,6 +401,14 @@ void DuckTransaction::SetModifications(DatabaseModificationType type) {
 			vacuum_lock = GetTransactionManager().SharedVacuumLock();
 		}
 	}
+}
+
+bool DuckTransaction::TryPreventVacuum() {
+	lock_guard<mutex> guard(lock_keys_lock);
+	if (!vacuum_lock) {
+		vacuum_lock = GetTransactionManager().TrySharedVacuumLock();
+	}
+	return bool(vacuum_lock);
 }
 
 StorageLockKey DuckTransaction::TryGetCheckpointLock() {

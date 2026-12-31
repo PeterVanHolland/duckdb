@@ -342,16 +342,17 @@ void ColumnScanState::NextInternal(idx_t count) {
 		return;
 	}
 	offset_in_column += count;
-	while (offset_in_column >= current->GetRowStart() + current->GetNode().count) {
-		current = segment_tree->GetNextSegment(*current);
+	if (offset_in_column < current->GetRowEnd()) {
+		return;
+	}
+	// the segments past the end of the scan can belong to a running commit, a revert erases them under this lock
+	auto l = segment_tree->Lock();
+	while (current && offset_in_column >= current->GetRowEnd()) {
+		current = segment_tree->GetNextSegment(l, *current);
 		initialized = false;
 		segment_checked = false;
-		if (!current) {
-			break;
-		}
 	}
-	D_ASSERT(!current || (offset_in_column >= current->GetRowStart() &&
-	                      offset_in_column < current->GetRowStart() + current->GetNode().count));
+	D_ASSERT(!current || offset_in_column >= current->GetRowStart());
 }
 
 idx_t ColumnScanState::GetPositionInSegment() const {
@@ -394,7 +395,7 @@ TableScanOptions &CollectionScanState::GetOptions() {
 }
 
 ParallelCollectionScanState::ParallelCollectionScanState()
-    : collection(nullptr), current_row_group(nullptr), skipped_rows(0) {
+    : collection(nullptr), current_row_group(nullptr), total_rows(0), skipped_rows(0) {
 }
 
 void ParallelCollectionScanState::AssignRowGroup(optional_ptr<SegmentNode<RowGroup>> row_group) {

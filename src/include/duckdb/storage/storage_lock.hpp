@@ -92,6 +92,8 @@ public:
 	StorageLockKey GetExclusiveLock();
 	//! Get a shared lock
 	StorageLockKey GetSharedLock();
+	//! Try to get a shared lock without waiting, returns an empty key when that fails
+	StorageLockKey TryGetSharedLock();
 	//! Try to get an exclusive lock - if we cannot get it immediately we return an empty key
 	StorageLockKey TryGetExclusiveLock();
 	//! This is a special method that only exists for checkpointing

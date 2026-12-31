@@ -18,8 +18,8 @@ namespace duckdb {
 
 struct OffsetPruningResult {
 	idx_t offset_remainder;
-	idx_t pruned_row_group_count;
-	idx_t leading_null_group_offset;
+	//! The start rows of the row groups that the offset skips
+	unordered_set<idx_t> skipped_row_groups;
 };
 
 class RowGroupReorderer {
@@ -27,8 +27,8 @@ public:
 	RowGroupReorderer(const RowGroupOrderOptions &options_p, TransactionData transaction_p);
 	optional_ptr<SegmentNode<RowGroup>> GetRootSegment(RowGroupSegmentTree &row_groups);
 	optional_ptr<SegmentNode<RowGroup>> GetNextRowGroup(SegmentNode<RowGroup> &row_group);
-	//! The number of rows in the row groups that will be scanned (after pruning)
-	idx_t ScanRowCount() const;
+	//! The number of rows before scan_end in the row groups that will be scanned (after pruning)
+	idx_t ScanRowCount(idx_t scan_end) const;
 
 	static Value RetrieveStat(const BaseStatistics &stats, OrderByStatistics order_by, OrderByColumnType column_type);
 	static OffsetPruningResult GetOffsetAfterPruning(OrderByStatistics order_by, OrderByColumnType column_type,

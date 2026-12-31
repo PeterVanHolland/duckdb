@@ -76,7 +76,7 @@ idx_t StandardColumnData::ScanCount(ColumnScanState &state, Vector &result, idx_
 }
 
 void StandardColumnData::Filter(TransactionData transaction, idx_t vector_index, ColumnScanState &state, Vector &result,
-                                SelectionVector &sel, idx_t &count, const TableFilter &filter,
+                                idx_t target_count, SelectionVector &sel, idx_t &count, const TableFilter &filter,
                                 TableFilterState &filter_state) {
 	// check if we can do a specialized select
 	// the compression functions need to support this
@@ -85,7 +85,6 @@ void StandardColumnData::Filter(TransactionData transaction, idx_t vector_index,
 	bool filter_includes_validity = compression && compression->validity == CompressionValidity::NO_VALIDITY_REQUIRED;
 	auto validity_compression = validity->GetCompressionFunction();
 	bool validity_has_filter = filter_includes_validity || (validity_compression && validity_compression->filter);
-	auto target_count = GetVectorCount(vector_index);
 	auto scan_type = GetVectorScanType(state, target_count, result);
 	bool scan_entire_vector = scan_type == ScanVectorType::SCAN_ENTIRE_VECTOR;
 	bool verify_fetch_row = state.scan_options && state.scan_options->force_fetch_row;
@@ -108,7 +107,8 @@ void StandardColumnData::Filter(TransactionData transaction, idx_t vector_index,
 			ColumnSegment::FilterSelection(sel, result, filter_state, scan_count, count);
 		} else {
 			// Cached evaluation requires safe predicates and complete value validity.
-			ColumnData::Filter(transaction, vector_index, state, result, sel, count, filter, filter_state);
+			ColumnData::Filter(transaction, vector_index, state, result, target_count, sel, count, filter,
+			                   filter_state);
 		}
 		return;
 	}
@@ -121,25 +121,24 @@ void StandardColumnData::Filter(TransactionData transaction, idx_t vector_index,
 }
 
 void StandardColumnData::Select(TransactionData transaction, idx_t vector_index, ColumnScanState &state, Vector &result,
-                                SelectionVector &sel, idx_t sel_count) {
+                                idx_t target_count, SelectionVector &sel, idx_t sel_count) {
 	// check if we can do a specialized select
 	// the compression functions need to support this
 	auto compression = GetCompressionFunction();
 	bool has_select = compression && compression->select;
 	auto validity_compression = validity->GetCompressionFunction();
 	bool validity_has_select = validity_compression && validity_compression->select;
-	auto target_count = GetVectorCount(vector_index);
 	auto scan_type = GetVectorScanType(state, target_count, result);
 	if (!has_select || !validity_has_select || HasUpdates() || validity->HasUpdates()) {
 		// the updates need to be merged into the entire vector, so we cannot select
-		ColumnData::Select(transaction, vector_index, state, result, sel, sel_count);
+		ColumnData::Select(transaction, vector_index, state, result, target_count, sel, sel_count);
 		return;
 	}
 	// a scan references uncompressed data without copying it: slicing beats gathering unless few rows are selected
 	static constexpr idx_t UNCOMPRESSED_SELECT_DENSITY = 5;
 	if (compression->type == CompressionType::COMPRESSION_UNCOMPRESSED &&
 	    sel_count * UNCOMPRESSED_SELECT_DENSITY > target_count) {
-		ColumnData::Select(transaction, vector_index, state, result, sel, sel_count);
+		ColumnData::Select(transaction, vector_index, state, result, target_count, sel, sel_count);
 		return;
 	}
 	SelectVector(state, result, target_count, sel, sel_count, scan_type);

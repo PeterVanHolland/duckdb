@@ -199,6 +199,8 @@ public:
 	void FinalizeAppend(DuckTransaction &transaction, TableAppendState &state);
 	//! Commit the append
 	void CommitAppend(transaction_t commit_id, idx_t row_start, idx_t count);
+	//! Let scans read the appended rows, once nothing can revert them any more
+	void PublishAppends();
 	//! Write a segment of the table to the WAL
 	void WriteToLog(WriteAheadLog &log, idx_t row_start, idx_t count, optional_ptr<StorageCommitState> commit_state);
 	//! Revert a set of appends made by the given AppendState, used to revert appends in the event of an error during
@@ -353,6 +355,8 @@ private:
 
 	//! Rebuild all indexes after vacuuming changed rowid's (used with vacuum_rebuild_indexes setting).
 	void RebuildIndexes();
+	//! Takes the append lock while no commit runs, so all rows of the table are there to stay. Returns the commit lock
+	unique_lock<mutex> LockBetweenCommits(unique_lock<mutex> &table_lock);
 	//! Takes the commit and append locks; throws if an ALTER replaced the table
 	unique_lock<mutex> LockMainTableForIndex(unique_lock<mutex> &table_lock);
 

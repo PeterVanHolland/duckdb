@@ -196,6 +196,7 @@ public:
 
 	void InitializeEmpty(const vector<LogicalType> &types, ColumnDataType data_type);
 	bool HasChanges(VisibilityBound bound) const;
+	bool HasRevertedAppends() const;
 
 	//! Initialize a scan over this row_group
 	bool InitializeScan(CollectionScanState &state, SegmentNode<RowGroup> &node);
@@ -262,8 +263,8 @@ public:
 	RowGroupWriteData WriteToDisk(RowGroupWriteInfo &info) const;
 	//! Returns the number of committed rows (count - committed deletes)
 	idx_t GetCommittedRowCount();
-	//! Returns the number of rows visible to the given transaction
-	idx_t GetVisibleRowCount(TransactionData transaction);
+	//! Returns the number of rows with a row id before scan_end
+	static idx_t GetRowCountBefore(const SegmentNode<RowGroup> &row_group, idx_t scan_end);
 	//! Count visible rows in a scan assignment starting at a vector boundary
 	idx_t GetVisibleRowCount(TransactionData transaction, idx_t start_vector, idx_t scan_count);
 	bool CanReuseMetadata(RowGroupWriter &writer) const;
@@ -294,11 +295,14 @@ public:
 
 	void GetColumnSegmentInfo(Context &context, idx_t row_group_index, vector<ColumnSegmentInfo> &result,
 	                          const ColumnSegmentInfoScanOptions &options = ColumnSegmentInfoScanOptions {});
-	static PartitionStatistics GetPartitionStats(SegmentNode<RowGroup> &row_group, TransactionData transaction);
+	//! The statistics of the rows before scan_end
+	static PartitionStatistics GetPartitionStats(SegmentNode<RowGroup> &row_group, TransactionData transaction,
+	                                             idx_t scan_end);
 	//! Whether the statistics of the given column describe exactly the rows visible to the transaction.
 	//! Deleted, updated, reverted, or invisible rows leave the statistics as a superset of the visible values, so a
 	//! statistics bound is then not necessarily attained by any row visible to the transaction.
-	bool ColumnStatsReflectVisibleRows(const StorageIndex &column_idx, TransactionData transaction);
+	//! The scan reads the first scan_count rows. Read the statistics before the call, a running append changes them.
+	bool ColumnStatsReflectVisibleRows(const StorageIndex &column_idx, TransactionData transaction, idx_t scan_count);
 
 	idx_t GetAllocationSize() const {
 		return allocation_size;

@@ -1,0 +1,178 @@
+# name: test/sql/topn/test_top_n_offset_row_group_pruner_own_rows.test
+# description: An OFFSET leaves out the same row groups in the scans of a table and of the rows of the own transaction
+# group: [topn]
+
+require noforcestorage
+
+statement ok
+ATTACH '{TEST_DIR}/top_n_offset_own_rows.db' AS db (ROW_GROUP_SIZE 2048)
+
+statement ok
+USE db
+
+statement ok
+CREATE TABLE source AS
+SELECT i, lpad(i::VARCHAR, 5, '0') AS s, i / 2 AS d, make_timestamp(i * 1000000) AS t FROM range(1001) r(i)
+
+statement ok
+CREATE TABLE keys AS FROM source WHERE i BETWEEN 1 AND 100
+
+# the own row is the first one of the order
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO keys FROM source WHERE i = 1000
+
+foreach key i s d t
+
+query III
+SELECT count(*), max(i), min(i) FROM (SELECT i FROM keys ORDER BY {key} DESC LIMIT 20 OFFSET 10)
+----
+20	91	72
+
+query III
+SELECT count(*), max(i), min(i) FROM (SELECT i FROM keys ORDER BY {key} DESC OFFSET 10)
+----
+91	91	1
+
+query III
+SELECT count(*), max(i), min(i) FROM (SELECT i FROM keys ORDER BY {key} DESC, i LIMIT 20 OFFSET 10)
+----
+20	91	72
+
+endloop
+
+query I
+DELETE FROM keys WHERE i NOT IN (SELECT i FROM keys ORDER BY i DESC LIMIT 20 OFFSET 10)
+----
+81
+
+statement ok
+ROLLBACK
+
+# the own row is the first one of the ascending and the last one of the descending order
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO keys FROM source WHERE i = 0
+
+foreach key i s d t
+
+query III
+SELECT count(*), max(i), min(i) FROM (SELECT i FROM keys ORDER BY {key} LIMIT 20 OFFSET 10)
+----
+20	29	10
+
+query III
+SELECT count(*), max(i), min(i) FROM (SELECT i FROM keys ORDER BY {key} DESC LIMIT 20 OFFSET 10)
+----
+20	90	71
+
+endloop
+
+statement ok
+ROLLBACK
+
+# several own row groups in front of those of the table, between them and behind them
+foreach first,last 0,6000 7000,13000 14000,20000
+
+statement ok
+CREATE OR REPLACE TABLE numbers AS FROM range(20000) r(i) WHERE i < {first} OR i >= {last}
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO numbers FROM range({first}, {last})
+
+foreach offset 1 2047 2048 5999 6000 7500 12999 13000 19980
+
+query II
+SELECT min(i) - {offset}, max(i) - {offset} FROM (SELECT i FROM numbers ORDER BY i LIMIT 20 OFFSET {offset})
+----
+0	19
+
+query II
+SELECT min(i) + {offset}, max(i) + {offset} FROM (SELECT i FROM numbers ORDER BY i DESC LIMIT 20 OFFSET {offset})
+----
+19980	19999
+
+endloop
+
+# rows that the transaction has deleted
+statement ok
+DELETE FROM numbers WHERE i % 2 = 1
+
+foreach offset 1 1024 3000 6000 9980
+
+query II
+SELECT min(i) - 2 * {offset}, max(i) - 2 * {offset} FROM (SELECT i FROM numbers ORDER BY i LIMIT 20 OFFSET {offset})
+----
+0	38
+
+endloop
+
+statement ok
+ROLLBACK
+
+endloop
+
+# a prepared statement reads the rows that the transaction has written since
+statement ok
+CREATE OR REPLACE TABLE numbers AS FROM range(10000) r(i)
+
+statement ok
+BEGIN
+
+statement ok
+PREPARE page AS SELECT i FROM numbers ORDER BY i DESC LIMIT 1 OFFSET 5000
+
+query I
+EXECUTE page
+----
+4999
+
+statement ok
+INSERT INTO numbers FROM range(10000, 10010)
+
+query I
+EXECUTE page
+----
+5009
+
+statement ok
+ROLLBACK
+
+# row groups that hold only NULL values
+statement ok
+CREATE TABLE with_nulls AS SELECT CASE WHEN i >= 2048 THEN i END AS k FROM range(6144) r(i)
+
+statement ok
+BEGIN
+
+statement ok
+INSERT INTO with_nulls SELECT NULL FROM range(100)
+
+query II
+SELECT count(*), count(k) FROM (SELECT k FROM with_nulls ORDER BY k NULLS FIRST OFFSET 2148)
+----
+4096	4096
+
+query II
+SELECT count(*), count(k) FROM (SELECT k FROM with_nulls ORDER BY k DESC NULLS FIRST LIMIT 200 OFFSET 2100)
+----
+200	152
+
+statement ok
+ROLLBACK
+
+# a plan keeps the row groups to leave out when it is serialized
+statement ok
+SET debug_verify_serializer = true
+
+query I
+SELECT i FROM numbers ORDER BY i LIMIT 1 OFFSET 5000
+----
+5000

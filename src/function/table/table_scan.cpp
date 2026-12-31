@@ -45,6 +45,7 @@
 #include "duckdb/parallel/scan_read_ahead.hpp"
 #include "duckdb/storage/data_table.hpp"
 #include "duckdb/storage/storage_index.hpp"
+#include "duckdb/storage/storage_manager.hpp"
 #include "duckdb/storage/table_io_manager.hpp"
 #include "duckdb/storage/table/column_segment.hpp"
 #include "duckdb/storage/table/data_table_info.hpp"
@@ -400,8 +401,7 @@ public:
 	DuckTableScanState(ClientContext &context, const FunctionData *bind_data_p)
 	    : TableScanGlobalState(context, bind_data_p), bind_data(bind_data_p->Cast<TableScanBindData>()),
 	      duck_table(bind_data.table.Cast<DuckTableEntry>()), tx(DuckTransaction::Get(context, duck_table.catalog)),
-	      storage(duck_table.GetStorage()), total_rows(storage.GetTotalRows()),
-	      progress(MaxValue<idx_t>(1, context.db->NumberOfThreads())) {
+	      storage(duck_table.GetStorage()), progress(MaxValue<idx_t>(1, context.db->NumberOfThreads())) {
 		// Persisted row groups can be smaller than the configured target size.
 		max_threads = MaxValue(max_threads, total_row_groups_to_scan);
 		for (auto &counter : progress) {
@@ -413,6 +413,9 @@ public:
 			index_build = storage.AddBuildingIndex(context, tx, *bind_data.index_template);
 		} else if (bind_data.index_build_info) {
 			index_build = storage.AddBuildingIndex(context, tx, *bind_data.index_build_info);
+		} else if (bind_data.is_create_index) {
+			// later commits do not reach this index, but the scan covers a commit that is running
+			storage.GetAttached().GetStorageManager().GetCommitLock().unlock();
 		}
 	}
 
@@ -431,7 +434,6 @@ private:
 	DuckTableEntry &duck_table;
 	DuckTransaction &tx;
 	DataTable &storage;
-	const idx_t total_rows;
 	//! Prepared after dynamic-filter merging and shared with worker and read-ahead scan states
 	TableScanInput scan_input;
 	optional_ptr<SampleOptions> sample_options;
@@ -496,7 +498,7 @@ public:
 			scan_state.local_state.reorderer =
 			    make_uniq<RowGroupReorderer>(*bind_data.order_options, TransactionData(tx));
 		}
-		scan_state.Initialize(scan_input, context, sample_options, total_rows);
+		scan_state.Initialize(scan_input, context, sample_options, state.scan_state.total_rows);
 		scan_state.options.force_fetch_row = Settings::Get<DebugForceFetchRowSetting>(context);
 	}
 
@@ -800,6 +802,7 @@ public:
 
 	double TableScanProgress(ClientContext &context, const FunctionData *bind_data_p) const override {
 		// The table is empty or smaller than the standard vector size.
+		const auto total_rows = state.scan_state.total_rows;
 		if (total_rows == 0) {
 			return 100;
 		}
@@ -1077,6 +1080,10 @@ vector<PartitionStatistics> TableScanGetPartitionStats(ClientContext &context, G
 	}
 	auto &bind_data = input.bind_data->Cast<TableScanBindData>();
 	auto &duck_table = bind_data.table.Cast<DuckTableEntry>();
+	if (input.keeps_row_starts && !DuckTransaction::Get(context, duck_table.catalog).TryPreventVacuum()) {
+		// the running vacuum can merge row groups before the query reads them
+		return {};
+	}
 	auto &storage = duck_table.GetStorage();
 	return storage.GetPartitionStats(context);
 }

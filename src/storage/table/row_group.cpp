@@ -416,9 +416,8 @@ bool RowGroup::InitializeScanInternal(CollectionScanState &state, SegmentNode<Ro
 	if (!RefersToSameObject(*payload, *this)) {
 		throw InternalException("RowGroup::InitializeScan segment node mismatch");
 	}
-	auto row_start = node.GetRowStart();
-	const auto end_row = row_start > state.max_row ? 0 : MinValue<idx_t>(this->count, state.max_row - row_start);
-	return state.InitializeRowGroupScan(node, std::move(payload), vector_offset, end_row);
+	return state.InitializeRowGroupScan(node, std::move(payload), vector_offset,
+	                                    GetRowCountBefore(node, state.max_row));
 }
 
 bool RowGroup::InitializeScanWithOffset(CollectionScanState &state, SegmentNode<RowGroup> &node, idx_t vector_offset,
@@ -681,11 +680,12 @@ void RowGroup::FinishVector(CollectionScanState &state) {
 }
 
 void RowGroup::NextVector(CollectionScanState &state) {
+	const auto count = MinValue<idx_t>(STANDARD_VECTOR_SIZE, state.RemainingAssignmentRows());
 	FinishVector(state);
 	const auto &column_ids = state.GetColumnIds();
 	for (idx_t i = 0; i < column_ids.size(); i++) {
 		const auto &column = column_ids[i];
-		GetColumn(column).Skip(state.column_scans[i]);
+		GetColumn(column).Skip(state.column_scans[i], count);
 	}
 }
 
@@ -1192,12 +1192,12 @@ private:
 			auto &result_vector = result.data[scan_idx];
 			if (count == 0) {
 				auto &col_data = group.GetColumn(column_idx);
-				col_data.Skip(state.column_scans[scan_idx]);
+				col_data.Skip(state.column_scans[scan_idx], max_count);
 				continue;
 			}
 			auto &col_data = group.GetColumn(column_idx);
 			col_data.Filter(options.transaction, state.vector_index, state.column_scans[scan_idx], result_vector,
-			                physical_rows, count, filter.filter, table_filter_state);
+			                max_count, physical_rows, count, filter.filter, table_filter_state);
 		}
 	}
 
@@ -1252,7 +1252,7 @@ private:
 					}
 				}
 			} else if (count == 0) {
-				group.GetColumn(column_ids[i]).Skip(state.column_scans[i]);
+				group.GetColumn(column_ids[i]).Skip(state.column_scans[i], max_count);
 			} else {
 				ReadColumn(i);
 			}
@@ -1266,7 +1266,8 @@ private:
 		if (read_inputs && count == max_count) {
 			column.Scan(options.transaction, state.vector_index, scan, result.data[i], max_count);
 		} else {
-			column.Select(options.transaction, state.vector_index, scan, result.data[i], physical_rows, count);
+			column.Select(options.transaction, state.vector_index, scan, result.data[i], max_count, physical_rows,
+			              count);
 		}
 	}
 
@@ -1844,8 +1845,9 @@ idx_t RowGroup::GetCommittedRowCount() {
 	return vinfo->GetRowCount(options, count);
 }
 
-idx_t RowGroup::GetVisibleRowCount(TransactionData transaction) {
-	return GetVisibleRowCount(transaction, 0, count);
+idx_t RowGroup::GetRowCountBefore(const SegmentNode<RowGroup> &row_group, idx_t scan_end) {
+	const auto row_start = row_group.GetRowStart();
+	return row_start > scan_end ? 0 : MinValue<idx_t>(row_group.GetNode().count, scan_end - row_start);
 }
 
 idx_t RowGroup::GetVisibleRowCount(TransactionData transaction, idx_t start_vector, idx_t scan_count) {
@@ -1860,6 +1862,10 @@ idx_t RowGroup::GetVisibleRowCount(TransactionData transaction, idx_t start_vect
 
 bool RowGroup::HasUnloadedDeletes() const {
 	return version_info->HasUnloadedDeletes();
+}
+
+bool RowGroup::HasRevertedAppends() const {
+	return version_info->HasRevertedAppends();
 }
 
 PerColumnMetadataBlocks RowGroup::ComputePerColumnMetadataBlocks() const {
@@ -2364,11 +2370,13 @@ struct DuckDBPartitionRowGroup : public PartitionRowGroup {
 	}
 
 	bool HasPendingWrites() override {
-		return row_group->HasChanges(VisibilityBound::AllCommitted());
+		// a revert sets its mark before it takes the changes back
+		return row_group->HasChanges(VisibilityBound::AllCommitted()) || row_group->HasRevertedAppends();
 	}
 };
 
-PartitionStatistics RowGroup::GetPartitionStats(SegmentNode<RowGroup> &row_group, TransactionData transaction) {
+PartitionStatistics RowGroup::GetPartitionStats(SegmentNode<RowGroup> &row_group, TransactionData transaction,
+                                                idx_t scan_end) {
 	auto &row_group_ref = row_group.GetNode();
 
 	PartitionStatistics result;
@@ -2382,10 +2390,10 @@ PartitionStatistics RowGroup::GetPartitionStats(SegmentNode<RowGroup> &row_group
 	}
 
 	// An append creates the version info before it raises the count, so read the count first
-	const idx_t row_count = row_group_ref.count;
+	const auto row_count = GetRowCountBefore(row_group, scan_end);
 	auto vinfo = row_group_ref.GetVersionInfoIfLoaded();
 	if (vinfo) {
-		result.count = row_group_ref.GetVisibleRowCount(transaction);
+		result.count = row_group_ref.GetVisibleRowCount(transaction, 0, row_count);
 	} else {
 		result.count = row_count;
 	}
@@ -2397,7 +2405,8 @@ PartitionStatistics RowGroup::GetPartitionStats(SegmentNode<RowGroup> &row_group
 	return result;
 }
 
-bool RowGroup::ColumnStatsReflectVisibleRows(const StorageIndex &column_idx, TransactionData transaction) {
+bool RowGroup::ColumnStatsReflectVisibleRows(const StorageIndex &column_idx, TransactionData transaction,
+                                             idx_t scan_count) {
 	if (HasUnloadedDeletes()) {
 		return false;
 	}
@@ -2406,18 +2415,20 @@ bool RowGroup::ColumnStatsReflectVisibleRows(const StorageIndex &column_idx, Tra
 		if (vinfo->HasDeletes()) {
 			return false;
 		}
-		if (GetVisibleRowCount(transaction) != count) {
+		if (GetVisibleRowCount(transaction, 0, scan_count) != scan_count) {
 			return false;
 		}
 	}
-	if (version_info->HasRevertedAppends()) {
-		return false;
-	}
 	auto primary_idx = column_idx.GetPrimaryIndex();
-	if (ColumnIsLoaded(primary_idx) && GetColumn(primary_idx).HasAnyUpdates()) {
-		return false;
+	if (ColumnIsLoaded(primary_idx)) {
+		auto &column = GetColumn(primary_idx);
+		// An append raises the count of the column before it changes the statistics
+		if (column.count != scan_count || column.HasAnyUpdates()) {
+			return false;
+		}
 	}
-	return true;
+	// A revert sets this before it lowers the counts, so read it last
+	return !version_info->HasRevertedAppends();
 }
 
 //===--------------------------------------------------------------------===//

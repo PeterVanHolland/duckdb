@@ -72,8 +72,10 @@ void ListColumnData::InitializePrefetch(PrefetchState &prefetch_state, ColumnSca
 	// we make an estimation by looking at how many rows the child column has versus this column
 	// e.g if the child column has 10K rows, and we have 1K rows, we estimate that each list has 10 elements
 	idx_t rows_per_list = 1;
-	if (child_column->count > this->count && this->count > 0) {
-		rows_per_list = child_column->count / this->count;
+	const idx_t list_count = count;
+	const idx_t child_count = child_column->count;
+	if (child_count > list_count && list_count > 0) {
+		rows_per_list = child_count / list_count;
 	}
 	// the child rows of the range are estimated from the child row the list scan is at, which last_offset holds
 	D_ASSERT(start_row >= scan_state.offset_in_column);
