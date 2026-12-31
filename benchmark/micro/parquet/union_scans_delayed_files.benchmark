@@ -1,0 +1,20 @@
+# name: benchmark/micro/parquet/union_scans_delayed_files.benchmark
+# description: UNION ALL of 128 Parquet scans when every file operation waits 4 ms, as remote storage does
+# group: [parquet]
+
+name Union Scans Delayed Files
+group micro
+subgroup parquet
+
+require parquet
+
+load
+COPY (SELECT range AS i, range % 128 AS part FROM range(12800)) TO '${BENCHMARK_DIR}/union_scans_delayed' (FORMAT parquet, PARTITION_BY part, FIELD_IDS {i: 1}, OVERWRITE_OR_IGNORE);
+SET VARIABLE union_scans = (SELECT string_agg(format('SELECT i FROM read_parquet(''{}'', schema = map {{1: {{name: ''i'', type: ''BIGINT'', default_value: NULL}}}})', file), ' UNION ALL ' ORDER BY file) FROM glob('${BENCHMARK_DIR}/union_scans_delayed/*/*.parquet'));
+SET GLOBAL debug_local_file_system_delay_ms=4;
+
+run
+SELECT count(*), sum(i) FROM query(getvariable('union_scans'))
+
+result II
+12800	81913600

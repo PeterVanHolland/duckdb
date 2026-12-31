@@ -692,6 +692,9 @@ public:
 				if (acquired == ScanReadAheadAcquire::EXHAUSTED) {
 					return false;
 				}
+				if (!claimed) {
+					return true;
+				}
 				l_state.job = unique_ptr_cast<ScanReadAheadJob, TableScanJob>(std::move(claimed));
 				l_state.row_groups_scanned++;
 				l_state.assignment_progress.Start(l_state.job->rows);

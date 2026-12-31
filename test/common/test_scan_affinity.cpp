@@ -706,6 +706,158 @@ TEST_CASE("Scan affinity wakes every parked consumer without another fetch", "[a
 	}
 }
 
+TEST_CASE("Read-ahead parks consumers on an executing file open and wakes them all when it ends", "[api][storage]") {
+	const auto policy = GENERATE(ScanReadAheadPolicy::ORDERED, ScanReadAheadPolicy::AFFINITY);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	REQUIRE_NO_FAIL(con.Query("SET async_threads=2"));
+	ScanReadyReadGate open_gate;
+	ScanReadyReadGate other_open_gate;
+	ScanReadyReadGate producer_gate;
+	ScanReadySignal rescheduled;
+	std::array<duckdb::shared_ptr<ScanReadyCallbackTask>, 3> tasks;
+	for (auto &task : tasks) {
+		task = make_shared_ptr<ScanReadyCallbackTask>(rescheduled);
+	}
+	// One job at a time, so the consumers cannot produce while the producer holds the slot.
+	ScanReadAhead scan(*con.context, policy, 1, nullptr, true, 2, 0);
+	ScanReadyReadGuard release_open(con, open_gate);
+	ScanReadyReadGuard release_other_open(con, other_open_gate);
+	std::atomic<idx_t> produced {0};
+	auto produce = [&](AsyncResult &) -> duckdb::unique_ptr<ScanReadAheadJob> {
+		if (produced.load() == 1) {
+			return nullptr;
+		}
+		// The producer waits for the open of its file.
+		producer_gate.Read();
+		return make_uniq<ReadyTestJob>(produced++);
+	};
+	auto acquire = [&](TableFunctionInput &input, duckdb::unique_ptr<ScanReadAheadJob> &job) {
+		return policy == ScanReadAheadPolicy::ORDERED ? scan.AcquireJob(*con.context, input, produce, job)
+		                                              : scan.AcquireReadyJob(*con.context, input, produce, job, 0);
+	};
+	scan.ScheduleFileOpen([&]() { open_gate.Read(); }, []() {});
+	scan.ScheduleFileOpen([&]() { other_open_gate.Read(); }, []() {});
+	const bool open_runs = open_gate.WaitForRead() && other_open_gate.WaitForRead();
+	auto produced_result = ScanReadAheadAcquire::EXHAUSTED;
+	duckdb::unique_ptr<ScanReadAheadJob> produced_job;
+	ScanReadyReadGuard producer(con, producer_gate);
+	producer.Start([&]() {
+		TableFunctionInput input(nullptr, nullptr, nullptr);
+		produced_result = acquire(input, produced_job);
+	});
+	const bool producing = producer_gate.WaitForRead();
+	bool parked_all = open_runs && producing;
+	if (parked_all) {
+		for (auto &task : tasks) {
+			InterruptState interrupt(task);
+			TableFunctionInput input(nullptr, nullptr, nullptr);
+			input.results_execution_mode = AsyncResultsExecutionMode::TASK_EXECUTOR;
+			input.interrupt_state = &interrupt;
+			duckdb::unique_ptr<ScanReadAheadJob> job;
+			const auto result = acquire(input, job);
+			parked_all &= result == ScanReadAheadAcquire::PARKED && !job &&
+			              input.async_result.GetResultType() == AsyncResultType::BLOCKED &&
+			              !input.async_result.HasTasks();
+		}
+	}
+	const auto before_open_ends = rescheduled.Count();
+	open_gate.Release();
+	// A resumed consumer may stop early, so the end of one open wakes every waiter while the other open runs.
+	const bool woke_all = parked_all && rescheduled.Wait(tasks.size());
+	other_open_gate.Release();
+	const bool joined = producer.Join();
+	scan.CancelAndDrain();
+	const bool produced_first =
+	    produced_result == ScanReadAheadAcquire::ACQUIRED && produced_job && produced_job->batch_index == 0;
+	produced_job.reset();
+
+	REQUIRE(open_runs);
+	REQUIRE(producing);
+	REQUIRE(parked_all);
+	REQUIRE(before_open_ends == 0);
+	REQUIRE(woke_all);
+	REQUIRE(joined);
+	REQUIRE_FALSE(producer.error);
+	REQUIRE(produced_first);
+	for (auto &task : tasks) {
+		REQUIRE(task->reschedules.load() == 1);
+	}
+}
+
+TEST_CASE("Read-ahead resumes a parked ordered consumer when a job is pushed", "[api][storage]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	REQUIRE_NO_FAIL(con.Query("SET async_threads=1"));
+	ScanReadyReadGate open_gate;
+	ScanReadyReadGate producer_gate;
+	ScanReadySignal rescheduled;
+	auto consumer_task = make_shared_ptr<ScanReadyCallbackTask>(rescheduled);
+	ScanReadAhead scan(*con.context, ScanReadAheadPolicy::ORDERED, 1, nullptr);
+	ScanReadyReadGuard release_open(con, open_gate);
+	std::atomic<idx_t> produced {0};
+	std::atomic<bool> open_ended {false};
+	auto produce = [&](AsyncResult &) -> duckdb::unique_ptr<ScanReadAheadJob> {
+		if (produced.load() == 1) {
+			return nullptr;
+		}
+		producer_gate.Read();
+		return make_uniq<ReadyTestJob>(produced++);
+	};
+	scan.ScheduleFileOpen(
+	    [&]() {
+		    try {
+			    open_gate.Read();
+		    } catch (...) {
+			    open_ended = true;
+			    throw;
+		    }
+		    open_ended = true;
+	    },
+	    []() {});
+	const bool open_runs = open_gate.WaitForRead();
+	// A producer on another thread holds the only slot.
+	auto produced_result = ScanReadAheadAcquire::EXHAUSTED;
+	duckdb::unique_ptr<ScanReadAheadJob> produced_job;
+	ScanReadyReadGuard producer(con, producer_gate);
+	producer.Start([&]() {
+		TableFunctionInput input(nullptr, nullptr, nullptr);
+		produced_result = scan.AcquireJob(*con.context, input, produce, produced_job);
+	});
+	const bool producing = producer_gate.WaitForRead();
+	InterruptState interrupt(consumer_task);
+	TableFunctionInput consumer_input(nullptr, nullptr, nullptr);
+	consumer_input.results_execution_mode = AsyncResultsExecutionMode::TASK_EXECUTOR;
+	consumer_input.interrupt_state = &interrupt;
+	duckdb::unique_ptr<ScanReadAheadJob> parked_job;
+	auto parked = ScanReadAheadAcquire::EXHAUSTED;
+	if (open_runs && producing) {
+		parked = scan.AcquireJob(*con.context, consumer_input, produce, parked_job);
+	}
+	// The pushed job resumes the consumer while the open still runs.
+	const bool joined = producer.Join();
+	const bool resumed = rescheduled.Wait(1);
+	const bool open_still_runs = !open_ended.load();
+	open_gate.Release();
+	scan.CancelAndDrain();
+	const bool produced_first =
+	    produced_result == ScanReadAheadAcquire::ACQUIRED && produced_job && produced_job->batch_index == 0;
+	produced_job.reset();
+
+	REQUIRE(open_runs);
+	REQUIRE(producing);
+	REQUIRE(parked == ScanReadAheadAcquire::PARKED);
+	REQUIRE_FALSE(parked_job);
+	REQUIRE(consumer_input.async_result.GetResultType() == AsyncResultType::BLOCKED);
+	REQUIRE(joined);
+	REQUIRE_FALSE(producer.error);
+	REQUIRE(resumed);
+	REQUIRE(open_still_runs);
+	REQUIRE(produced_first);
+}
+
 TEST_CASE("Scan affinity resumes queued reads inline after the last running read exits", "[api][storage]") {
 	DuckDB db(nullptr);
 	Connection con(db);

@@ -83,6 +83,31 @@ void ReadAheadJobCompletion::WaitForIO() {
 	}
 }
 
+//! Counts an executing read or file open and wakes the parked scans when it ends
+class RunningRead {
+public:
+	RunningRead(optional_ptr<ScanReadAhead> read_ahead, bool wake_always)
+	    : read_ahead(read_ahead), wake_always(wake_always) {
+		if (read_ahead) {
+			++read_ahead->running_reads;
+		}
+	}
+	~RunningRead() {
+		if (!read_ahead) {
+			return;
+		}
+		const bool last = read_ahead->running_reads.fetch_sub(1) == 1;
+		if (last || wake_always) {
+			// Wake every parked scan, since a resumed task may stop without fetching again
+			read_ahead->SignalProgress(true);
+		}
+	}
+
+private:
+	optional_ptr<ScanReadAhead> read_ahead;
+	const bool wake_always;
+};
+
 //! Async task that runs one scan job's I/O and releases the job's pending count when done.
 class ReadAheadIOTask : public BaseExecutorTask {
 public:
@@ -96,7 +121,7 @@ public:
 	}
 
 	void ExecuteTask() override {
-		RunningRead running(completion->read_ahead);
+		RunningRead running(completion->read_ahead, false);
 		try {
 			// Does the actual IO
 			task->Execute();
@@ -113,25 +138,6 @@ public:
 	}
 
 private:
-	//! Affinity waiters need a scan-progress wake-up before the executor counts this read as complete.
-	class RunningRead {
-	public:
-		explicit RunningRead(optional_ptr<ScanReadAhead> read_ahead) : read_ahead(read_ahead) {
-			if (read_ahead) {
-				++read_ahead->running_reads;
-			}
-		}
-		~RunningRead() {
-			if (read_ahead && read_ahead->running_reads.fetch_sub(1) == 1) {
-				// Wake every parked scan, since a resumed task may stop without fetching again
-				read_ahead->SignalProgress(true);
-			}
-		}
-
-	private:
-		optional_ptr<ScanReadAhead> read_ahead;
-	};
-
 	void Finish() {
 		if (!completion) {
 			return;
@@ -154,11 +160,15 @@ private:
 //! Async task that opens one file ahead of decoding
 class FileOpenTask : public BaseExecutorTask {
 public:
-	FileOpenTask(TaskExecutor &executor, std::function<void()> open_fn_p, std::function<void()> cancel_fn_p)
-	    : BaseExecutorTask(executor), open_fn(std::move(open_fn_p)), cancel_fn(std::move(cancel_fn_p)) {
+	FileOpenTask(TaskExecutor &executor, ScanReadAhead &read_ahead_p, std::function<void()> open_fn_p,
+	             std::function<void()> cancel_fn_p)
+	    : BaseExecutorTask(executor), read_ahead(read_ahead_p), open_fn(std::move(open_fn_p)),
+	      cancel_fn(std::move(cancel_fn_p)) {
 	}
 
 	void ExecuteTask() override {
+		// Wake all waiters when a file open finishes
+		RunningRead running(read_ahead, true);
 		open_fn();
 	}
 
@@ -172,6 +182,7 @@ public:
 	}
 
 private:
+	ScanReadAhead &read_ahead;
 	std::function<void()> open_fn;
 	std::function<void()> cancel_fn;
 };
@@ -490,6 +501,11 @@ void ScanReadAhead::CompleteJob(unique_ptr<ScanReadAheadJob> job) {
 	SignalProgress(false);
 }
 
+static bool CanPark(const TableFunctionInput &input) {
+	return input.results_execution_mode == AsyncResultsExecutionMode::TASK_EXECUTOR && input.interrupt_state &&
+	       input.interrupt_state->CanCallback();
+}
+
 bool ScanReadAhead::TryParkForProgress(TableFunctionInput &input, idx_t epoch) {
 	lock_guard<mutex> guard(lock);
 	parked_scans.push_back(*input.interrupt_state);
@@ -528,8 +544,7 @@ ScanReadAheadAcquire ScanReadAhead::AcquireReadyJob(ClientContext &context, Tabl
 		if (!IsDone() && active_jobs.load() < ReservationDepth(pending_budget_charge.load(), reserved_bytes_per_job)) {
 			continue;
 		}
-		if (input.results_execution_mode == AsyncResultsExecutionMode::TASK_EXECUTOR && input.interrupt_state &&
-		    input.interrupt_state->CanCallback() && running_reads.load() > 0) {
+		if (CanPark(input) && running_reads.load() > 0) {
 			if (TryParkForProgress(input, epoch)) {
 				return ScanReadAheadAcquire::PARKED;
 			}
@@ -652,6 +667,8 @@ ScanReadAheadAcquire ScanReadAhead::AcquireJob(ClientContext &context, TableFunc
 			if (now < *yield_deadline) {
 				context.FastInterruptCheck();
 				TaskScheduler::YieldThread();
+			} else if (CanPark(data_p) && TryParkForProgress(data_p, epoch)) {
+				return ScanReadAheadAcquire::PARKED;
 			} else {
 				WaitForProgress(context, epoch);
 			}
@@ -731,19 +748,22 @@ void ScanReadAhead::PushJob(unique_ptr<ScanReadAheadJob> job, AsyncResult io) {
 	}
 	executor->ScheduleTasks(std::move(read_tasks));
 	UpdateBudget();
-	lock_guard<mutex> guard(lock);
-	// producers push concurrently, so admit jobs to the queue in batch-index order
-	if (job->batch_index < next_batch_index || !pending_jobs.emplace(job->batch_index, std::move(job)).second) {
-		throw InternalException("Read-ahead jobs must have unique batch indexes, assigned densely from 0");
-	}
 	idx_t admitted = 0;
-	while (!pending_jobs.empty() && pending_jobs.begin()->first == next_batch_index) {
-		ready_queue.push_back(std::move(pending_jobs.begin()->second));
-		pending_jobs.erase(pending_jobs.begin());
-		next_batch_index++;
-		admitted++;
+	{
+		lock_guard<mutex> guard(lock);
+		// producers push concurrently, so admit jobs to the queue in batch-index order
+		if (job->batch_index < next_batch_index || !pending_jobs.emplace(job->batch_index, std::move(job)).second) {
+			throw InternalException("Read-ahead jobs must have unique batch indexes, assigned densely from 0");
+		}
+		while (!pending_jobs.empty() && pending_jobs.begin()->first == next_batch_index) {
+			ready_queue.push_back(std::move(pending_jobs.begin()->second));
+			pending_jobs.erase(pending_jobs.begin());
+			next_batch_index++;
+			admitted++;
+		}
 	}
-	NotifyProgress(admitted > 1);
+	// resuming a parked scan takes the executor lock, so signal without the lock
+	SignalProgress(admitted > 1);
 }
 
 void ScanReadAhead::PushError(ErrorData error) {
@@ -756,7 +776,7 @@ void ScanReadAhead::WakeAfterError() {
 
 void ScanReadAhead::ScheduleFileOpen(std::function<void()> open_fn, std::function<void()> cancel_fn) {
 	D_ASSERT(prefetch_enabled);
-	executor->ScheduleTask(make_uniq<FileOpenTask>(*executor, std::move(open_fn), std::move(cancel_fn)));
+	executor->ScheduleTask(make_uniq<FileOpenTask>(*executor, *this, std::move(open_fn), std::move(cancel_fn)));
 }
 
 bool ScanReadAhead::CanScheduleOpen(idx_t files_ahead) const {

@@ -1,0 +1,64 @@
+# name: test/sql/copy/parquet/read_ahead/readahead_union_scan_opens.test
+# description: A UNION ALL of scans returns its rows when the tasks of a scan park while a file of the scan opens
+# group: [read_ahead]
+
+require parquet
+
+# the file system delay is not available on Windows
+require notwindows
+
+statement ok
+SET threads=16
+
+statement ok
+COPY (SELECT range AS i, range % 64 AS p FROM range(640)) TO '{TEST_DIR}/union_scan_opens'
+    (FORMAT parquet, PARTITION_BY (p), FIELD_IDS {i: 1})
+
+# one scan per file, the schema keeps the bind and the start of a scan from reading a file
+statement ok
+SET VARIABLE one_scan = 'SELECT i FROM read_parquet(''{}'', schema = map {{1: {{name: ''i'', type: ''BIGINT'', '
+    || 'default_value: NULL}}}})'
+
+statement ok
+SET VARIABLE union_scans = (
+    SELECT string_agg(format(getvariable('one_scan'), file), ' UNION ALL ' ORDER BY file)
+    FROM glob('{TEST_DIR}/union_scan_opens/**/*.parquet'))
+
+# each scan feeds the LIMIT of a filtered scan, a sink that asks its source for batch indexes
+statement ok
+SET VARIABLE one_limit = '(' || getvariable('one_scan') || ' WHERE i >= 0 LIMIT 100)'
+
+statement ok
+SET VARIABLE limit_scans = (
+    SELECT string_agg(format(getvariable('one_limit'), file), ' UNION ALL ' ORDER BY file)
+    FROM glob('{TEST_DIR}/union_scan_opens/**/*.parquet'))
+
+statement ok
+SET VARIABLE first_limit = (
+    SELECT format(getvariable('one_limit'), min(file)) FROM glob('{TEST_DIR}/union_scan_opens/**/*.parquet'))
+
+query II
+EXPLAIN SELECT * FROM query(getvariable('first_limit'))
+----
+physical_plan	<REGEX>:.*Limit: 100.*
+
+query II
+EXPLAIN SELECT * FROM query(getvariable('first_limit'))
+----
+physical_plan	<!REGEX>:.*Streaming.*
+
+# a file call takes longer than a task yields before it parks
+statement ok
+SET GLOBAL debug_local_file_system_delay_ms=20
+
+foreach scans union_scans limit_scans
+
+query II
+SELECT count(*), sum(i) FROM query(getvariable('{scans}'))
+----
+640	204480
+
+endloop
+
+statement ok
+SET GLOBAL debug_local_file_system_delay_ms=0
