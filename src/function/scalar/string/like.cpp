@@ -1,3 +1,7 @@
+#include "duckdb/storage/statistics/base_statistics.hpp"
+#include "duckdb/storage/statistics/string_stats.hpp"
+#include "duckdb/function/scalar_function_input.hpp"
+#include "duckdb/function/scalar_function_helpers.hpp"
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/common/vector_operations/vector_operations.hpp"
@@ -6,7 +10,7 @@
 #include "duckdb/planner/expression/bound_function_expression.hpp"
 
 #include "duckdb/execution/expression_executor.hpp"
-#include "utf8proc.hpp"
+#include "utf8proc_wrapper.hpp"
 
 namespace duckdb {
 
@@ -17,10 +21,9 @@ static int32_t GlobCharacter(const char *data, idx_t len, idx_t pos, idx_t &char
 		char_len = 1;
 		return byte;
 	}
-	utf8proc_int32_t codepoint;
-	auto sz =
-	    utf8proc_iterate(const_data_ptr_cast(data + pos), UnsafeNumericCast<utf8proc_ssize_t>(len - pos), &codepoint);
-	if (sz <= 0) {
+	int sz = 1;
+	int32_t codepoint;
+	if (!Utf8Proc::TryUTF8ToCodepoint(data + pos, sz, len - pos, codepoint) || sz <= 0) {
 		// keep invalid bytes distinct from Unicode code points
 		char_len = 1;
 		return -static_cast<int32_t>(byte);
