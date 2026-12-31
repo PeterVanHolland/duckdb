@@ -33,6 +33,8 @@ struct ColumnCount {
 	bool is_mid_comment = false;
 	//! If the comment of this row starts where a value starts
 	bool comment_starts_value = false;
+	//! Number of columns up to the last one with a value
+	idx_t filled_columns = 0;
 	//! Number of empty lines before this value
 	idx_t empty_lines = 0;
 };
@@ -49,6 +51,8 @@ public:
 
 	vector<ColumnCount> column_counts;
 	idx_t current_column_count = 0;
+	//! Number of columns in front of the current one, up to the last one with a value
+	idx_t filled_columns = 0;
 	//! Where the current value starts in the current buffer, invalid if it has text in an earlier one
 	idx_t value_start = 0;
 	bool error = false;

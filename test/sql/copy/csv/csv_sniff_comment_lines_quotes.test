@@ -110,6 +110,77 @@ Ann	'Rome'
 #Bob	't Hof
 Cid	'Oslo'
 
+# the same with a delimiter behind every row that the header does not have
+statement ok
+COPY (SELECT unnest(['#id,name', '1,"Ann",', '#2,"Bob",', '3,"Cid",']))
+TO '{TEST_DIR}/comment_quotes_last_delimiter.csv' (HEADER false, QUOTE '', DELIM '|');
+
+query II
+FROM '{TEST_DIR}/comment_quotes_last_delimiter.csv';
+----
+1	Ann
+#2	Bob
+3	Cid
+
+# the same without a line break behind the last delimiter
+statement ok
+COPY (SELECT encode(array_to_string(['#id,name', '1,"Ann",', '#2,"Bob",', '3,"Cid",'], chr(10))))
+TO '{TEST_DIR}/comment_quotes_open_delimiter.csv' (FORMAT BLOB);
+
+query II
+FROM read_csv('{TEST_DIR}/comment_quotes_open_delimiter.csv', quote = '"', ignore_errors = true);
+----
+1	Ann
+#2	Bob
+3	Cid
+
+# the same with two delimiters behind every row
+statement ok
+COPY (SELECT unnest(['#id,name', '1,"Ann",,', '#2,"Bob",,', '3,"Cid",,']))
+TO '{TEST_DIR}/comment_quotes_two_delimiters.csv' (HEADER false, QUOTE '', DELIM '|');
+
+query II
+FROM read_csv('{TEST_DIR}/comment_quotes_two_delimiters.csv', ignore_errors = true);
+----
+1	Ann
+#2	Bob
+3	Cid
+
+# one of the rows does not end with a delimiter
+statement ok
+COPY (SELECT unnest(['#id,name', '1,"Ann",', '2,"Bob",', '#3,"Cid"']))
+TO '{TEST_DIR}/comment_quotes_some_delimiters.csv' (HEADER false, QUOTE '', DELIM '|');
+
+query II
+FROM read_csv('{TEST_DIR}/comment_quotes_some_delimiters.csv', ignore_errors = true);
+----
+1	Ann
+2	Bob
+#3	Cid
+
+# an empty value behind the last delimiter that is not NULL
+statement ok
+COPY (SELECT unnest(['# note,first', 'id,name,', '1,"Ann",', '2,"Bob",']))
+TO '{TEST_DIR}/comment_quotes_empty_text.csv' (HEADER false, QUOTE '', DELIM '|');
+
+query II
+SELECT id, name FROM read_csv('{TEST_DIR}/comment_quotes_empty_text.csv', nullstr = 'NULL');
+----
+1	Ann
+2	Bob
+
+# the same with a value that is only an escape
+statement ok
+COPY (SELECT unnest(['# note,first', 'id,name,\', '1,"Ann",\', '2,"Bob",\']))
+TO '{TEST_DIR}/comment_quotes_only_escape.csv' (HEADER false, QUOTE '', DELIM '|');
+
+query II
+SELECT id, name FROM read_csv('{TEST_DIR}/comment_quotes_only_escape.csv', escape = '\', escape_mode = 'quotes_only',
+    ignore_errors = true);
+----
+1	Ann
+2	Bob
+
 # two apostrophes do not join their rows
 statement ok
 COPY (SELECT unnest(['city,name', 'Rome,''t Hof', 'Oslo,the boys''', 'Bern,Ann', '# note']))
@@ -183,6 +254,17 @@ SELECT id, name FROM read_csv('{TEST_DIR}/comment_quotes_ignore_row.csv', ignore
 ----
 1	Ann
 3	Cid
+
+# only one row ends with a delimiter
+statement ok
+COPY (SELECT unnest(['# note,first', 'id,name,age', '1,"Ann",30', '2,"Bob",']))
+TO '{TEST_DIR}/comment_quotes_empty_age.csv' (HEADER false, QUOTE '', DELIM '|');
+
+query III
+SELECT id, name, age FROM read_csv('{TEST_DIR}/comment_quotes_empty_age.csv', ignore_errors = true);
+----
+1	Ann	30
+2	Bob	NULL
 
 # a row with an empty value too many does not get lost
 statement ok

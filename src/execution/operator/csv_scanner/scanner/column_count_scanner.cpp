@@ -12,6 +12,9 @@ ColumnCountResult::ColumnCountResult(CSVStates &states, CSVStateMachine &state_m
 
 void ColumnCountResult::AddValue(ColumnCountResult &result, idx_t buffer_pos) {
 	result.current_column_count++;
+	if (!result.states.WasState(CSVState::DELIMITER)) {
+		result.filled_columns = result.current_column_count;
+	}
 	result.value_start = buffer_pos + 1;
 }
 
@@ -21,6 +24,10 @@ inline void ColumnCountResult::InternalAddRow() {
 	}
 	const idx_t column_count = current_column_count + 1;
 	column_counts[result_position].number_of_columns = column_count;
+	// the file can end directly behind a delimiter
+	const bool empty_last_value =
+	    states.IsDelimiter() || (states.WasState(CSVState::DELIMITER) && states.EmptyLastValue());
+	column_counts[result_position].filled_columns = empty_last_value ? filled_columns : column_count;
 	column_counts[result_position].empty_lines = empty_lines;
 	rows_per_column_count[column_count]++;
 	current_column_count = 0;
@@ -194,12 +201,20 @@ bool ColumnCountScanner::KeepsRows(ColumnCountScanner &other) {
 	}
 	const idx_t num_cols = state_machine->dialect_options.num_cols;
 	const idx_t other_num_cols = other.state_machine->dialect_options.num_cols;
-	for (idx_t i = other.result.first_row; i < other.result.result_position && !options.ignore_errors.GetValue(); i++) {
+	const bool drops_empty_values =
+	    options.IgnoreExtraColumns() ||
+	    std::find(options.null_str.begin(), options.null_str.end(), "") != options.null_str.end();
+	bool other_reads_every_value = num_cols > other_num_cols && drops_empty_values;
+	for (idx_t i = other.result.first_row; i < other.result.result_position; i++) {
 		auto &other_row = other.result.column_counts[i];
-		if (!other_row.is_comment_in_chunk && other_row.number_of_columns < other_num_cols) {
+		if (other_row.is_comment_in_chunk) {
+			continue;
+		}
+		if (other_row.number_of_columns < other_num_cols && !options.ignore_errors.GetValue()) {
 			// the other candidate returns nothing, its scan fails at this row
 			return true;
 		}
+		other_reads_every_value = other_reads_every_value && other_row.filled_columns <= other_num_cols;
 	}
 	idx_t line = 0;
 	// the lines in front of the first row are only left out when the user gives no lines to skip
@@ -230,7 +245,7 @@ bool ColumnCountScanner::KeepsRows(ColumnCountScanner &other) {
 		const bool is_comment = num_cols != other_num_cols && row.is_comment_in_chunk;
 		// with too few columns the other candidate reads only a part of the row
 		const bool is_part = num_cols > other_num_cols && other_row.number_of_columns > other_num_cols;
-		if (!is_comment && !is_part) {
+		if (other_reads_every_value || (!is_comment && !is_part)) {
 			return false;
 		}
 	}
