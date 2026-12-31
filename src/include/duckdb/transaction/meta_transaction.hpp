@@ -84,6 +84,11 @@ public:
 	shared_ptr<AttachedDatabase> GetReferencedDatabaseOwning(const Identifier &name);
 	AttachedDatabase &UseDatabase(shared_ptr<AttachedDatabase> &database);
 	void DetachDatabase(AttachedDatabase &database);
+	//! Release the name and return its previous database
+	optional_ptr<AttachedDatabase> ReleaseDatabaseName(const Identifier &name);
+	//! Give a released name back when the replacement failed to load
+	void RestoreDatabaseName(const Identifier &name, optional_ptr<AttachedDatabase> database,
+	                         AttachedDatabase &failed_database);
 
 private:
 	friend class SecretManager;

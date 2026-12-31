@@ -209,16 +209,30 @@ shared_ptr<AttachedDatabase> DatabaseManager::AttachDatabase(ClientContext &cont
 	auto &db = DatabaseInstance::GetDatabase(context);
 	auto attached_db = db.CreateAttachedDatabase(context, info, options);
 
-	//! Initialize the database.
-	if (options.is_main_database) {
-		attached_db->SetInitialDatabase();
-		attached_db->Initialize(context);
-	} else {
-		attached_db->Initialize(context);
-		if (!options.default_table.Name().empty()) {
-			attached_db->GetCatalog().SetDefaultTable(options.default_table.Schema(), options.default_table.Name());
+	auto &meta_transaction = MetaTransaction::Get(context);
+	const bool replace = info.on_conflict == OnCreateConflict::REPLACE_ON_CONFLICT;
+	optional_ptr<AttachedDatabase> replaced_db;
+	if (replace) {
+		// a catalog can start a transaction of the database while it loads, which takes the name
+		replaced_db = meta_transaction.ReleaseDatabaseName(info.name);
+	}
+	try {
+		//! Initialize the database.
+		if (options.is_main_database) {
+			attached_db->SetInitialDatabase();
+			attached_db->Initialize(context);
+		} else {
+			attached_db->Initialize(context);
+			if (!options.default_table.Name().empty()) {
+				attached_db->GetCatalog().SetDefaultTable(options.default_table.Schema(), options.default_table.Name());
+			}
+			attached_db->FinalizeLoad(context);
 		}
-		attached_db->FinalizeLoad(context);
+	} catch (...) {
+		if (replace) {
+			meta_transaction.RestoreDatabaseName(info.name, replaced_db, *attached_db);
+		}
+		throw;
 	}
 
 	FinalizeAttach(context, info, attached_db);
@@ -249,7 +263,10 @@ optional_ptr<AttachedDatabase> DatabaseManager::FinalizeAttach(ClientContext &co
 			--remote_catalog_count;
 		}
 		auto deleter = detached_db->ExtractDeleter();
-		meta_transaction.DetachDatabase(*detached_db);
+		// the replacement has the name already when it started a transaction while it loaded
+		if (meta_transaction.GetReferencedDatabase(name) != attached_db.get()) {
+			meta_transaction.DetachDatabase(*detached_db);
+		}
 		detached_db->OnDetach(context);
 		detached_db.reset();
 		// Best-effort teardown: the replacement is already in effect, so a deleter failure must not
