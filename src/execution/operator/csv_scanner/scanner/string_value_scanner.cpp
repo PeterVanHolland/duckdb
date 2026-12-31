@@ -2642,6 +2642,7 @@ void StringValueScanner::FinishBoundaryScan(const bool moved) {
 			// the end-of-file handling in TryMoveToNextBuffer has already finished that row
 			result.current_errors.Insert(UNTERMINATED_QUOTES, result.cur_col_id, result.chunk_col_id,
 			                             result.last_position);
+			stopped_in_quotes = true;
 		}
 	}
 	// the errors all belong to the row being finished, so this appends at most one row
@@ -2682,7 +2683,7 @@ void StringValueScanner::ProcessRemainingBuffers() {
 }
 
 ValidatorLine StringValueScanner::GetValidationLine() {
-	return {start_pos, result.iterator.GetGlobalCurrentPos()};
+	return {GetBoundaryIndex(), start_pos, result.iterator.GetGlobalCurrentPos(), stopped_in_quotes};
 }
 
 } // namespace duckdb

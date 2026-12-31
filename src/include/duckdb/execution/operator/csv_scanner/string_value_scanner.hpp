@@ -572,6 +572,8 @@ private:
 	vector<LogicalType> types;
 	//! True Position where this scanner started scanning(i.e., after figuring out where the first line starts)
 	idx_t start_pos;
+	//! Whether the scan stopped inside a quoted value before the end of the file
+	bool stopped_in_quotes = false;
 	//! Pointer to the previous buffer handle, necessary for over-buffer values
 	shared_ptr<CSVBufferHandle> previous_buffer_handle;
 	//! Strict state machine is basically a state machine with rfc 4180 set to true, used to figure out a new line.

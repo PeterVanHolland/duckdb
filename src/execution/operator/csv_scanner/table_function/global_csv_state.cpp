@@ -165,7 +165,12 @@ void CSVGlobalState::FinishFile(CSVFileScan &scan) {
 	    csv_data.options.ignore_errors.GetValue() || csv_data.options.store_rejects.GetValue();
 	if (!single_threaded && !ignore_or_store_errors) {
 		// If we are running multithreaded and not ignoring errors, we must run the validator
-		scan.validator.Verify();
+		const auto unverified = scan.validator.FirstUnverifiedBoundary();
+		if (unverified.IsValid()) {
+			// Scans before it match a single threaded read
+			scan.error_handler->ErrorIfAny(unverified);
+			scan.validator.Verify();
+		}
 	}
 	scan.error_handler->ErrorIfAny();
 	FillRejectsTable(scan);

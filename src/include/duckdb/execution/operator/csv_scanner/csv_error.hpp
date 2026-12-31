@@ -124,8 +124,8 @@ public:
 	void Error(const CSVError &csv_error, bool force_error = false);
 	//! If we have a cached error, and we can now error, we error.
 	void ErrorIfNeeded();
-	//! Throw an error if there are any
-	void ErrorIfAny();
+	//! Throw an error if there are any, limited to boundaries before boundary_end when set
+	void ErrorIfAny(optional_idx boundary_end = optional_idx());
 	//! Throws an error if a given type exists
 	void ErrorIfTypeExists(CSVErrorType error_type);
 	//! Inserts a finished error info
@@ -150,8 +150,8 @@ private:
 	//! Private methods should always be locked by parent method.
 	//! If we should print the line of an error
 	bool PrintLineNumber(const CSVError &error) const;
-	//! Method that actually throws the error
-	void ThrowError(const CSVError &csv_error);
+	//! Method that actually throws the error, the earliest stored one before boundary_end when set
+	void ThrowError(const CSVError &csv_error, optional_idx boundary_end = optional_idx());
 	//! If we processed all boundaries before the one that error-ed
 	bool CanGetLine(idx_t boundary_index);
 	//! Return the 1-indexed line number

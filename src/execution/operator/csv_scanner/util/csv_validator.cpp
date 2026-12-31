@@ -17,9 +17,10 @@ string ThreadLines::Print() const {
 	return result;
 }
 
-void ThreadLines::Verify() const {
+optional_idx ThreadLines::FirstUnverifiedBoundary() const {
 	bool initialized = false;
 	idx_t last_end_pos = 0;
+	optional_idx stopped_in_quotes;
 	for (auto &line_info : thread_lines) {
 		if (!initialized) {
 			// First run, we just set the initialized to true
@@ -31,15 +32,26 @@ void ThreadLines::Verify() const {
 			}
 			if (last_end_pos + error_margin < line_info.second.start_pos ||
 			    line_info.second.start_pos + error_margin < last_end_pos) {
-				std::ostringstream error;
-				error << "The Parallel CSV Reader currently does not support a full read on this file." << '\n';
-				error << "To correctly parse this file, please run with the single threaded error (i.e., parallel = "
-				         "false)"
-				      << '\n';
-				throw NotImplementedException(error.str());
+				// A scan that stopped inside a quoted value may have cut a valid row short
+				return stopped_in_quotes.IsValid() ? stopped_in_quotes : line_info.second.boundary_idx;
 			}
 		}
 		last_end_pos = line_info.second.end_pos;
+		if (line_info.second.stopped_in_quotes && !stopped_in_quotes.IsValid()) {
+			stopped_in_quotes = line_info.second.boundary_idx;
+		}
+	}
+	return optional_idx();
+}
+
+void ThreadLines::Verify() const {
+	if (FirstUnverifiedBoundary().IsValid()) {
+		std::ostringstream error;
+		error << "The Parallel CSV Reader currently does not support a full read on this file." << '\n';
+		error << "To correctly parse this file, please run with the single threaded error (i.e., parallel = "
+		         "false)"
+		      << '\n';
+		throw NotImplementedException(error.str());
 	}
 }
 
@@ -49,6 +61,10 @@ void CSVValidator::Insert(idx_t thread_idx, ValidatorLine line_info) {
 
 void CSVValidator::Verify() const {
 	thread_lines.Verify();
+}
+
+optional_idx CSVValidator::FirstUnverifiedBoundary() const {
+	return thread_lines.FirstUnverifiedBoundary();
 }
 
 string CSVValidator::Print() const {
