@@ -963,7 +963,18 @@ CatalogException Catalog::CreateMissingEntryException(CatalogEntryRetriever &ret
 			continue;
 		}
 		auto &catalog = database->GetCatalog();
-		auto current_schemas = catalog.GetSchemas(context);
+		vector<reference<SchemaCatalogEntry>> current_schemas;
+		try {
+			current_schemas = catalog.GetSchemas(context);
+		} catch (std::exception &ex) {
+			ErrorData error(ex);
+			if (Exception::InvalidatesDatabase(error.Type()) || error.Type() == ExceptionType::INTERNAL ||
+			    error.Type() == ExceptionType::INTERRUPT) {
+				throw;
+			}
+			// a database that cannot be listed has no suggestion to give
+			continue;
+		}
 		for (auto &current_schema : current_schemas) {
 			if (unseen_schemas.size() >= max_schema_count) {
 				break;
