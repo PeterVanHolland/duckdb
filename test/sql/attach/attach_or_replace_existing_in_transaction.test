@@ -1,0 +1,247 @@
+# name: test/sql/attach/attach_or_replace_existing_in_transaction.test
+# description: ATTACH OR REPLACE of the database that the name has, in a transaction with another database under it
+# group: [attach]
+
+statement ok
+ATTACH '{TEST_DIR}/replace_existing_a.db' AS other
+
+statement ok
+CREATE TABLE other.t AS SELECT 1 AS i
+
+statement ok
+DETACH other
+
+statement ok
+ATTACH '{TEST_DIR}/replace_existing_b.db' AS other
+
+statement ok
+CREATE TABLE other.t AS SELECT 5 AS i
+
+statement ok
+DETACH other
+
+statement ok
+ATTACH '{TEST_DIR}/replace_existing_c.db' AS lake
+
+statement ok
+CREATE TABLE lake.t AS SELECT 7 AS i
+
+# the transaction has a under the name, another connection replaces it with b
+statement ok con1
+BEGIN
+
+statement ok con1
+ATTACH OR REPLACE '{TEST_DIR}/replace_existing_a.db' AS lake
+
+query I con1
+SELECT i FROM lake.t
+----
+1
+
+statement ok con2
+ATTACH OR REPLACE '{TEST_DIR}/replace_existing_b.db' AS lake
+
+# IF NOT EXISTS changes nothing for the transaction
+statement ok con1
+ATTACH IF NOT EXISTS '{TEST_DIR}/replace_existing_b.db' AS lake
+
+query I con1
+SELECT i FROM lake.t
+----
+1
+
+# OR REPLACE names the database that the name has by now: the transaction gets it
+statement ok con1
+ATTACH OR REPLACE '{TEST_DIR}/replace_existing_b.db' AS lake
+
+query I con1
+SELECT i FROM lake.t
+----
+5
+
+statement ok con1
+INSERT INTO lake.t VALUES (9)
+
+statement ok con1
+COMMIT
+
+query I
+SELECT list(i ORDER BY i) FROM lake.t
+----
+[5, 9]
+
+statement ok
+ATTACH '{TEST_DIR}/replace_existing_a.db' AS a
+
+query I
+SELECT list(i ORDER BY i) FROM a.t
+----
+[1]
+
+statement ok
+DETACH a
+
+# the statement binds nothing: a transaction that has not read the name yet reads the database that the name has then
+statement ok con1
+BEGIN
+
+statement ok con1
+ATTACH OR REPLACE '{TEST_DIR}/replace_existing_b.db' AS lake
+
+statement ok con2
+ATTACH OR REPLACE '{TEST_DIR}/replace_existing_c.db' AS lake
+
+query I con1
+SELECT list(i ORDER BY i) FROM lake.t
+----
+[7]
+
+# a rollback behind the release: the row of the transaction is gone, the name keeps the database of the other connection
+statement ok con2
+ATTACH OR REPLACE '{TEST_DIR}/replace_existing_b.db' AS lake
+
+statement ok con1
+ATTACH OR REPLACE '{TEST_DIR}/replace_existing_b.db' AS lake
+
+statement ok con1
+INSERT INTO lake.t VALUES (8)
+
+query I con1
+SELECT list(i ORDER BY i) FROM lake.t
+----
+[5, 8, 9]
+
+statement ok con1
+ROLLBACK
+
+query I
+SELECT list(i ORDER BY i) FROM lake.t
+----
+[5, 9]
+
+statement ok con2
+ATTACH OR REPLACE '{TEST_DIR}/replace_existing_c.db' AS lake
+
+# what the transaction wrote to the database it had before is committed with it
+statement ok con1
+BEGIN
+
+statement ok con1
+INSERT INTO lake.t VALUES (6)
+
+statement ok con2
+ATTACH OR REPLACE '{TEST_DIR}/replace_existing_b.db' AS lake
+
+statement ok con1
+ATTACH OR REPLACE '{TEST_DIR}/replace_existing_b.db' AS lake
+
+query I con1
+SELECT list(i ORDER BY i) FROM lake.t
+----
+[5, 9]
+
+statement ok con1
+COMMIT
+
+statement ok
+ATTACH '{TEST_DIR}/replace_existing_c.db' AS c
+
+query I
+SELECT list(i ORDER BY i) FROM c.t
+----
+[6, 7]
+
+# a transaction that names the database it has under the name keeps it
+statement ok con1
+BEGIN
+
+query I con1
+SELECT list(i ORDER BY i) FROM lake.t
+----
+[5, 9]
+
+statement ok con1
+ATTACH OR REPLACE '{TEST_DIR}/replace_existing_b.db' AS lake
+
+statement ok con2
+ATTACH OR REPLACE '{TEST_DIR}/replace_existing_a.db' AS lake
+
+query I con1
+SELECT list(i ORDER BY i) FROM lake.t
+----
+[5, 9]
+
+statement ok con1
+COMMIT
+
+query I
+SELECT list(i ORDER BY i) FROM lake.t
+----
+[1]
+
+# the database that the transaction has under the name got another name
+statement ok con1
+BEGIN
+
+query I con1
+SELECT list(i ORDER BY i) FROM lake.t
+----
+[1]
+
+statement ok con2
+ALTER DATABASE lake SET ALIAS TO old_lake
+
+statement ok con2
+ATTACH '{TEST_DIR}/replace_existing_b.db' AS lake
+
+statement ok con1
+ATTACH OR REPLACE '{TEST_DIR}/replace_existing_b.db' AS lake
+
+query I con1
+SELECT list(i ORDER BY i) FROM lake.t
+----
+[5, 9]
+
+query I con1
+SELECT list(i ORDER BY i) FROM old_lake.t
+----
+[1]
+
+statement ok con1
+COMMIT
+
+# the transaction has read the kept database under another name
+statement ok con1
+BEGIN
+
+query I con1
+SELECT list(i ORDER BY i) FROM lake.t
+----
+[5, 9]
+
+query I con1
+SELECT list(i ORDER BY i) FROM old_lake.t
+----
+[1]
+
+statement ok con2
+DETACH lake
+
+statement ok con2
+ALTER DATABASE old_lake SET ALIAS TO lake
+
+statement ok con1
+ATTACH OR REPLACE '{TEST_DIR}/replace_existing_a.db' AS lake
+
+query I con1
+SELECT list(i ORDER BY i) FROM lake.t
+----
+[1]
+
+statement ok con1
+COMMIT
+
+query I
+SELECT list(i ORDER BY i) FROM lake.t
+----
+[1]
