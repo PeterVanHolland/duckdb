@@ -779,6 +779,19 @@ void CSVStateMachineCache::Insert(const CSVStateMachineOptions &state_machine_op
 		stop_patterns.push_back(SwarBlock::BytePattern::Byte(escape));
 	}
 	transition_array.block_scan = BlockScanEligible(transition_array, state_machine_options);
+	// a read starts at the start of a file or of a row
+	vector<CSVState> pending {CSVState::NOT_SET, CSVState::RECORD_SEPARATOR};
+	while (!pending.empty()) {
+		const auto state = static_cast<uint8_t>(pending.back());
+		pending.pop_back();
+		if (transition_array.reachable[state] || static_cast<CSVState>(state) == CSVState::INVALID) {
+			continue;
+		}
+		transition_array.reachable[state] = true;
+		for (uint32_t byte = 0; byte < StateMachine::NUM_TRANSITIONS; byte++) {
+			pending.push_back(transition_array[byte][state]);
+		}
+	}
 }
 
 CSVStateMachineCache::CSVStateMachineCache() {
