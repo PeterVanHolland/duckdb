@@ -11,6 +11,7 @@
 #include "duckdb/common/common.hpp"
 #include "duckdb/common/identifier.hpp"
 #include "duckdb/common/mutex.hpp"
+#include "duckdb/common/unordered_set.hpp"
 #include "duckdb/common/types/value.hpp"
 #include "duckdb/main/setting_info.hpp"
 #include "duckdb/common/atomic.hpp"
@@ -58,8 +59,14 @@ public:
 	GlobalUserSettings &operator=(const GlobalUserSettings &);
 
 	void SetUserSetting(idx_t setting_index, Value target_value);
+	//! Stores a value of the configuration that the callbacks of a SET have not seen
+	void SetUncheckedSetting(idx_t setting_index, Value target_value);
 	void ClearSetting(idx_t setting_index);
 	bool IsSet(idx_t setting_index) const;
+	//! The settings that hold an unchecked value
+	unordered_set<idx_t> GetUncheckedSettings() const;
+	//! Returns the value of a setting if it is unchecked, it counts as checked from here on
+	bool TakeUncheckedSetting(idx_t setting_index, Value &result_value);
 	SettingLookupResult TryGetSetting(idx_t setting_index, Value &result_value) const;
 	bool HasExtensionOption(const Identifier &name) const;
 	idx_t AddExtensionOption(const Identifier &name, ExtensionOption extension_option);
@@ -77,6 +84,8 @@ private:
 	UserSettingsMap settings_map;
 	//! Extra parameters that can be SET for loaded extensions
 	identifier_map_t<ExtensionOption> extension_parameters;
+	//! Settings whose value was stored without the callbacks of a SET
+	unordered_set<idx_t> unchecked_settings;
 	//! Current version of the settings - incremented when settings are modified
 	atomic<idx_t> settings_version;
 	//! Settings uuid

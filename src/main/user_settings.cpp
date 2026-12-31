@@ -56,12 +56,14 @@ GlobalUserSettings::GlobalUserSettings() : settings_version(0), uuid(UUID::Gener
 
 GlobalUserSettings::GlobalUserSettings(const GlobalUserSettings &other)
     : settings_map(other.settings_map), extension_parameters(other.extension_parameters),
-      settings_version(other.settings_version.load()), uuid(UUID::GenerateRandomUUID()) {
+      unchecked_settings(other.unchecked_settings), settings_version(other.settings_version.load()),
+      uuid(UUID::GenerateRandomUUID()) {
 }
 
 GlobalUserSettings &GlobalUserSettings::operator=(const GlobalUserSettings &other) {
 	settings_map = other.settings_map;
 	extension_parameters = other.extension_parameters;
+	unchecked_settings = other.unchecked_settings;
 	settings_version = other.settings_version.load();
 	return *this;
 }
@@ -69,13 +71,35 @@ GlobalUserSettings &GlobalUserSettings::operator=(const GlobalUserSettings &othe
 void GlobalUserSettings::SetUserSetting(idx_t setting_index, Value target_value) {
 	lock_guard<mutex> guard(lock);
 	settings_map.SetUserSetting(setting_index, std::move(target_value));
+	unchecked_settings.erase(setting_index);
+	++settings_version;
+}
+
+void GlobalUserSettings::SetUncheckedSetting(idx_t setting_index, Value target_value) {
+	lock_guard<mutex> guard(lock);
+	settings_map.SetUserSetting(setting_index, std::move(target_value));
+	unchecked_settings.insert(setting_index);
 	++settings_version;
 }
 
 void GlobalUserSettings::ClearSetting(idx_t setting_index) {
 	lock_guard<mutex> guard(lock);
 	settings_map.ClearSetting(setting_index);
+	unchecked_settings.erase(setting_index);
 	++settings_version;
+}
+
+unordered_set<idx_t> GlobalUserSettings::GetUncheckedSettings() const {
+	lock_guard<mutex> guard(lock);
+	return unchecked_settings;
+}
+
+bool GlobalUserSettings::TakeUncheckedSetting(idx_t setting_index, Value &result_value) {
+	lock_guard<mutex> guard(lock);
+	if (unchecked_settings.erase(setting_index) == 0) {
+		return false;
+	}
+	return settings_map.TryGetSetting(setting_index, result_value);
 }
 
 bool GlobalUserSettings::IsSet(idx_t setting_index) const {

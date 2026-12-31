@@ -260,16 +260,32 @@ static void ThrowExtensionSetUnrecognizedOptions(const identifier_map_t<Value> &
 	throw InvalidInputException("The following options were not recognized: " + concatenated);
 }
 
-void DatabaseInstance::LoadExtensionSettings() {
+void DatabaseInstance::LoadExtensionSettings(const identifier_map_t<Value> &startup_options,
+                                             unordered_set<idx_t> startup_settings) {
 	// copy the map, to protect against modifications during
 	auto unrecognized_options_copy = config.options.unrecognized_options;
 
-	if (Settings::Get<AutoloadKnownExtensionsSetting>(*this)) {
-		if (unrecognized_options_copy.empty()) {
-			// Nothing to do
-			return;
+	// what the caller gave is set once: the waiting values, and the settings that were stored unchecked
+	identifier_set_t waiting_options;
+	for (auto &option : startup_options) {
+		waiting_options.insert(option.first);
+	}
+	// a connection is opened as before, and when an option holds such a value unchecked
+	bool autoload = Settings::Get<AutoloadKnownExtensionsSetting>(*this) && !unrecognized_options_copy.empty();
+	bool pending = false;
+	auto unchecked_settings = config.user_settings.GetUncheckedSettings();
+	for (auto &entry : config.GetExtensionSettings()) {
+		auto setting_index = entry.second.setting_index.GetIndex();
+		if (unchecked_settings.find(setting_index) == unchecked_settings.end()) {
+			continue;
 		}
-
+		if (startup_settings.find(setting_index) != startup_settings.end() ||
+		    waiting_options.find(entry.first) != waiting_options.end()) {
+			pending = true;
+			break;
+		}
+	}
+	if (autoload || pending) {
 		Connection con(*this);
 		con.BeginTransaction();
 
@@ -278,7 +294,7 @@ void DatabaseInstance::LoadExtensionSettings() {
 			auto &value = option.second;
 
 			auto extension_name = ExtensionHelper::FindExtensionInEntries(name, EXTENSION_SETTINGS);
-			if (extension_name.empty()) {
+			if (!autoload || extension_name.empty()) {
 				continue;
 			}
 			if (!ExtensionHelper::TryAutoLoadExtension(*this, extension_name)) {
@@ -294,6 +310,28 @@ void DatabaseInstance::LoadExtensionSettings() {
 			D_ASSERT(config.options.unrecognized_options.find(name) == config.options.unrecognized_options.end());
 			auto &context = *con.context;
 			PhysicalSet::SetExtensionVariable(context, name, extension_option, SetScope::GLOBAL, value);
+			// set here, the pass below leaves it alone
+			waiting_options.erase(name);
+			startup_settings.erase(extension_option.setting_index.GetIndex());
+		}
+
+		// the other values of the caller were stored as they were given, when the option was registered or when the
+		// value was assigned to a registered option: they get the cast and the callbacks of a SET as well, each once.
+		// A callback can register an option for one of them, so this is repeated while a value was set
+		bool found = true;
+		while (found) {
+			found = false;
+			for (auto &entry : config.GetExtensionSettings()) {
+				auto setting_index = entry.second.setting_index.GetIndex();
+				bool was_stored = startup_settings.erase(setting_index) > 0;
+				bool was_waiting = waiting_options.erase(entry.first) > 0;
+				Value value;
+				if ((!was_stored && !was_waiting) || !config.user_settings.TakeUncheckedSetting(setting_index, value)) {
+					continue;
+				}
+				found = true;
+				PhysicalSet::SetExtensionVariable(*con.context, entry.first, entry.second, SetScope::GLOBAL, value);
+			}
 		}
 
 		con.Commit();
@@ -345,6 +383,9 @@ void DatabaseInstance::InitializeInstance(const char *database_path, DBConfig *u
 	}
 
 	Configure(*config_ptr, database_path);
+	// what the caller gave for extension options, before a callback of the startup can add to it
+	auto startup_options = config.options.unrecognized_options;
+	auto startup_settings = config.user_settings.GetUncheckedSettings();
 	// publish what this binary links, unless the config already carries a set handed to us
 	ExtensionHelper::RegisterLinkedExtensions(config);
 	for (auto &linked : config.linked_extensions) {
@@ -403,7 +444,7 @@ void DatabaseInstance::InitializeInstance(const char *database_path, DBConfig *u
 		}
 	}
 
-	LoadExtensionSettings();
+	LoadExtensionSettings(startup_options, std::move(startup_settings));
 }
 
 DuckDB::DuckDB(const char *path, DBConfig *new_config) : instance(make_shared_ptr<DatabaseInstance>()) {

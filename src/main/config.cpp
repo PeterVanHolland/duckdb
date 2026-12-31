@@ -410,7 +410,13 @@ void DBConfig::SetOptionByName(const Identifier &name, const Value &value) {
 	ExtensionOption extension_option;
 	if (TryGetExtensionOption(name, extension_option)) {
 		Value target_value = value.DefaultCastAs(extension_option.type);
-		SetOption(extension_option.setting_index.GetIndex(), std::move(target_value));
+		auto setting_index = extension_option.setting_index.GetIndex();
+		if (is_user_config) {
+			// the callbacks of the option see the value when a database is opened with this config
+			user_settings.SetUncheckedSetting(setting_index, std::move(target_value));
+		} else {
+			SetOption(setting_index, std::move(target_value));
+		}
 	} else {
 		options.unrecognized_options[name] = value;
 	}
@@ -615,7 +621,8 @@ void DBConfig::AddExtensionOption(const Identifier &name, ExtensionOption extens
 	// copy over unrecognized options, if they match the new extension option
 	auto iter = options.unrecognized_options.find(name);
 	if (iter != options.unrecognized_options.end()) {
-		user_settings.SetUserSetting(setting_index, iter->second);
+		// neither cast nor seen by the callbacks of the option, that happens when the database is opened
+		user_settings.SetUncheckedSetting(setting_index, iter->second);
 		options.unrecognized_options.erase(iter);
 	}
 }
