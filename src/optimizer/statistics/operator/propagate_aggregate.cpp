@@ -3,6 +3,7 @@
 #include "duckdb/common/enums/expression_type.hpp"
 #include "duckdb/common/helper.hpp"
 #include "duckdb/common/numeric_utils.hpp"
+#include "duckdb/common/operator/add.hpp"
 #include "duckdb/common/types.hpp"
 #include "duckdb/common/types/value.hpp"
 #include "duckdb/common/unique_ptr.hpp"
@@ -386,7 +387,11 @@ void StatisticsPropagator::TryExecuteAggregates(LogicalAggregate &aggr, unique_p
 				// we cannot get an exact count
 				return;
 			}
-			count += stats.count;
+			// the counts come from the metadata of the source (e.g. a file footer): their sum can overflow
+			if (!TryAddOperator::Operation(count, stats.count, count) ||
+			    count > NumericCast<idx_t>(NumericLimits<int64_t>::Maximum())) {
+				return;
+			}
 		}
 		for (const auto count_star_idx : count_star_idxs) {
 			auto count_result = make_uniq<BoundConstantExpression>(Value::BIGINT(NumericCast<int64_t>(count)));
