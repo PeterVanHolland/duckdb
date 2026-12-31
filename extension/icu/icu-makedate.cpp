@@ -13,13 +13,7 @@ bool ICUMakeDate::TryOperation(Calendar *calendar, timestamp_tz_t instant, date_
 
 	// Extract the time zone parts
 	SetTime(calendar, instant);
-	const auto era = ExtractField(calendar, CAL_ERA);
-	const auto year = ExtractField(calendar, CAL_YEAR);
-	const auto mm = ExtractField(calendar, CAL_MONTH) + 1;
-	const auto dd = ExtractField(calendar, CAL_DATE);
-
-	const auto yyyy = era ? year : (-year + 1);
-	return Date::TryFromDate(yyyy, mm, dd, result);
+	return TryGetLocalDate(calendar, result);
 }
 
 static constexpr const char *MAKE_DATE_ERROR = "Unable to convert TIMESTAMPTZ to DATE";
@@ -119,14 +113,7 @@ struct ICUMakeTimestampTZFunc : public ICUDateFunc {
 		const auto millis = int32_t(ss);
 		int64_t micros = int64_t(std::round((ss - millis) * Interval::MICROS_PER_MSEC));
 
-		calendar->Set(CAL_YEAR, year);
-		calendar->Set(CAL_MONTH, month);
-		calendar->Set(CAL_DATE, day);
-		calendar->Set(CAL_HOUR_OF_DAY, hour);
-		calendar->Set(CAL_MINUTE, min);
-		calendar->Set(CAL_SECOND, secs);
-		calendar->Set(CAL_MILLISECOND, millis);
-
+		SetLocalTime(calendar, CAL_YEAR, year, month, day, hour, min, secs, millis);
 		return GetTime(calendar, uint64_t(micros));
 	}
 

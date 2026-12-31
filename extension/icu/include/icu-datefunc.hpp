@@ -189,6 +189,12 @@ struct ICUDateFunc {
 	static uint64_t SetTimeNS(Calendar *calendar, timestamp_tz_ns_t date);
 	//! Extracts the field from the calendar
 	static int32_t ExtractField(Calendar *calendar, CalendarField field);
+	//! Gets the local date of the calendar, returns false if a DATE cannot represent it. The year is the extended year,
+	//! the one that a cast to VARCHAR prints
+	static bool TryGetLocalDate(Calendar *calendar, date_t &result);
+	//! Sets the calendar to a local time, the month counts from zero and the year belongs to year_field
+	static void SetLocalTime(Calendar *calendar, CalendarField year_field, int32_t year, int32_t month, int32_t day,
+	                         int32_t hour, int32_t minute, int32_t second, int32_t millis);
 	//! Extracts the UTC offset (in seconds) of the calendar, returns false if a TIMETZ cannot represent it
 	static bool TryGetTimeTZOffset(Calendar *calendar, int32_t &offset);
 	//! Extracts the UTC offset (in seconds) of the calendar, throws if a TIMETZ cannot represent it

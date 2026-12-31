@@ -29,6 +29,7 @@ using datetime::CAL_ERA;
 using datetime::CAL_EXTENDED_YEAR;
 using datetime::CAL_HOUR;
 using datetime::CAL_HOUR_OF_DAY;
+using datetime::CAL_IS_LEAP_MONTH;
 using datetime::CAL_JULIAN_DAY;
 using datetime::CAL_MILLISECOND;
 using datetime::CAL_MILLISECONDS_IN_DAY;
