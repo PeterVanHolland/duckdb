@@ -77,8 +77,7 @@ bool ColumnCountResult::AddRow(ColumnCountResult &result, idx_t buffer_pos) {
 }
 
 void ColumnCountResult::SetComment(ColumnCountResult &result, idx_t buffer_pos) {
-	if (!result.states.WasStandard() && !result.states.WasState(CSVState::DELIMITER) &&
-	    !result.states.IsDelimiterBytes()) {
+	if (result.states.CommentStartsLine()) {
 		result.cur_line_starts_as_comment = true;
 	}
 	result.comment = true;
