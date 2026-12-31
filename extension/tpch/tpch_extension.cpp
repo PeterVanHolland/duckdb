@@ -233,7 +233,8 @@ struct DBGenRunRegistry {
 	int64_t next_id = 0;
 
 	static DBGenRunRegistry &Get() {
-		static DBGenRunRegistry registry;
+		// never destroyed, a call can still be running on another thread while the process exits
+		static auto &registry = *new DBGenRunRegistry();
 		return registry;
 	}
 
