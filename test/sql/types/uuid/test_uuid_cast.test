@@ -60,3 +60,30 @@ query I
 SELECT try_cast(''::BLOB as uuid) as test;
 ----
 NULL
+
+statement error
+SELECT 'short'::BLOB::UUID;
+----
+Conversion Error: BLOB must be exactly 16 bytes to convert to UUID
+
+# The message does not carry the bytes of the BLOB, which need not be valid UTF-8
+statement error
+SELECT '\xFFa'::BLOB::UUID;
+----
+Conversion Error: BLOB must be exactly 16 bytes to convert to UUID
+
+statement ok
+CREATE TABLE blobs AS SELECT * FROM (VALUES
+    (1, '\xFFa'::BLOB), (2, '\x00\x11\x223DUfw\x88\x99\xAA\xBB\xCC\xDD\xEE\xFF'::BLOB), (3, ''::BLOB)) t(i, b);
+
+statement error
+SELECT b::UUID FROM blobs;
+----
+Conversion Error: BLOB must be exactly 16 bytes to convert to UUID when casting from source column b
+
+query II
+SELECT i, try_cast(b AS UUID) FROM blobs ORDER BY i;
+----
+1	NULL
+2	00112233-4455-6677-8899-aabbccddeeff
+3	NULL
