@@ -161,6 +161,14 @@ static T ParquetWrapTime(const T &raw, const T day) {
 	return modulus + (modulus < 0) * day;
 }
 
+int64_t ParquetTimeTZToUTCMicros(const dtime_tz_t &timetz) {
+	// Keep the end of the UTC day, which NormalizeTimeTZ wraps to its start
+	if (timetz.time().value - timetz.offset() * Interval::MICROS_PER_SEC == Interval::MICROS_PER_DAY) {
+		return Interval::MICROS_PER_DAY;
+	}
+	return Time::NormalizeTimeTZ(timetz).value;
+}
+
 dtime_t ParquetMsIntToTime(const int32_t &raw_millis) {
 	CheckParquetTime(raw_millis, Interval::MSECS_PER_SEC * Interval::SECS_PER_DAY);
 	return Time::FromTimeMs(raw_millis);
