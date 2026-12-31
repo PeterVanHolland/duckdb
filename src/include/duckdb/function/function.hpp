@@ -756,6 +756,8 @@ public:
 	//! The widest DECIMAL the bind constructs: the limit of the binder, the fixed limit of a bind outside of a query
 	//! (a deserialized function is rebound within the width it was bound in), or the max_decimal_width setting
 	DUCKDB_API DecimalWidthLimit GetDecimalWidthLimit() const;
+	//! Parses a type from its SQL text with the binder and the decimal width limit of the bind
+	DUCKDB_API LogicalType ParseLogicalType(const string &type_str) const;
 	vector<unique_ptr<Expression>> &GetArguments() const {
 		return arguments;
 	}

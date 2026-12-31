@@ -92,14 +92,15 @@ static LogicalType TransformStringToUnboundType(const string &str, ClientContext
 // This has to be called with a level of indirection (through "parse_function") in order to avoid being included in
 // extensions that statically link the core DuckDB library.
 static LogicalType ParseLogicalTypeInternal(const string &type_str, ClientContext &context,
-                                            optional_ptr<const DecimalWidthLimit> decimal_width_limit) {
+                                            optional_ptr<const DecimalWidthLimit> decimal_width_limit,
+                                            optional_ptr<Binder> parent) {
 	auto type = TransformStringToUnboundType(type_str, context);
 	if (type.IsUnbound()) {
 		if (!context.transaction.HasActiveTransaction()) {
 			throw InternalException(
 			    "Context does not have a transaction active, try running ClientContext::BindLogicalType instead");
 		}
-		auto binder = Binder::CreateBinder(context, nullptr);
+		auto binder = Binder::CreateBinder(context, parent);
 		binder->SetDecimalWidthLimit(decimal_width_limit);
 		binder->BindLogicalType(type);
 	}
@@ -107,8 +108,9 @@ static LogicalType ParseLogicalTypeInternal(const string &type_str, ClientContex
 }
 
 LogicalType TypeManager::ParseLogicalType(const string &type_str, ClientContext &context,
-                                          optional_ptr<const DecimalWidthLimit> decimal_width_limit) const {
-	return parse_function(type_str, context, decimal_width_limit);
+                                          optional_ptr<const DecimalWidthLimit> decimal_width_limit,
+                                          optional_ptr<Binder> binder) const {
+	return parse_function(type_str, context, decimal_width_limit, binder);
 }
 
 LogicalType TypeManager::ParseLogicalType(const string &type_str) const {

@@ -1,0 +1,83 @@
+# name: test/sql/json/scalar/json_transform_type_dependency.test
+# description: A view or a macro depends on the types that the structure of json_transform names
+# group: [scalar]
+
+require json
+
+statement ok
+set storage_compatibility_version='v1.0.0'
+
+statement ok
+set enable_view_dependencies=true
+
+statement ok
+set enable_macro_dependencies=true
+
+statement ok
+CREATE TYPE mood AS ENUM ('happy', 'sad')
+
+statement ok
+CREATE VIEW v AS SELECT from_json('"happy"', '"mood"') AS m
+
+statement error
+DROP TYPE mood
+----
+view "v" depends on type "mood"
+
+query I
+SELECT m FROM v
+----
+happy
+
+statement ok
+DROP VIEW v
+
+# a type inside a nested structure
+statement ok
+CREATE MACRO moods() AS json_transform('{"all": ["sad", "happy"]}', '{"all": ["mood"]}')
+
+statement error
+DROP TYPE mood
+----
+macro function "moods" depends on type "mood"
+
+query I
+SELECT moods()
+----
+{'all': [sad, happy]}
+
+statement ok
+DROP MACRO moods
+
+statement ok
+DROP TYPE mood
+
+# a view finds a type of its schema by the name it was created with
+statement ok
+CREATE SCHEMA s
+
+statement ok
+CREATE TYPE s.mood AS ENUM ('happy', 'sad')
+
+statement ok
+SET schema='s'
+
+statement ok
+CREATE VIEW v AS SELECT from_json('"sad"', '"mood"') AS m, from_json_strict('"happy"', '"mood"') AS strict_m
+
+statement ok
+SET schema='main'
+
+query II
+SELECT m, strict_m FROM s.v
+----
+sad	happy
+
+# a serialized plan of the view keeps the types
+statement ok
+SET debug_verify_serializer=true
+
+query II
+SELECT m, strict_m FROM s.v
+----
+sad	happy

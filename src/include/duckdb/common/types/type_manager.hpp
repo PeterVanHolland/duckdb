@@ -21,9 +21,11 @@ public:
 	const CastFunctionSet &GetCastFunctions() const;
 
 	//! Try to parse and bind a logical type from a string. Throws an exception if the type could not be parsed.
-	//! Decimals are bound within the limit, if one is given, else within the max_decimal_width setting
+	//! Decimals are bound within the limit, if one is given, else within the max_decimal_width setting.
+	//! The names of the type are resolved with the binder, if one is given
 	LogicalType ParseLogicalType(const string &type_str, ClientContext &context,
-	                             optional_ptr<const DecimalWidthLimit> decimal_width_limit = nullptr) const;
+	                             optional_ptr<const DecimalWidthLimit> decimal_width_limit = nullptr,
+	                             optional_ptr<Binder> binder = nullptr) const;
 	//! Parse and bind a logical type from a string with the default parser, resolving the built-in types only.
 	LogicalType ParseLogicalType(const string &type_str) const;
 
@@ -34,7 +36,8 @@ public:
 private:
 	//! This has to be a function pointer to avoid the compiler inlining the implementation and
 	//! blowing up the binary size of extensions that include type_manager.hpp
-	LogicalType (*parse_function)(const string &, ClientContext &, optional_ptr<const DecimalWidthLimit>);
+	LogicalType (*parse_function)(const string &, ClientContext &, optional_ptr<const DecimalWidthLimit>,
+	                              optional_ptr<Binder>);
 
 	//! The set of cast functions
 	unique_ptr<CastFunctionSet> cast_functions;
