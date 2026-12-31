@@ -431,6 +431,26 @@ int32_t ICUDateFunc::ExtractField(Calendar *calendar, CalendarField field) {
 	return result;
 }
 
+bool ICUDateFunc::TryGetLocalDate(Calendar *calendar, date_t &result) {
+	const auto year = ExtractField(calendar, CAL_EXTENDED_YEAR);
+	const auto month = ExtractField(calendar, CAL_MONTH) + 1;
+	const auto day = ExtractField(calendar, CAL_DATE);
+	return Date::TryFromDate(year, month, day, result);
+}
+
+void ICUDateFunc::SetLocalTime(Calendar *calendar, CalendarField year_field, int32_t year, int32_t month, int32_t day,
+                               int32_t hour, int32_t minute, int32_t second, int32_t millis) {
+	calendar->Set(year_field, year);
+	calendar->Set(CAL_MONTH, month);
+	// the calendar can still be in the leap month of an earlier instant
+	calendar->Set(CAL_IS_LEAP_MONTH, 0);
+	calendar->Set(CAL_DATE, day);
+	calendar->Set(CAL_HOUR_OF_DAY, hour);
+	calendar->Set(CAL_MINUTE, minute);
+	calendar->Set(CAL_SECOND, second);
+	calendar->Set(CAL_MILLISECOND, millis);
+}
+
 bool ICUDateFunc::TryGetTimeTZOffset(Calendar *calendar, int32_t &offset) {
 	offset = ExtractField(calendar, CAL_ZONE_OFFSET);
 	offset += ExtractField(calendar, CAL_DST_OFFSET);

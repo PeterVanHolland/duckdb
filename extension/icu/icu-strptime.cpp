@@ -144,13 +144,8 @@ struct ICUStrptime : public ICUDateFunc {
 	}
 
 	static void SetCalendarParts(Calendar *calendar, const TimeParts &parts, int32_t millis) {
-		calendar->Set(CAL_EXTENDED_YEAR, parts.year); // strptime doesn't understand eras
-		calendar->Set(CAL_MONTH, parts.month - 1);
-		calendar->Set(CAL_DATE, parts.day);
-		calendar->Set(CAL_HOUR_OF_DAY, parts.hour);
-		calendar->Set(CAL_MINUTE, parts.minute);
-		calendar->Set(CAL_SECOND, parts.second);
-		calendar->Set(CAL_MILLISECOND, millis);
+		SetLocalTime(calendar, CAL_EXTENDED_YEAR, parts.year, parts.month - 1, parts.day, parts.hour, parts.minute,
+		             parts.second, millis);
 	}
 
 	static uint64_t ToMicros(Calendar *calendar, const TimeParts &parts) {

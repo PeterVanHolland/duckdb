@@ -1,0 +1,150 @@
+# name: test/sql/timezone/icu_calendar_date_casts.test
+# description: Casts between TIMESTAMPTZ and DATE or TIMESTAMP keep the year that the calendar prints
+# group: [timezone]
+
+require icu
+
+statement ok
+SET TimeZone='UTC'
+
+# the last four are in the first era of the japanese calendar, or before it
+statement ok
+CREATE TABLE instants AS SELECT * FROM (VALUES ('2026-12-15 10:00:00+00'::TIMESTAMPTZ), ('2018-12-15 10:00:00+00'),
+  ('1985-03-01 00:00:00+00'), ('0647-06-01 00:00:00+00'), ('0001-12-15 10:00:00+00'), ('0500-03-01 (BC) 06:00:00+00'),
+  ('2651-07-01 (BC) 12:00:00+00')) t(ts)
+
+statement ok
+CREATE TABLE dates AS SELECT DATE '1678-01-01' AS d, TIMESTAMP '1678-01-01 10:00:00' AS ts
+
+foreach calendar buddhist chinese coptic dangi ethiopic ethiopic-amete-alem gregorian hebrew indian islamic islamic-civil islamic-rgsa islamic-tbla islamic-umalqura iso8601 japanese persian roc
+
+statement ok
+SET Calendar='{calendar}'
+
+# the date and the local timestamp are the ones that the TIMESTAMPTZ prints
+query III
+SELECT count(*), count(*) FILTER (ts::TIMESTAMP::VARCHAR || '+00' = ts::VARCHAR), count(*) FILTER (ts::DATE = ts::TIMESTAMP::DATE)
+FROM instants
+----
+7	7	7
+
+# both are cast back to the instant they came from
+query II
+SELECT count(*) FILTER (ts::TIMESTAMP::TIMESTAMPTZ = ts), count(*) FILTER (ts::DATE::TIMESTAMPTZ = date_trunc('day', ts))
+FROM instants
+----
+7	7
+
+query II
+SELECT count(*) FILTER ((ts AT TIME ZONE 'UTC') = ts::TIMESTAMP), count(*) FILTER ((ts::TIMESTAMP AT TIME ZONE 'UTC') = ts)
+FROM instants
+----
+7	7
+
+# a later instant has a later date
+query I
+SELECT count(*) FROM instants a JOIN instants b ON (a.ts < b.ts) WHERE a.ts::DATE >= b.ts::DATE
+----
+0
+
+# a comparison whose constant is cast to the type of the column keeps its row
+query I
+SELECT count(*) FROM dates WHERE d::TIMESTAMPTZ = DATE '1678-01-01'::TIMESTAMPTZ
+----
+1
+
+query I
+SELECT count(*) FROM dates WHERE ts::TIMESTAMPTZ = TIMESTAMP '1678-01-01 10:00:00'::TIMESTAMPTZ
+----
+1
+
+query I
+SELECT ts::DATE = ts::TIMESTAMPTZ::DATE FROM (SELECT '2026-12-15 10:00:00.5+00'::TIMESTAMPTZ_NS AS ts)
+----
+true
+
+endloop
+
+# buddhist, japanese and roc print the gregorian year, and a date has it too
+foreach calendar buddhist japanese roc
+
+statement ok
+SET Calendar='{calendar}'
+
+statement ok
+CREATE OR REPLACE TABLE stored (d DATE)
+
+statement ok
+INSERT INTO stored VALUES (TIMESTAMPTZ '2026-12-15 10:00:00+00'), (TIMESTAMPTZ '2019-04-15')
+
+query I
+SELECT d FROM stored ORDER BY d
+----
+2019-04-15
+2026-12-15
+
+query II
+SELECT count(*) FILTER (ts >= DATE '2026-12-15'), count(*) FILTER (ts < DATE '1985-03-02') FROM instants
+----
+1	5
+
+query I
+SELECT strptime('2019-04-15 10:00:00 UTC', '%Y-%m-%d %H:%M:%S %Z')
+----
+2019-04-15 10:00:00+00
+
+query II
+SELECT ts::TIMESTAMP_NS, ts::TIMESTAMP_NS::TIMESTAMPTZ_NS = ts FROM (SELECT '2026-12-15 10:00:00.5+00'::TIMESTAMPTZ_NS AS ts)
+----
+2026-12-15 10:00:00.5	true
+
+endloop
+
+# the other calendars have a year of their own
+statement ok
+SET Calendar='islamic-civil'
+
+query II
+SELECT ts::DATE, ts::TIMESTAMP
+FROM (VALUES ('2026-12-15 10:00:00+00'::TIMESTAMPTZ), ('0622-07-19 12:00:00+00'), ('0622-07-18 12:00:00+00')) t(ts)
+----
+1448-07-05	1448-07-05 10:00:00
+0001-01-01	0001-01-01 12:00:00
+0001-12-29 (BC)	0001-12-29 (BC) 12:00:00
+
+statement ok
+SET Calendar='ethiopic'
+
+query II
+SELECT ts::DATE, (DATE '0011-01-01 (BC)'::TIMESTAMPTZ)::DATE FROM (SELECT '0001-12-15 10:00:00+00'::TIMESTAMPTZ AS ts)
+----
+0007-04-21 (BC)	0011-01-01 (BC)
+
+# a row before year 1 or in a leap month does not change the bucket of the next one
+statement ok
+CREATE TABLE buckets AS SELECT * FROM (VALUES (1, '2026-12-15 12:45:00+00'::TIMESTAMPTZ), (2, '0044-03-15 (BC) 12:00:00+00'),
+  (3, '2026-12-15 12:45:00+00'), (4, '2023-04-01 12:00:00+00'), (5, '2026-12-15 12:45:00+00')) t(i, ts)
+
+statement ok
+SET Calendar='gregorian'
+
+query II
+SELECT i, time_bucket(INTERVAL '30 minutes', ts, 'America/Los_Angeles') FROM buckets ORDER BY i
+----
+1	2026-12-15 12:30:00+00
+2	0044-03-15 (BC) 12:00:00+00
+3	2026-12-15 12:30:00+00
+4	2023-04-01 12:00:00+00
+5	2026-12-15 12:30:00+00
+
+foreach calendar chinese dangi
+
+statement ok
+SET Calendar='{calendar}'
+
+query I
+SELECT count(*) FROM buckets WHERE time_bucket(INTERVAL '7 days', ts, 'UTC') = time_bucket(INTERVAL '7 days', ts)
+----
+5
+
+endloop
