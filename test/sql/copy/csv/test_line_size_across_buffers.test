@@ -1,0 +1,72 @@
+# name: test/sql/copy/csv/test_line_size_across_buffers.test
+# description: The size of a line is the same whatever the buffer size, every buffer between its line breaks counts
+# group: [csv]
+
+# 255 lines fill a buffer of 4096 bytes, then a line of {size} bytes, its \r\n and a last line
+foreach size 4094 4095 4096
+
+statement ok
+COPY (SELECT (repeat('1', 28) || ';7' || chr(13) || chr(10) || repeat('1234567890;123' || chr(13) || chr(10), 254)
+|| repeat('x', {size} - 2) || ';7' || chr(13) || chr(10) || '8;9' || chr(13) || chr(10))::BLOB)
+TO '{TEST_DIR}/line_size_{size}.csv' (FORMAT BLOB);
+
+endloop
+
+# a line of 8188 bytes starts in the first buffer of 4096 bytes and ends in the third one
+statement ok
+COPY (SELECT ('1;2' || chr(13) || chr(10) || repeat('x', 8186) || ';7' || chr(13) || chr(10) || '8;9' || chr(13)
+|| chr(10))::BLOB) TO '{TEST_DIR}/line_size_8188.csv' (FORMAT BLOB);
+
+# the limit of 4096 bytes holds the line and its \r\n, whether the buffer has 4096 bytes, 8192 bytes or the default size
+foreach sizes buffer_size=4096 buffer_size=8192,max_line_size=4096 max_line_size=4096
+
+query II
+SELECT count(*), max(length(a)) FROM read_csv('{TEST_DIR}/line_size_4094.csv', auto_detect=false, delim=';',
+quote='', escape='', new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, {sizes}, parallel=false)
+----
+257	4092
+
+# 4095 bytes end with the second buffer of 4096 bytes, 4096 bytes fill it
+foreach size 4095 4096 8188
+
+statement error
+SELECT count(*), max(length(a)) FROM read_csv('{TEST_DIR}/line_size_{size}.csv', auto_detect=false, delim=';',
+quote='', escape='', new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, {sizes}, parallel=false)
+----
+Maximum line size of 4096 bytes exceeded
+
+endloop
+
+# the lines around a line that is left out are read
+query II
+SELECT count(*), max(length(a)) FROM read_csv('{TEST_DIR}/line_size_8188.csv', auto_detect=false, delim=';',
+quote='', escape='', new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, {sizes}, parallel=false,
+ignore_errors=true)
+----
+2	1
+
+endloop
+
+# the error gives the size of the whole line, also when a buffer lies between its line breaks
+statement error
+SELECT * FROM read_csv('{TEST_DIR}/line_size_4096.csv', auto_detect=false, delim=';', quote='', escape='',
+new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size=4096, parallel=false)
+----
+Maximum line size of 4096 bytes exceeded. Actual Size:4097 bytes.
+
+statement error
+SELECT * FROM read_csv('{TEST_DIR}/line_size_8188.csv', auto_detect=false, delim=';', quote='', escape='',
+new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size=4096, parallel=false)
+----
+Maximum line size of 4096 bytes exceeded. Actual Size:8189 bytes.
+
+# the rejected line is stored as a whole
+statement ok
+SELECT * FROM read_csv('{TEST_DIR}/line_size_8188.csv', auto_detect=false, delim=';', quote='', escape='',
+new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size=4096, parallel=false,
+store_rejects=true)
+
+query IIII
+SELECT line, error_type, trim(csv_line, chr(10)) = repeat('x', 8186) || ';7', error_message FROM reject_errors
+----
+2	LINE SIZE OVER MAXIMUM	true	Maximum line size of 4096 bytes exceeded. Actual Size:8189 bytes.
