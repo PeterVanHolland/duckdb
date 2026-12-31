@@ -55,6 +55,7 @@ benchmark/micro/aggregate/min_double.benchmark
 benchmark/micro/aggregate/max_double.benchmark
 benchmark/micro/pushdown/view_filter_below_delim_join.benchmark
 benchmark/micro/string/lpad.benchmark
+benchmark/micro/string/slice_large_blob.benchmark
 benchmark/micro/table_function/lateral_generate_series.benchmark
 benchmark/micro/insert/bulk_insert_commit_batch.benchmark
 benchmark/micro/insert/bulk_insert_commit_parallel.benchmark

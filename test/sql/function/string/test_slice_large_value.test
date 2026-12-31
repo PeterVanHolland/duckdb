@@ -1,0 +1,29 @@
+# name: test/sql/function/string/test_slice_large_value.test
+# description: A slice of a large string or blob copies the slice, not the whole value of every row
+# group: [string]
+
+statement ok
+SET memory_limit = '400MB'
+
+statement ok
+CREATE TABLE large AS SELECT repeat('x', 16777216) AS v, repeat('x', 16777216)::BLOB AS b
+
+query II
+SELECT count(*), sum(octet_length(b[m * 1000 + 1:(m + 1) * 1000])) FROM large, range(64) t(m)
+----
+64	64000
+
+query II
+SELECT count(*), sum(length(v[m * 1000 + 1:(m + 1) * 1000])) FROM large, range(40) t(m)
+----
+40	40000
+
+query II
+SELECT count(*), sum(octet_length((repeat('x', 16777216)::BLOB)[m + 1:m + 1000])) FROM range(64) t(m)
+----
+64	64000
+
+query III
+SELECT v[1:3], v[16777215:], b[-2:] FROM large
+----
+xxx	xx	xx
