@@ -2410,7 +2410,7 @@ bool StringValueScanner::BytesBeforeStart(CSVBufferEnd &before_start) const {
 	}
 	before_start = CSVBufferManager::ScanBufferEnd(buffer_handle_ptr, buffer_pos,
 	                                               buffer_manager->ScanStartIn(buffer_idx), *state_machine);
-	if (!before_start.exact && buffer_idx > 0) {
+	if (!before_start.exact && buffer_idx > 0 && buffer_manager->HasExactEnds()) {
 		if (!before_start.known && buffer_manager->GetRangeStart(buffer_idx, buffer_pos, before_start, true)) {
 			// escapes that settle nothing, the buffer is read on from an exact end before it
 			before_start.last_byte = buffer_handle_ptr[buffer_pos - 1];

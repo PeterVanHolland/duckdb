@@ -1,0 +1,15 @@
+# name: benchmark/csv/rows_inside_quoted_values.benchmark
+# description: Read a CSV file whose quoted values hold lines that read as rows
+# group: [csv]
+
+name CSV Read Benchmark with rows inside quoted values
+group csv
+
+load
+COPY (SELECT i::INTEGER AS id, repeat('7,bolt' || chr(10), 12) || repeat('x', 440) AS txt FROM range(1000000) r(i)) TO '${BENCHMARK_DIR}/rows_inside_quoted_values.csv';
+
+run
+SELECT count(*), sum(id), sum(length(txt)) FROM read_csv('${BENCHMARK_DIR}/rows_inside_quoted_values.csv')
+
+result III
+1000000	499999500000	524000000

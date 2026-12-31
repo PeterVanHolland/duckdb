@@ -1,0 +1,188 @@
+# name: test/sql/copy/csv/parallel/csv_parallel_rows_inside_quoted_values.test
+# description: Parallel reads of quoted values that hold lines which read as rows
+# group: [parallel]
+
+statement ok
+SET threads=4
+
+# written by COPY, the text holds twelve lines that read as rows of the file
+statement ok
+CREATE TABLE t AS
+SELECT i::INTEGER AS id, repeat('7,bolt' || chr(10), 12) || repeat('x', 40) AS txt FROM range(2000) r(i)
+
+statement ok
+COPY t TO '{TEST_DIR}/rows_inside.csv'
+
+statement ok
+CREATE TABLE u (id INTEGER, txt VARCHAR)
+
+foreach buffer_size 200 300 500 1000 4096
+
+query III
+SELECT count(*), sum(id), sum(length(txt))
+FROM read_csv('{TEST_DIR}/rows_inside.csv', buffer_size = {buffer_size})
+----
+2000	1999000	248000
+
+query I
+SELECT count(*) FROM (FROM read_csv('{TEST_DIR}/rows_inside.csv', buffer_size = {buffer_size}) EXCEPT FROM t)
+----
+0
+
+statement ok
+COPY u FROM '{TEST_DIR}/rows_inside.csv' (BUFFER_SIZE {buffer_size})
+
+query III
+SELECT count(*), sum(id), sum(length(txt)) FROM u
+----
+2000	1999000	248000
+
+statement ok
+TRUNCATE u
+
+endloop
+
+# the rows end with \r\n, the closing quote in front of a range start is followed by a carriage return
+statement ok
+COPY t TO '{TEST_DIR}/rows_inside_crlf.csv' (NEW_LINE '\r\n')
+
+foreach buffer_size 200 300 1000
+
+query III
+SELECT count(*), sum(id), sum(length(txt))
+FROM read_csv('{TEST_DIR}/rows_inside_crlf.csv', buffer_size = {buffer_size})
+----
+2000	1999000	248000
+
+query III
+SELECT count(*), sum(id), sum(length(txt))
+FROM read_csv('{TEST_DIR}/rows_inside_crlf.csv', auto_detect = false, delim = ',', quote = '"', escape = '"',
+              new_line = '\r\n', header = true, columns = {'id': 'INTEGER', 'txt': 'VARCHAR'},
+              buffer_size = {buffer_size})
+----
+2000	1999000	248000
+
+endloop
+
+# two text columns, the second line of the letter reads as a row
+statement ok
+CREATE TABLE mail AS
+SELECT 'parts order ' || i AS subject,
+       repeat('dear all ', 10 + i % 9) || chr(10) || 'thanks for the parts, we got them all today.' || chr(10) ||
+       'regards' AS letter
+FROM range(2000) r(i)
+
+statement ok
+COPY mail TO '{TEST_DIR}/mail.csv'
+
+foreach buffer_size 300 500 1000
+
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/mail.csv', buffer_size = {buffer_size})
+----
+2000
+
+query I
+SELECT count(*) FROM (FROM read_csv('{TEST_DIR}/mail.csv', buffer_size = {buffer_size}) EXCEPT FROM mail)
+----
+0
+
+endloop
+
+# a quote at the end of an unquoted value is data, the delimiter behind it starts a value either way
+statement ok
+COPY (
+	SELECT encode(string_agg(i || ';3.5";"a' || chr(10) || '1;2;3' || chr(10) || 'b"', chr(10) ORDER BY i))
+	FROM range(300) r(i)
+) TO '{TEST_DIR}/quote_in_value.csv' (FORMAT BLOB)
+
+foreach buffer_size 60 100 250
+
+query IIII
+SELECT count(*), count(*) FILTER (b = '3.5"'),
+       count(*) FILTER (c = concat('a', chr(10), '1;2;3', chr(10), 'b')), sum(a)
+FROM read_csv('{TEST_DIR}/quote_in_value.csv', auto_detect = false, delim = ';', quote = '"', escape = '"',
+              header = false, columns = {'a': 'INTEGER', 'b': 'VARCHAR', 'c': 'VARCHAR'},
+              buffer_size = {buffer_size})
+----
+300	300	300	44850
+
+endloop
+
+# a backslash escapes inside quotes
+statement ok
+COPY (
+	SELECT encode(string_agg(i || ',"a\"' || chr(10) || '1,2' || chr(10) || '\\"', chr(10) ORDER BY i))
+	FROM range(300) r(i)
+) TO '{TEST_DIR}/backslash.csv' (FORMAT BLOB)
+
+foreach buffer_size 60 100 250
+
+query III
+SELECT count(*), count(*) FILTER (b = concat('a"', chr(10), '1,2', chr(10), '\')), sum(a)
+FROM read_csv('{TEST_DIR}/backslash.csv', auto_detect = false, delim = ',', quote = '"', escape = '\',
+              header = false, columns = {'a': 'INTEGER', 'b': 'VARCHAR'}, buffer_size = {buffer_size})
+----
+300	300	44850
+
+endloop
+
+# a quote behind the second byte of a delimiter settles nothing, the closing quote of the value before it does
+statement ok
+COPY (
+	SELECT encode(string_agg(i || '||"a"||"b' || chr(10) || '7||x||y' || chr(10) || 'c"', chr(10) ORDER BY i))
+	FROM range(300) r(i)
+) TO '{TEST_DIR}/two_bytes.csv' (FORMAT BLOB)
+
+foreach buffer_size 60 100 250
+
+query III
+SELECT count(*), count(*) FILTER (c = concat('b', chr(10), '7||x||y', chr(10), 'c')), sum(a)
+FROM read_csv('{TEST_DIR}/two_bytes.csv', auto_detect = false, delim = '||', quote = '"', escape = '"',
+              header = false, columns = {'a': 'INTEGER', 'b': 'VARCHAR', 'c': 'VARCHAR'},
+              buffer_size = {buffer_size})
+----
+300	300	44850
+
+endloop
+
+# a byte order mark is no byte of a value, the quote behind it opens one
+statement ok
+COPY (
+	SELECT encode(chr(65279) || '"aaaa' || chr(10) || 'bbbb' || chr(10) || 'cccc' || chr(10) || '"' || chr(10) ||
+	              string_agg('x' || i, chr(10) ORDER BY i) || chr(10))
+	FROM range(1, 40) r(i)
+) TO '{TEST_DIR}/mark.csv' (FORMAT BLOB)
+
+foreach buffer_size 17 18 19 20
+
+query II
+SELECT count(*), sum(length(a))
+FROM read_csv('{TEST_DIR}/mark.csv', auto_detect = false, delim = ',', quote = '"', escape = '"', header = false,
+              columns = {'a': 'VARCHAR'}, buffer_size = {buffer_size})
+----
+40	123
+
+endloop
+
+# a quote behind a line break and before one opens or closes a value, nothing before it tells which
+statement ok
+COPY (
+	SELECT encode(repeat('1234;7' || chr(13) || chr(10), 511) || '123;7' || chr(13) || chr(10) || '"' ||
+	              chr(13) || chr(10) || '1;2' || chr(13) || chr(10) || '3.5";def' || chr(13) || chr(10) ||
+	              '8;9' || chr(13) || chr(10))
+) TO '{TEST_DIR}/unsettled.csv' (FORMAT BLOB)
+
+query III
+SELECT count(*), count(*) FILTER (a = '1' AND b = '2'), count(*) FILTER (a = '3.5"')
+FROM read_csv('{TEST_DIR}/unsettled.csv', auto_detect = false, delim = ';', quote = '"', escape = '"',
+              new_line = '\r\n', header = false, columns = {'a': 'VARCHAR', 'b': 'VARCHAR'}, parallel = false)
+----
+514	0	0
+
+statement error
+SELECT count(*)
+FROM read_csv('{TEST_DIR}/unsettled.csv', auto_detect = false, delim = ';', quote = '"', escape = '"',
+              new_line = '\r\n', header = false, columns = {'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size = 4096)
+----
+The Parallel CSV Reader currently does not support a full read on this file

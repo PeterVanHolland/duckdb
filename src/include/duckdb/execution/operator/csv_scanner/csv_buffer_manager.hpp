@@ -117,6 +117,8 @@ public:
 	bool GetRangeStart(idx_t buffer_idx, idx_t buffer_pos, CSVBufferEnd &range_start, bool through_inexact = false);
 	//! Where the scan starts inside the buffer, INVALID_INDEX when it starts in another buffer
 	idx_t ScanStartIn(idx_t buffer_idx);
+	//! Whether the buffer ends are read exactly one after the other
+	bool HasExactEnds();
 	//! Whether buffer ends can be read exactly under the dialect, which takes an escape that works outside quotes
 	static bool ReadsExactEnds(const CSVStateMachineOptions &options);
 	//! How the bytes before size read on, scan_start where the scan starts inside them, else INVALID_INDEX
