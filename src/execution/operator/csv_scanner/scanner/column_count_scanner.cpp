@@ -10,6 +10,7 @@ ColumnCountResult::ColumnCountResult(CSVStates &states, CSVStateMachine &state_m
 
 void ColumnCountResult::AddValue(ColumnCountResult &result, idx_t buffer_pos) {
 	result.current_column_count++;
+	result.value_start = buffer_pos + 1;
 }
 
 inline void ColumnCountResult::InternalAddRow() {
@@ -76,10 +77,28 @@ bool ColumnCountResult::AddRow(ColumnCountResult &result, idx_t buffer_pos) {
 	return false;
 }
 
+bool ColumnCountResult::IsBlankValue(const idx_t buffer_pos) const {
+	const auto buffer_ptr = buffer_handles.at(cur_buffer_idx)->Ptr();
+	return value_start <= buffer_pos &&
+	       std::all_of(buffer_ptr + value_start, buffer_ptr + buffer_pos, StringUtil::CharacterIsSpace);
+}
+
+bool ColumnCountResult::AnyCommentStartsValue(const idx_t first_row) const {
+	for (idx_t i = first_row; i < result_position; i++) {
+		if (column_counts[i].comment_starts_value) {
+			return true;
+		}
+	}
+	return false;
+}
+
 void ColumnCountResult::SetComment(ColumnCountResult &result, idx_t buffer_pos) {
 	if (!result.states.WasStandard() && !result.states.WasState(CSVState::DELIMITER) &&
 	    !result.states.IsDelimiterBytes()) {
 		result.cur_line_starts_as_comment = true;
+	}
+	if (!result.comment) {
+		result.comment_starts_value = result.current_column_count > 0 && result.IsBlankValue(buffer_pos);
 	}
 	result.comment = true;
 }
@@ -93,6 +112,7 @@ bool ColumnCountResult::UnsetComment(ColumnCountResult &result, idx_t buffer_pos
 	} else {
 		result.column_counts[result.result_position - 1].is_mid_comment = true;
 	}
+	result.column_counts[result.result_position - 1].comment_starts_value = result.comment_starts_value;
 	result.comment = false;
 	result.cur_line_starts_as_comment = false;
 	return done;
@@ -124,7 +144,7 @@ ColumnCountScanner::ColumnCountScanner(shared_ptr<CSVBufferManager> buffer_manag
 	idx_t actual_size = 0;
 	if (cur_buffer_handle) {
 		actual_size = cur_buffer_handle->actual_size;
-		result.buffer_handles[0] = cur_buffer_handle;
+		result.buffer_handles[cur_buffer_handle->buffer_idx] = cur_buffer_handle;
 	}
 	result.last_position = {iterator.pos.buffer_idx, iterator.pos.buffer_pos, actual_size};
 	result.current_buffer_size = actual_size;
@@ -196,6 +216,7 @@ void ColumnCountScanner::FinalizeChunkProcess() {
 				}
 				return;
 			} else {
+				result.value_start = result.IsBlankValue(result.current_buffer_size) ? 0 : DConstants::INVALID_INDEX;
 				result.buffer_handles[iterator.pos.buffer_idx] = cur_buffer_handle;
 				result.cur_buffer_idx = iterator.pos.buffer_idx;
 				result.current_buffer_size = cur_buffer_handle->actual_size;
