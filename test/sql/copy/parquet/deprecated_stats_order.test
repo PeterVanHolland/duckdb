@@ -1,0 +1,126 @@
+# name: test/sql/copy/parquet/deprecated_stats_order.test
+# description: Deprecated min and max of byte arrays and unsigned integers prune or fold filters only when equal
+# group: [parquet]
+
+require parquet
+
+# parquet-mr 1.8.2 compared the bytes of a decimal as signed values, so the footer min is not the smallest value
+query IIII
+SELECT stats_min, stats_max, stats_min_value, stats_max_value
+FROM parquet_metadata('{DATA_DIR}/parquet-testing/decimal/fixed_length_decimal.parquet')
+----
+2.00	24.00	NULL	NULL
+
+query II
+SELECT min(value), max(value) FROM '{DATA_DIR}/parquet-testing/decimal/fixed_length_decimal.parquet'
+----
+1.00	24.00
+
+query I
+SELECT count(*) FROM '{DATA_DIR}/parquet-testing/decimal/fixed_length_decimal.parquet' WHERE value = 1.00
+----
+1
+
+query I
+SELECT count(*) FROM '{DATA_DIR}/parquet-testing/decimal/fixed_length_decimal.parquet' WHERE value < 2
+----
+1
+
+# a filter at the footer min is not true for every row
+query I
+SELECT count(*) FROM '{DATA_DIR}/parquet-testing/decimal/fixed_length_decimal.parquet' WHERE value >= 2
+----
+23
+
+# the same row through an expression over the column
+query I
+SELECT count(*) FROM '{DATA_DIR}/parquet-testing/decimal/fixed_length_decimal.parquet' WHERE value + 0 = 1.00
+----
+1
+
+query I
+SELECT count(*) FROM '{DATA_DIR}/parquet-testing/decimal/fixed_length_decimal_legacy.parquet' WHERE value = 1.00
+----
+1
+
+# byte_array_decimal.parquet rewritten to two bytes for every value, with the min and max of such a writer
+query IIII
+SELECT stats_min, stats_max, stats_min_value, stats_max_value
+FROM parquet_metadata('{DATA_DIR}/parquet-testing/decimal/byte_array_decimal_deprecated_stats.parquet')
+----
+2.00	24.00	NULL	NULL
+
+query II
+SELECT (SELECT count(*) FROM '{DATA_DIR}/parquet-testing/decimal/byte_array_decimal_deprecated_stats.parquet'
+        WHERE value = 1.00),
+       (SELECT count(*) FROM '{DATA_DIR}/parquet-testing/decimal/byte_array_decimal_deprecated_stats.parquet'
+        WHERE value >= 2)
+----
+1	23
+
+# a decimal of more than 38 digits, in a file whose footer was rewritten to the min and max of such a writer
+query IIII
+SELECT stats_min, stats_max, stats_min_value, stats_max_value
+FROM parquet_metadata('{DATA_DIR}/parquet-testing/decimal/fixed_length_decimal_gt38_deprecated_stats.parquet')
+----
+2.00	24.00	NULL	NULL
+
+query II
+SELECT (SELECT count(*) FROM '{DATA_DIR}/parquet-testing/decimal/fixed_length_decimal_gt38_deprecated_stats.parquet'
+        WHERE value = 1.00),
+       (SELECT count(*) FROM '{DATA_DIR}/parquet-testing/decimal/fixed_length_decimal_gt38_deprecated_stats.parquet'
+        WHERE value >= 2)
+----
+1	2
+
+# parquet-mr 1.8.1 compared the bytes of a string as signed values, so a non-ASCII string is above the footer max
+query I
+SELECT count(*) FROM '{DATA_DIR}/parquet-testing/userdata1.parquet' WHERE comments > 'zzz'
+----
+82
+
+query I
+SELECT count(*) FROM '{DATA_DIR}/parquet-testing/userdata1.parquet' WHERE comments = '𠜎𠜱𠝹𠱓𠱸𠲖𠳏'
+----
+3
+
+query I
+SELECT max(comments) = '𠜎𠜱𠝹𠱓𠱸𠲖𠳏' FROM '{DATA_DIR}/parquet-testing/userdata1.parquet'
+----
+true
+
+# the strings ta, té and u, with the footer rewritten to the min and max of such a writer, ta is below that min
+query IIII
+SELECT stats_min, stats_max, stats_min_value, stats_max_value
+FROM parquet_metadata('{DATA_DIR}/parquet-testing/string_deprecated_stats.parquet')
+----
+té	u	NULL	NULL
+
+query I
+SELECT count(*) FROM '{DATA_DIR}/parquet-testing/string_deprecated_stats.parquet' WHERE s = 'ta'
+----
+1
+
+# unsigned integers in two row groups, with the footer rewritten to the min and max of a signed comparison
+# 0 and 4294967295 give a min above the max in the first row group, which leaves the 1 of the second as both bounds
+query IIII
+SELECT row_group_id, stats_min, stats_max, stats_min_value
+FROM parquet_metadata('{DATA_DIR}/parquet-testing/uint32_deprecated_stats.parquet') ORDER BY row_group_id
+----
+0	4294967295	0	NULL
+1	1	1	NULL
+
+query IIII
+SELECT (SELECT count(*) FROM '{DATA_DIR}/parquet-testing/uint32_deprecated_stats.parquet' WHERE u = 0),
+       (SELECT count(*) FROM '{DATA_DIR}/parquet-testing/uint32_deprecated_stats.parquet' WHERE u = 4294967295),
+       (SELECT count(*) FROM '{DATA_DIR}/parquet-testing/uint32_deprecated_stats.parquet' WHERE u = 1),
+       (SELECT count(*) FROM '{DATA_DIR}/parquet-testing/uint32_deprecated_stats.parquet' WHERE u >= 1)
+----
+1024	1024	2048	3072
+
+# the second row group holds only the value 1, filters that skip it on its equal min and max still read the first
+query II
+SELECT (SELECT count(*) FROM '{DATA_DIR}/parquet-testing/uint32_deprecated_stats.parquet' WHERE u > 1),
+       (SELECT count(*) FROM '{DATA_DIR}/parquet-testing/uint32_deprecated_stats.parquet' WHERE u < 1)
+----
+1024	1024
