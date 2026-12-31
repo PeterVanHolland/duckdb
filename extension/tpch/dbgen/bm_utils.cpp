@@ -26,6 +26,8 @@
  * set_state() -- initialize the RNG
  */
 
+#include "dbgen/dbgen.hpp"
+
 #include "dbgen/config.h"
 #include "dbgen/dss.h"
 
@@ -281,18 +283,18 @@ void agg_str(distribution *set, long count, seed_t *seed, char *dest, DBGenConte
 
 long dssncasecmp(const char *s1, const char *s2, int n) {
 	for (; n > 0; ++s1, ++s2, --n)
-		if (tolower(*s1) != tolower(*s2))
-			return ((tolower(*s1) < tolower(*s2)) ? -1 : 1);
+		if (tpch::LowerASCII(*s1) != tpch::LowerASCII(*s2))
+			return ((tpch::LowerASCII(*s1) < tpch::LowerASCII(*s2)) ? -1 : 1);
 		else if (*s1 == '\0')
 			return (0);
 	return (0);
 }
 
 long dsscasecmp(const char *s1, const char *s2) {
-	for (; tolower(*s1) == tolower(*s2); ++s1, ++s2)
+	for (; tpch::LowerASCII(*s1) == tpch::LowerASCII(*s2); ++s1, ++s2)
 		if (*s1 == '\0')
 			return (0);
-	return ((tolower(*s1) < tolower(*s2)) ? -1 : 1);
+	return ((tpch::LowerASCII(*s1) < tpch::LowerASCII(*s2)) ? -1 : 1);
 }
 
 #ifndef STDLIB_HAS_GETOPT
