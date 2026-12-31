@@ -144,12 +144,14 @@ TEST_CASE("Common subplan signatures ignore private optional predicate metadata"
 		auto &private_predicate = mode == "adaptive"
 		                              ? data.Cast<SelectivityOptionalFilterFunctionData>().child_filter_expr
 		                              : data.Cast<OptionalFilterFunctionData>().child_filter_expr;
-		ExpressionIterator::EnumerateExpression(private_predicate, [&](Expression &expression) {
+		std::function<void(Expression &)> record = [&](Expression &expression) {
 			auto input = expression.GetExpressionClass() == ExpressionClass::BOUND_REF
 			                 ? optional_idx(expression.Cast<BoundReferenceExpression>().Index())
 			                 : optional_idx();
 			metadata.push_back({expression, expression.GetAlias(), expression.GetQueryLocation(), input});
-		});
+			ExpressionIterator::EnumerateChildren(expression, record);
+		};
+		record(private_predicate.write());
 		original_bindings.push_back(function.BindInfo());
 		get.table_filters.PushFilter(std::move(filter));
 	}

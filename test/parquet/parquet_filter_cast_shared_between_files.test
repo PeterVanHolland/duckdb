@@ -1,0 +1,133 @@
+# name: test/parquet/parquet_filter_cast_shared_between_files.test
+# description: The files of a scan that store a column with the same type share the conversion of its filter
+# group: [parquet]
+
+require parquet
+
+# the first file gives the scan BIGINT, the other files store SMALLINT, INTEGER and BIGINT in turns
+statement ok
+COPY (SELECT 5000000000 + range AS id FROM range(10)) TO '{TEMP_DIR}/shared_filter_0.parquet'
+
+statement ok
+COPY (SELECT range::SMALLINT AS id FROM range(0, 10)) TO '{TEMP_DIR}/shared_filter_1.parquet'
+
+statement ok
+COPY (SELECT range::INTEGER AS id FROM range(40000, 40010)) TO '{TEMP_DIR}/shared_filter_2.parquet'
+
+statement ok
+COPY (SELECT range::SMALLINT AS id FROM range(10, 20)) TO '{TEMP_DIR}/shared_filter_3.parquet'
+
+statement ok
+COPY (SELECT range::INTEGER AS id FROM range(50000, 50010)) TO '{TEMP_DIR}/shared_filter_4.parquet'
+
+statement ok
+COPY (SELECT 3000000000 + range AS id FROM range(10)) TO '{TEMP_DIR}/shared_filter_5.parquet'
+
+statement ok
+COPY (SELECT range::SMALLINT AS id FROM range(20, 30)) TO '{TEMP_DIR}/shared_filter_6.parquet'
+
+statement ok
+CREATE VIEW ids AS FROM read_parquet('{TEMP_DIR}/shared_filter_*.parquet')
+
+query I
+SELECT typeof(id) FROM ids LIMIT 1
+----
+BIGINT
+
+foreach threads 1 4
+
+statement ok
+SET threads={threads}
+
+# a list with constants that only some of the stored types can hold
+query I
+SELECT id FROM ids WHERE id IN (3, 12, 25, 99, 40001, 50002, 70000, 3000000001, 5000000009, NULL) ORDER BY id
+----
+3
+12
+25
+40001
+50002
+3000000001
+5000000009
+
+# a long list, and a second one in a scan of its own
+statement ok
+SET VARIABLE sevens = (SELECT string_agg((range * 7)::VARCHAR, ', ') FROM range(20000))
+
+statement ok
+SET VARIABLE threes = (SELECT string_agg((range * 3 + 1)::VARCHAR, ', ') FROM range(20000))
+
+query II
+FROM query('SELECT count(*), sum(id) FROM ids WHERE id IN (' || getvariable('sevens') || ')')
+----
+8	140084
+
+query II
+FROM query('SELECT count(*), sum(id) FROM ids WHERE id IN (' || getvariable('threes') || ')')
+----
+17	310178
+
+# both lists in one query, each scan converts its own
+query II
+FROM query('SELECT (SELECT count(*) FROM ids WHERE id IN (' || getvariable('sevens') || ')), (SELECT count(*) FROM ids WHERE id IN (' || getvariable('threes') || '))')
+----
+8	17
+
+# comparisons
+query II
+SELECT count(*), sum(id) FROM ids WHERE id > 15 AND id <= 40004
+----
+19	200325
+
+# the bound of a top N changes while the files are opened
+query I
+SELECT id FROM ids ORDER BY id LIMIT 3
+----
+0
+1
+2
+
+query I
+SELECT id FROM ids ORDER BY id DESC LIMIT 3
+----
+5000000009
+5000000008
+5000000007
+
+endloop
+
+# equal stored types with different field mappings convert the filter separately
+statement ok
+COPY (SELECT {'a': range::INTEGER, 'b': (range + 200)::INTEGER} AS s FROM range(10)) TO '{TEMP_DIR}/shared_struct_1.parquet' (FIELD_IDS {s: {__duckdb_field_id: 1, a: 2, b: 3}})
+
+statement ok
+COPY (SELECT {'a': (range + 500)::INTEGER, 'b': range::INTEGER} AS s FROM range(10, 20)) TO '{TEMP_DIR}/shared_struct_2.parquet' (FIELD_IDS {s: {__duckdb_field_id: 1, a: 3, b: 2}})
+
+statement ok
+CREATE VIEW structs AS FROM read_parquet(['{TEMP_DIR}/shared_struct_1.parquet', '{TEMP_DIR}/shared_struct_2.parquet'], schema = MAP {
+	1: {name: 's', type: 'STRUCT(x BIGINT, y BIGINT)', default_value: NULL, children: MAP {
+		2: {name: 'x', type: 'BIGINT', default_value: NULL},
+		3: {name: 'y', type: 'BIGINT', default_value: NULL}}}})
+
+query II
+SELECT s.x, s.y FROM structs WHERE s.x IN (3, 13, 515) ORDER BY ALL
+----
+3	203
+13	513
+
+query II
+SELECT s.x, s.y FROM structs WHERE s.x = 15
+----
+15	515
+
+query I
+SELECT s FROM structs WHERE s.x IN (3, 13, 515) ORDER BY ALL
+----
+{'x': 3, 'y': 203}
+{'x': 13, 'y': 513}
+
+query I
+SELECT s FROM structs WHERE s.x = 15
+----
+{'x': 15, 'y': 515}
