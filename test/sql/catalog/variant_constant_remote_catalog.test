@@ -1,0 +1,34 @@
+# name: test/sql/catalog/variant_constant_remote_catalog.test
+# description: A constant without a SQL literal, such as a VARIANT object with an empty key, while a remote catalog is attached
+# group: [catalog]
+
+require quack
+
+require httpfs
+
+require json
+
+# Let the OS choose a port so concurrent test processes cannot share the listener.
+statement ok
+SET VARIABLE server_uri = (SELECT concat('''', listen_uri, '''') FROM quack_serve('quack:localhost:0', token='test_token'));
+
+set variable server_uri <variable:server_uri>
+
+statement ok
+ATTACH {server_uri} AS qk (TOKEN 'test_token');
+
+statement ok
+CREATE TABLE tbl (v VARIANT);
+
+statement ok
+INSERT INTO tbl SELECT '{"": 1, "x": 2}'::JSON::VARIANT;
+
+query I
+SELECT v::JSON FROM tbl;
+----
+{"":1,"x":2}
+
+query I
+SELECT ('{"": 1}'::JSON::VARIANT)::JSON;
+----
+{"":1}
