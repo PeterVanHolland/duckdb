@@ -176,6 +176,35 @@ TEST_CASE("Test arrow roundtrip", "[arrow]") {
 	TestArrowRoundtrip("SELECT * FROM test_all_types()", false, true);
 }
 
+TEST_CASE("Test Arrow export of intervals at the limit of nanoseconds", "[arrow]") {
+	// the time part of an Arrow interval is in nanoseconds, these are the largest that fit
+	TestArrowRoundtrip(
+	    "SELECT to_microseconds(9223372036854775) AS i UNION ALL SELECT to_microseconds(-9223372036854775)");
+	TestArrowRoundtrip("SELECT to_months(5) + to_days(3) + to_microseconds(9223372036854775) AS i");
+	TestArrowRoundtrip("SELECT [to_hours(100), to_hours(2562047)] AS i");
+
+	DuckDB db;
+	Connection con(db);
+	unordered_map<idx_t, const duckdb::shared_ptr<ArrowTypeExtensionData>> extension_types;
+	// a larger time part cannot be exported, also inside a nested type
+	vector<string> queries {"SELECT to_microseconds(9223372036854776) AS i",
+	                        "SELECT to_microseconds(-9223372036854776) AS i",
+	                        "SELECT to_months(5) + to_days(3) + to_hours(2562048) AS i",
+	                        "SELECT [to_hours(100), to_hours(2562048)] AS i",
+	                        "SELECT {'a': to_hours(3000000)} AS i",
+	                        "SELECT MAP {'a': to_hours(5124096)} AS i"};
+	for (auto &query : queries) {
+		auto result = con.Query(query);
+		REQUIRE_NO_FAIL(*result);
+		auto chunk = result->Fetch();
+		REQUIRE(chunk);
+		ArrowArrayWrapper array;
+		REQUIRE_THROWS_WITH(ArrowConverter::ToArrowArray(*chunk, &array.arrow_array, con.context->GetClientProperties(),
+		                                                 extension_types),
+		                    Catch::Matchers::Contains("does not fit in the nanoseconds of an Arrow interval"));
+	}
+}
+
 TEST_CASE("Test arrow NULL value roundtrip", "[arrow]") {
 	// null types
 	TestArrowRoundtrip("SELECT NULL");

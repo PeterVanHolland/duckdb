@@ -12,6 +12,9 @@
 #include "duckdb/function/table/arrow.hpp"
 
 #include "duckdb/common/bswap.hpp"
+#include "duckdb/common/exception/conversion_exception.hpp"
+#include "duckdb/common/limits.hpp"
+#include "duckdb/common/types/interval.hpp"
 
 namespace duckdb {
 
@@ -34,8 +37,21 @@ struct ArrowScalarConverter {
 };
 
 struct ArrowIntervalConverter {
+	//! The largest microseconds that fit in the nanoseconds of an Arrow interval
+	static constexpr const int64_t MAX_MICROS = NumericLimits<int64_t>::Maximum() / Interval::NANOS_PER_MICRO;
+
+	//! Kept out of the conversion loop
+	[[noreturn]] static void ThrowOutOfRange(const interval_t &input) {
+		throw ConversionException("Could not convert Interval \"%s\" to Arrow: its time part does not fit in "
+		                          "the nanoseconds of an Arrow interval",
+		                          Interval::ToString(input));
+	}
+
 	template <class TGT, class SRC>
 	static TGT Operation(SRC input) {
+		if (DUCKDB_UNLIKELY(input.micros > MAX_MICROS || input.micros < -MAX_MICROS)) {
+			ThrowOutOfRange(input);
+		}
 		ArrowInterval result;
 		result.months = input.months;
 		result.days = input.days;

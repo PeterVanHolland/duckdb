@@ -571,6 +571,125 @@ void ArrowSplitExec(duckdb_v2_scalar_function_exec_info_handle info, duckdb_v2_c
 	}
 }
 
+// What the probe of an exporter saw after one of its appends failed.
+struct ArrowFailedAppendObserved {
+	DUCKDB_V2_ERROR failed_rc = DUCKDB_V2_ERROR_NONE;
+	DUCKDB_V2_ERROR next_rc = DUCKDB_V2_ERROR_NONE;
+	std::vector<bool> valid;
+	std::vector<int64_t> micros;
+};
+ArrowFailedAppendObserved arrow_failed_append_observed;
+
+// Fills a chunk of one INTERVAL column with the microseconds given, a negative entry is NULL.
+duckdb_v2_data_chunk_handle ArrowIntervalChunk(duckdb_v2_factory_handle factory, duckdb_v2_logical_type_handle type,
+                                               const std::vector<int64_t> &micros, duckdb_v2_error_info_handle *err) {
+	duckdb_v2_data_chunk_handle chunk = nullptr;
+	if (duckdb_v2_data_chunk_create(factory, &type, 1, &chunk, err) != DUCKDB_V2_ERROR_NONE) {
+		return nullptr;
+	}
+	duckdb_v2_vector_handle vector = nullptr;
+	void *data = nullptr;
+	if (duckdb_v2_data_chunk_get_vector(chunk, 0, &vector, err) != DUCKDB_V2_ERROR_NONE ||
+	    duckdb_v2_vector_get_data_mutable(vector, &data, err) != DUCKDB_V2_ERROR_NONE) {
+		duckdb_v2_data_chunk_destroy(&chunk);
+		return nullptr;
+	}
+	for (idx_t i = 0; i < micros.size(); i++) {
+		duckdb::interval_t value;
+		value.months = 0;
+		value.days = 0;
+		value.micros = micros[i] < 0 ? 0 : micros[i];
+		static_cast<duckdb::interval_t *>(data)[i] = value;
+	}
+	duckdb_v2_vector_set_size(vector, micros.size(), err);
+	for (idx_t i = 0; i < micros.size(); i++) {
+		if (micros[i] < 0) {
+			duckdb_v2_vector_set_null(vector, i, err);
+		}
+	}
+	return chunk;
+}
+
+// Appends a chunk whose second row Arrow cannot hold to an exporter that gathers rows, then a chunk of one
+// row, and records what the exporter hands out for it.
+void ArrowFailedAppendExec(duckdb_v2_scalar_function_exec_info_handle info, duckdb_v2_context_handle context,
+                           duckdb_v2_error_info_handle *err) {
+	arrow_failed_append_observed = {};
+	duckdb_v2_factory_handle factory = nullptr;
+	duckdb_v2_context_get_factory(context, &factory, nullptr);
+	duckdb_v2_vector_handle result = nullptr;
+	if (duckdb_v2_scalar_function_exec_get_result(info, &result, err) != DUCKDB_V2_ERROR_NONE) {
+		return;
+	}
+	auto column_type = ArrowTypeInCallback(context, DUCKDB_V2_LOGICAL_TYPE_ID_INTERVAL, err);
+	if (!column_type) {
+		return;
+	}
+	auto column = Convert("v");
+	auto *rt = ArrowMakeRoundtrip(context, &column_type, &column, 1, 8, 0, err);
+	// the time part of an Arrow interval is in nanoseconds, the second row has one microsecond too many
+	auto failing = rt ? ArrowIntervalChunk(factory, column_type, {-1, 9223372036854776}, err) : nullptr;
+	auto following = failing ? ArrowIntervalChunk(factory, column_type, {3600000000}, err) : nullptr;
+	duckdb_v2_logical_type_destroy(&column_type);
+	if (following) {
+		auto borrowed = failing;
+		arrow_failed_append_observed.failed_rc =
+		    duckdb_v2_arrow_exporter_append(rt->exporter, &borrowed, false, false, nullptr);
+		borrowed = following;
+		arrow_failed_append_observed.next_rc =
+		    duckdb_v2_arrow_exporter_append(rt->exporter, &borrowed, false, true, nullptr);
+		while (true) {
+			ArrowArray array {};
+			if (duckdb_v2_arrow_exporter_next_array(rt->exporter, &array, err) != DUCKDB_V2_ERROR_NONE ||
+			    !array.release) {
+				break;
+			}
+			auto import_rc = duckdb_v2_arrow_importer_append(rt->importer, &array, true, true, err);
+			if (array.release) {
+				array.release(&array);
+			}
+			if (import_rc != DUCKDB_V2_ERROR_NONE) {
+				break;
+			}
+			while (true) {
+				duckdb_v2_data_chunk_handle imported = nullptr;
+				if (duckdb_v2_arrow_importer_next_chunk(rt->importer, &imported, err) != DUCKDB_V2_ERROR_NONE ||
+				    !imported) {
+					break;
+				}
+				idx_t size = 0;
+				duckdb_v2_data_chunk_get_size(imported, &size, err);
+				duckdb_v2_vector_handle out_v = nullptr;
+				duckdb_v2_vector_view view {};
+				if (duckdb_v2_data_chunk_get_vector(imported, 0, &out_v, err) == DUCKDB_V2_ERROR_NONE &&
+				    duckdb_v2_vector_get_view(out_v, &view, err) == DUCKDB_V2_ERROR_NONE) {
+					for (idx_t k = 0; k < size; k++) {
+						auto idx = SelAt(view.sel, k);
+						arrow_failed_append_observed.valid.push_back(RowValid(view, idx));
+						arrow_failed_append_observed.micros.push_back(
+						    reinterpret_cast<const duckdb::interval_t *>(view.data)[idx].micros);
+					}
+				}
+				duckdb_v2_data_chunk_destroy(&imported);
+			}
+		}
+	}
+	if (failing) {
+		duckdb_v2_data_chunk_destroy(&failing);
+	}
+	if (following) {
+		duckdb_v2_data_chunk_destroy(&following);
+	}
+	if (rt) {
+		ArrowRoundtripDestroy(rt);
+	}
+	int32_t one = 1;
+	void *out = nullptr;
+	if (duckdb_v2_vector_get_data_mutable(result, &out, err) == DUCKDB_V2_ERROR_NONE) {
+		std::memcpy(out, &one, sizeof(one));
+	}
+}
+
 // Registers a no-argument-meaning probe that runs `exec` once.
 void RegisterArrowProbe(EnvFixture &fx, const char *name, duckdb_v2_scalar_function_exec_callback_fn exec) {
 	duckdb_v2_scalar_function_handle function = nullptr;
@@ -1020,6 +1139,17 @@ TEST_CASE("V2 arrow: the exporter accepts input without draining first", "[capi_
 	REQUIRE(arrow_split_observed.second_append_rc == DUCKDB_V2_ERROR_NONE);
 	// And a chunk whose types disagree with the exporter never reaches the conversion.
 	REQUIRE(arrow_split_observed.type_mismatch_rc == DUCKDB_V2_ERROR_INPUT_INVALID);
+}
+
+TEST_CASE("V2 arrow: the exporter drops the rows it gathered when an append fails", "[capi_v2][arrow]") {
+	EnvFixture fx;
+	RegisterArrowProbe(fx, "arrow_failed_append_probe", ArrowFailedAppendExec);
+	RunArrowProbe(fx.conn, "SELECT arrow_failed_append_probe(1)");
+	REQUIRE(arrow_failed_append_observed.failed_rc == DUCKDB_V2_ERROR_TYPE_CONVERSION);
+	// the NULL of the failed chunk is not part of the next array
+	REQUIRE(arrow_failed_append_observed.next_rc == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(arrow_failed_append_observed.valid == std::vector<bool> {true});
+	REQUIRE(arrow_failed_append_observed.micros == std::vector<int64_t> {3600000000});
 }
 
 TEST_CASE("V2 arrow: a dictionary column survives an importer split", "[capi_v2][arrow]") {

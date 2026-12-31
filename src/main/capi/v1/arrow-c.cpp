@@ -323,8 +323,13 @@ void duckdb_result_arrow_array(duckdb_result result, duckdb_data_chunk chunk, du
 	auto extension_type_cast =
 	    duckdb::ArrowTypeExtensionData::GetExtensionTypes(*client_properties.client_context, result_data.GetTypes());
 
-	ArrowConverter::ToArrowArray(*dchunk, reinterpret_cast<ArrowArray *>(*out_array), client_properties,
-	                             extension_type_cast);
+	try {
+		ArrowConverter::ToArrowArray(*dchunk, reinterpret_cast<ArrowArray *>(*out_array), client_properties,
+		                             extension_type_cast);
+	} catch (...) {
+		// this function cannot report an error, a released array is what the caller gets
+		reinterpret_cast<ArrowArray *>(*out_array)->release = nullptr;
+	}
 }
 
 idx_t duckdb_arrow_row_count(duckdb_arrow result) {
