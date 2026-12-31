@@ -1,0 +1,103 @@
+# name: test/sql/copy/csv/test_error_line_split_crlf.test
+# description: The line number of an error behind a \r\n at the end of a scan or a buffer
+# group: [csv]
+
+statement ok
+SET threads=4
+
+# the \r of line 512 is byte 4095 and the \r of line 1025 is byte 8191, lines 514 and 1115 have one value
+statement ok
+COPY (SELECT (repeat('1234;7' || chr(13) || chr(10), 511) || '12345;7' || chr(13) || chr(10) || '5;6' || chr(13) ||
+chr(10) || '9' || chr(13) || chr(10) || repeat('1234;7' || chr(13) || chr(10), 600) || '8' || chr(13) ||
+chr(10))::BLOB) TO '{TEST_DIR}/error_line_split_crlf.csv' (FORMAT BLOB);
+
+# one scan, scans of 4096 bytes that each start a buffer, and scans of 4096 bytes inside one buffer
+foreach sizes parallel=false buffer_size=4096 buffer_size=16384,max_line_size=4096
+
+statement error
+SELECT count(*) FROM read_csv('{TEST_DIR}/error_line_split_crlf.csv', auto_detect=false, delim=';', quote='',
+escape='', new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, {sizes})
+----
+CSV Error on Line: 514
+
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/error_line_split_crlf.csv', auto_detect=false, delim=';', quote='',
+escape='', new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, store_rejects=true, {sizes})
+----
+1113
+
+query I
+SELECT line FROM reject_errors ORDER BY line
+----
+514
+1115
+
+statement ok
+DROP TABLE reject_errors
+
+statement ok
+DROP TABLE reject_scans
+
+endloop
+
+# the same for the \r\n of an empty line, line 513, and of a comment, line 512
+statement ok
+COPY (SELECT (repeat('1234;7' || chr(13) || chr(10), 511) || '123;7' || chr(13) || chr(10) || chr(13) || chr(10) ||
+'5;6' || chr(13) || chr(10) || '9' || chr(13) || chr(10) || repeat('1234;7' || chr(13) || chr(10), 600))::BLOB)
+TO '{TEST_DIR}/error_line_split_crlf_empty_line.csv' (FORMAT BLOB);
+
+statement ok
+COPY (SELECT (repeat('1234;7' || chr(13) || chr(10), 511) || '#123456' || chr(13) || chr(10) || '5;6' || chr(13) ||
+chr(10) || '9' || chr(13) || chr(10) || repeat('1234;7' || chr(13) || chr(10), 600))::BLOB)
+TO '{TEST_DIR}/error_line_split_crlf_comment.csv' (FORMAT BLOB);
+
+foreach sizes parallel=false buffer_size=16384,max_line_size=4096
+
+statement error
+SELECT count(*) FROM read_csv('{TEST_DIR}/error_line_split_crlf_empty_line.csv', auto_detect=false, delim=';',
+quote='', escape='', new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, {sizes})
+----
+CSV Error on Line: 515
+
+statement error
+SELECT count(*) FROM read_csv('{TEST_DIR}/error_line_split_crlf_comment.csv', auto_detect=false, delim=';',
+quote='', escape='', comment='#', new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, {sizes})
+----
+CSV Error on Line: 514
+
+endloop
+
+# line 512 ends with an empty value at byte 4095, its \r\n starts the next buffer
+statement ok
+COPY (SELECT (repeat('1234;7' || chr(13) || chr(10), 511) || '1234567;' || chr(13) || chr(10) || '5;6' || chr(13) ||
+chr(10) || '9' || chr(13) || chr(10) || repeat('1234;7' || chr(13) || chr(10), 600) || '8' || chr(13) ||
+chr(10))::BLOB) TO '{TEST_DIR}/error_line_empty_value_buffer_end.csv' (FORMAT BLOB);
+
+foreach sizes parallel=false buffer_size=4096 buffer_size=16384,max_line_size=4096 buffer_size=4096,encoding='latin-1'
+
+statement error
+SELECT count(*) FROM read_csv('{TEST_DIR}/error_line_empty_value_buffer_end.csv', auto_detect=false, delim=';',
+quote='', escape='', new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, {sizes})
+----
+CSV Error on Line: 514
+
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/error_line_empty_value_buffer_end.csv', auto_detect=false, delim=';',
+quote='', escape='', new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, store_rejects=true,
+{sizes})
+----
+1113
+
+query I
+SELECT line FROM reject_errors ORDER BY line
+----
+514
+1115
+
+statement ok
+DROP TABLE reject_errors
+
+statement ok
+DROP TABLE reject_scans
+
+endloop

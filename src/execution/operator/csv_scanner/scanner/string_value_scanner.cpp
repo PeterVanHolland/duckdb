@@ -1311,7 +1311,6 @@ void StringValueScanner::ProcessExtraRow() {
 				lines_read++;
 				return;
 			}
-			lines_read++;
 			iterator.pos.buffer_pos++;
 			break;
 		case CSVState::CARRIAGE_RETURN:
@@ -1488,6 +1487,7 @@ void StringValueScanner::ProcessOverBufferValue() {
 						} else {
 							result.AddRow(result, previous_buffer_handle->actual_size);
 						}
+						lines_read++;
 						state_machine->Transition(states, buffer_handle_ptr[iterator.pos.buffer_pos++]);
 						while (iterator.pos.buffer_pos < cur_buffer_handle->actual_size &&
 						       (buffer_handle_ptr[iterator.pos.buffer_pos] == '\r' ||
