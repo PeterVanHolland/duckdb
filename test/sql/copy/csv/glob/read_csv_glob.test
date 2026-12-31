@@ -243,6 +243,27 @@ SELECT COUNT(*) FROM glob('{DATA_DIR}/csv/glob/*/*.csv');
 ----
 5
 
+# NULL clears file_search_path
+foreach scope SESSION GLOBAL
+
+statement ok
+SET {scope} file_search_path=NULL;
+
+query I
+SELECT COUNT(*) FROM glob('data/csv/glob/*/*.csv');
+----
+5
+
+query I
+SELECT COUNT(*) FROM read_csv('data/csv/glob/a?/*.csv');
+----
+9
+
+statement ok
+RESET {scope} file_search_path;
+
+endloop
+
 # empty list
 statement error
 SELECT * FROM read_csv_auto([]::INT[]) ORDER BY 1
