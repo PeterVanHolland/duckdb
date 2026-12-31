@@ -9,6 +9,7 @@
 #pragma once
 
 #include "duckdb/planner/logical_operator.hpp"
+#include "duckdb/parser/parsed_data/create_info.hpp"
 #include "duckdb/common/index_vector.hpp"
 #include "duckdb/parser/statement/insert_statement.hpp"
 #include "duckdb/planner/bound_constraint.hpp"
@@ -61,6 +62,8 @@ public:
 	vector<LogicalType> expected_types;
 	//! The base table to insert into
 	TableCatalogEntry &table;
+	//! What Serialize writes of the table, kept for a plan that outlives its transaction (Connection::ExtractPlan)
+	unique_ptr<CreateInfo> kept_table_info;
 	TableIndex table_index;
 	//! if returning option is used, return actual chunk to projection
 	bool return_chunk;

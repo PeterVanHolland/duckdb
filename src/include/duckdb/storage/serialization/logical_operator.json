@@ -740,7 +740,7 @@
         "id": 200,
         "name": "table_info",
         "type": "CreateInfo*",
-        "serialize_property": "table.GetInfo()"
+        "serialize_property": "kept_table_info ? kept_table_info : static_cast<const unique_ptr<CreateInfo> &>(table.GetInfo())"
       },
       {
         "id": 201,
@@ -862,7 +862,7 @@
         "id": 200,
         "name": "table_info",
         "type": "CreateInfo*",
-        "serialize_property": "table.GetInfo()"
+        "serialize_property": "kept_table_info ? kept_table_info : static_cast<const unique_ptr<CreateInfo> &>(table.GetInfo())"
       },
       {
         "id": 201,
@@ -899,7 +899,7 @@
         "id": 200,
         "name": "table_info",
         "type": "CreateInfo*",
-        "serialize_property": "table.GetInfo()"
+        "serialize_property": "kept_table_info ? kept_table_info : static_cast<const unique_ptr<CreateInfo> &>(table.GetInfo())"
       },
       {
         "id": 201,
@@ -963,7 +963,7 @@
         "id": 200,
         "name": "table_info",
         "type": "CreateInfo*",
-        "serialize_property": "table.GetInfo()"
+        "serialize_property": "kept_table_info ? kept_table_info : static_cast<const unique_ptr<CreateInfo> &>(table.GetInfo())"
       },
       {
         "id": 201,
