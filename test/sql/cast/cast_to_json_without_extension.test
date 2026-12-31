@@ -1,0 +1,200 @@
+# name: test/sql/cast/cast_to_json_without_extension.test
+# description: Without the json extension a value is cast to JSON only when its text is its JSON text
+# group: [cast]
+
+require parquet
+
+# the columns of the file are JSON, which gives a JSON column without the extension
+statement ok
+CREATE TABLE tbl AS SELECT field1 AS j FROM '{DATA_DIR}/parquet-testing/parquet_with_json.parquet'
+
+query II
+SELECT typeof(j), j FROM tbl ORDER BY j
+----
+JSON	"value1"
+JSON	"value2"
+
+query I
+SELECT count(*) FROM duckdb_extensions() WHERE extension_name = 'json' AND loaded
+----
+0
+
+# the cast to VARCHAR would store a text that is no JSON text
+statement error
+INSERT INTO tbl VALUES (DATE '2024-01-05')
+----
+Cannot cast DATE to JSON without the json extension
+
+statement error
+SELECT j FROM tbl UNION ALL SELECT DATE '2024-01-05'
+----
+Cannot cast DATE to JSON without the json extension
+
+# the extension writes other numbers in its own way
+statement error
+INSERT INTO tbl VALUES (1.50)
+----
+Cannot cast DECIMAL(3,2) to JSON without the json extension
+
+statement error
+INSERT INTO tbl VALUES (1e16::DOUBLE)
+----
+Cannot cast DOUBLE to JSON without the json extension
+
+# values inside lists, structs and maps
+statement error
+SELECT [j] FROM tbl UNION ALL SELECT [DATE '2024-01-05']
+----
+Cannot cast DATE to JSON without the json extension
+
+statement error
+SELECT {'a': j} FROM tbl UNION ALL SELECT {'a': DATE '2024-01-05'}
+----
+Cannot cast DATE to JSON without the json extension
+
+statement error
+SELECT MAP {'k': j} FROM tbl UNION ALL SELECT MAP {'k': DATE '2024-01-05'}
+----
+Cannot cast DATE to JSON without the json extension
+
+# a list is no JSON array without the extension
+statement error
+INSERT INTO tbl VALUES ([1, 2])
+----
+Cannot cast INTEGER[] to JSON without the json extension
+
+# only a value that is not NULL needs the extension
+statement ok
+CREATE TABLE dates AS SELECT * FROM (VALUES (1, NULL), (2, DATE '2024-01-05')) t(id, d)
+
+statement ok
+INSERT INTO tbl SELECT d FROM dates WHERE id = 1
+
+statement error
+INSERT INTO tbl SELECT d FROM dates WHERE id = 2
+----
+Cannot cast DATE to JSON without the json extension
+
+statement ok
+INSERT INTO tbl SELECT d FROM dates WHERE id = 3
+
+query I
+SELECT count(*) FROM tbl WHERE j IS NULL
+----
+1
+
+statement ok
+DELETE FROM tbl WHERE j IS NULL
+
+# a comparison is not moved in front of the cast
+statement error
+SELECT id FROM dates, (SELECT j FROM tbl LIMIT 1) WHERE cast_to_type(d, j) = '2024-01-05'
+----
+Cannot cast DATE to JSON without the json extension
+
+statement error
+SELECT id FROM dates, (SELECT j FROM tbl LIMIT 1) WHERE cast_to_type(d, j) IN ('2024-01-05', '2024-01-06')
+----
+Cannot cast DATE to JSON without the json extension
+
+statement error
+SELECT u FROM (SELECT uuid() AS u FROM range(3)), (SELECT j FROM tbl LIMIT 1)
+WHERE cast_to_type(u, j) > '00000000-0000-0000-0000-000000000000'
+----
+Cannot cast UUID to JSON without the json extension
+
+# nor is the filter of a scan of several files, one of which holds the column as a DATE
+statement ok
+COPY (SELECT DATE '2024-01-05' AS field1, 7 AS field2) TO '{TEST_DIR}/cast_to_json_dates.parquet'
+
+statement error
+SELECT field2 FROM read_parquet(['{DATA_DIR}/parquet-testing/parquet_with_json.parquet',
+	'{TEST_DIR}/cast_to_json_dates.parquet'], union_by_name = true) WHERE field1 > '2024-01-01'
+----
+Cannot cast DATE to JSON without the json extension
+
+statement error
+SELECT field2 FROM read_parquet(['{DATA_DIR}/parquet-testing/parquet_with_json.parquet',
+	'{TEST_DIR}/cast_to_json_dates.parquet'], union_by_name = true) WHERE field1 = '2024-01-05'
+----
+Cannot cast DATE to JSON without the json extension
+
+# the text of an integer and of a boolean is their JSON text, a string is kept as it is
+statement ok
+INSERT INTO tbl VALUES (42)
+
+statement ok
+INSERT INTO tbl VALUES (170141183460469231731687303715884105727)
+
+statement ok
+INSERT INTO tbl VALUES ('1234567890123456789012345678901234567890'::BIGNUM)
+
+statement ok
+INSERT INTO tbl VALUES (true)
+
+statement ok
+INSERT INTO tbl VALUES ('"value3"')
+
+statement ok
+INSERT INTO tbl VALUES (NULL)
+
+query I
+SELECT j FROM tbl ORDER BY j
+----
+"value1"
+"value2"
+"value3"
+1234567890123456789012345678901234567890
+170141183460469231731687303715884105727
+42
+true
+NULL
+
+# a VARIANT has its own cast to JSON
+query I
+SELECT j FROM tbl WHERE j = '42' UNION ALL SELECT {'a': DATE '2024-01-05'}::VARIANT
+----
+42
+{"a":"2024-01-05"}
+
+# with the extension the same values become JSON
+require json
+
+# with autoloading the requirement does not load the extension
+statement ok
+LOAD json
+
+statement ok
+INSERT INTO tbl VALUES (DATE '2024-01-05'), (1.50), ([1, 2])
+
+query I
+SELECT j FROM tbl ORDER BY j
+----
+"2024-01-05"
+"value1"
+"value2"
+"value3"
+1.5
+1234567890123456789012345678901234567890
+170141183460469231731687303715884105727
+42
+[1,2]
+true
+NULL
+
+query I
+SELECT {'a': j} FROM tbl WHERE j = '"value1"' UNION ALL SELECT {'a': DATE '2024-01-05'}
+----
+{'a': '"value1"'}
+{'a': '"2024-01-05"'}
+
+query I
+SELECT id FROM dates, (SELECT j FROM tbl LIMIT 1) WHERE cast_to_type(d, j) = '"2024-01-05"'
+----
+2
+
+query I
+SELECT field2 FROM read_parquet(['{DATA_DIR}/parquet-testing/parquet_with_json.parquet',
+	'{TEST_DIR}/cast_to_json_dates.parquet'], union_by_name = true) WHERE field1 = '"2024-01-05"'
+----
+7

@@ -13,6 +13,9 @@
 #include "duckdb/common/types/null_value.hpp"
 #include "duckdb/common/vector_operations/vector_operations.hpp"
 #include "duckdb/function/cast/vector_cast_helpers.hpp"
+#include "duckdb/main/client_context.hpp"
+#include "duckdb/main/database.hpp"
+#include "duckdb/main/extension_helper.hpp"
 #include "duckdb/planner/expression.hpp"
 #include "duckdb/storage/statistics/base_statistics.hpp"
 
@@ -187,15 +190,22 @@ void HandleCastError::AssignError(const string &error_message, string *error_mes
 	}
 }
 
-// NULL cast only works if all values in source are NULL, otherwise an unimplemented cast exception is thrown
-bool DefaultCasts::TryVectorNullCast(Vector &source, Vector &result, idx_t count, CastParameters &parameters) {
+//! Sets every result to NULL, a source value that is not NULL raises the message
+template <class MESSAGE>
+static bool CastOnlyNulls(Vector &source, Vector &result, idx_t count, CastParameters &parameters, MESSAGE &&message) {
 	bool success = true;
 	if (VectorOperations::HasNotNull(source)) {
-		HandleCastError::AssignError(TryCast::UnimplementedCastMessage(source.GetType(), result.GetType()), parameters);
+		HandleCastError::AssignError(message(), parameters);
 		success = false;
 	}
 	ConstantVector::SetNull(result, count_t(count));
 	return success;
+}
+
+// NULL cast only works if all values in source are NULL, otherwise an unimplemented cast exception is thrown
+bool DefaultCasts::TryVectorNullCast(Vector &source, Vector &result, idx_t count, CastParameters &parameters) {
+	return CastOnlyNulls(source, result, count, parameters,
+	                     [&]() { return TryCast::UnimplementedCastMessage(source.GetType(), result.GetType()); });
 }
 
 bool DefaultCasts::ReinterpretCast(Vector &source, Vector &result, idx_t count, CastParameters &parameters) {
@@ -217,6 +227,38 @@ static bool NullTypeCast(Vector &source, Vector &result, idx_t count, CastParame
 	return true;
 }
 
+static bool NeedsJSONExtension(const LogicalType &source) {
+	switch (source.id()) {
+	case LogicalTypeId::VARCHAR:
+	case LogicalTypeId::BOOLEAN:
+	case LogicalTypeId::BIGNUM:
+	case LogicalTypeId::VARIANT:
+		return false;
+	default:
+		return !source.IsIntegral();
+	}
+}
+
+struct ImpossibleCastData : public BoundCastData {
+	explicit ImpossibleCastData(string message_p) : message(std::move(message_p)) {
+	}
+
+	string message;
+
+	unique_ptr<BoundCastData> Copy() const override {
+		return make_uniq<ImpossibleCastData>(message);
+	}
+};
+
+static bool ImpossibleCastFunction(Vector &source, Vector &result, idx_t count, CastParameters &parameters) {
+	return CastOnlyNulls(source, result, count, parameters,
+	                     [&]() { return parameters.cast_data->Cast<ImpossibleCastData>().message; });
+}
+
+BoundCastInfo DefaultCasts::ImpossibleCast(string message) {
+	return BoundCastInfo(ImpossibleCastFunction, make_uniq<ImpossibleCastData>(std::move(message)));
+}
+
 BoundCastInfo DefaultCasts::GetDefaultCastFunction(BindCastInput &input, const LogicalType &source,
                                                    const LogicalType &target) {
 	D_ASSERT(source != target);
@@ -229,6 +271,13 @@ BoundCastInfo DefaultCasts::GetDefaultCastFunction(BindCastInput &input, const L
 	if (source.id() != LogicalTypeId::UNION && source.id() != LogicalTypeId::SQLNULL &&
 	    source.id() != LogicalTypeId::VARIANT && target.id() == LogicalTypeId::UNION) {
 		return ImplicitToUnionCast(input, source, target);
+	}
+
+	if (target.IsJSONType() && NeedsJSONExtension(source) && input.context &&
+	    !input.context->db->ExtensionIsLoaded("json")) {
+		// the cast to VARCHAR below does not write the JSON text of the value
+		auto message = StringUtil::Format("Cannot cast %s to JSON without the json extension", source.ToString());
+		return ImpossibleCast(ExtensionHelper::AddExtensionInstallHintToErrorMsg(*input.context, message, "json"));
 	}
 
 	// else, switch on source type
