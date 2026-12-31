@@ -20,6 +20,7 @@
 #include "duckdb/parser/query_node/set_operation_node.hpp"
 #include "duckdb/parser/query_node/update_query_node.hpp"
 #include "duckdb/parser/result_modifier.hpp"
+#include "duckdb/parser/parsed_data/create_index_info.hpp"
 #include "duckdb/parser/parsed_data/create_schema_info.hpp"
 #include "duckdb/parser/parsed_data/create_table_info.hpp"
 #include "duckdb/parser/statement/alter_statement.hpp"
@@ -148,6 +149,15 @@ bool RemoteBindAnalyzer::EntryExistsInLocalCatalog(const EntryLookupInfo &lookup
 		}
 	}
 	return false;
+}
+
+bool RemoteBindAnalyzer::NamesDefaultTable(const QualifiedName &table_name) {
+	if (table_name.Path().size() != 1) {
+		// only a name without a catalog and schema is looked up as a default table
+		return false;
+	}
+	auto catalog = Catalog::GetCatalogEntry(binder.context, table_name.Name());
+	return catalog && catalog->HasDefaultTable();
 }
 
 CatalogPushdownResult RemoteBindAnalyzer::ResolveRemoteCatalog(const Identifier &catalog_name,
@@ -688,6 +698,10 @@ CatalogPushdownResult RemoteBindAnalyzer::ResolveDDLTarget(const QualifiedName &
 	if (pushdown_state.remote_catalogs_in_search_path.size() != 1) {
 		return CatalogPushdownResult::Unknown();
 	}
+	if (target == DDLTarget::EXISTING_ENTRY && entry_type == CatalogType::TABLE_ENTRY && NamesDefaultTable(name)) {
+		// the binder decides between the table and the default table of the catalog of that name
+		return CatalogPushdownResult::Unknown();
+	}
 	auto &remote_catalog = pushdown_state.remote_catalogs_in_search_path.front().get();
 	if (target == DDLTarget::NEW_ENTRY) {
 		// the entry does not exist yet - it is created in the catalog Binder::SearchSchema would pick
@@ -776,6 +790,9 @@ CatalogPushdownResult RemoteBindAnalyzer::RewriteStatement(CreateStatement &stat
 			target.catalog->CheckNestedSchemaSupport(binder.ResolveCatalog(binder.context, info.GetQualifiedName()),
 			                                         info.type);
 		}
+	} else if (info.type == CatalogType::INDEX_ENTRY &&
+	           NamesDefaultTable(info.GetQualifiedName().WithName(info.Cast<CreateIndexInfo>().table))) {
+		target = CatalogPushdownResult::Unknown();
 	} else {
 		target = ResolveDDLTarget(info.GetQualifiedName(), DDLTarget::NEW_ENTRY, info.type);
 	}
