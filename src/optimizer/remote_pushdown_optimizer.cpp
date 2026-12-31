@@ -7,6 +7,7 @@
 #include "duckdb/common/enums/catalog_type.hpp"
 #include "duckdb/common/enums/on_entry_not_found.hpp"
 #include "duckdb/common/string_util.hpp"
+#include "duckdb/common/type_visitor.hpp"
 #include "duckdb/main/client_data.hpp"
 #include "duckdb/catalog/catalog_search_path.hpp"
 #include "duckdb/planner/binder.hpp"
@@ -53,6 +54,7 @@
 #include "duckdb/common/logical_type_info.hpp"
 #include "duckdb/function/table_function.hpp"
 #include "duckdb/parser/query_node/recursive_cte_node.hpp"
+#include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/expression_binder/constant_binder.hpp"
 #include "duckdb/execution/expression_executor.hpp"
 
@@ -1174,6 +1176,29 @@ ExpressionPushdownResult RemotePushdownOptimizer::AnalyzeExpression(const Column
 	return state;
 }
 
+//! Whether the constant written for a value gives the value back, a named type loses its catalog and schema there
+static bool ConstantBindsBack(ClientContext &context, const Value &value) {
+	auto names_type = [](const LogicalType &type) {
+		return type.HasAlias() || type.id() == LogicalTypeId::TYPE;
+	};
+	if (!TypeVisitor::Contains(value.type(), names_type)) {
+		return true;
+	}
+	unique_ptr<Expression> bound;
+	try {
+		auto constant = ConstantExpression::FromValue(value);
+		auto constant_binder = Binder::CreateBinder(context);
+		ConstantBinder expression_binder(*constant_binder, context, "remote pushdown");
+		bound = expression_binder.Bind(constant);
+	} catch (std::exception &) {
+		return false;
+	}
+	Value result;
+	return bound->IsFoldable() && ExpressionExecutor::TryEvaluateScalar(context, *bound, result) &&
+	       BoundConstantExpression(result).Equals(BoundConstantExpression(value)) &&
+	       result.ToSQLString() == value.ToSQLString();
+}
+
 RemotePushdownOptimizer::ConstantFoldResult
 RemotePushdownOptimizer::TryConstantFold(unique_ptr<ParsedExpression> &expr) {
 	// bind a copy of the expression (binding modifies the expression in-place)
@@ -1205,6 +1230,9 @@ RemotePushdownOptimizer::TryConstantFold(unique_ptr<ParsedExpression> &expr) {
 	if (!ExpressionExecutor::TryEvaluateScalar(binder.context, *bound_expr, fold_result)) {
 		// evaluating the expression raises an error (e.g. an out-of-range error)
 		return ConstantFoldResult::FOLD_ERROR;
+	}
+	if (!ConstantBindsBack(binder.context, fold_result)) {
+		return ConstantFoldResult::NOT_FOLDABLE;
 	}
 	auto folded = ConstantExpression::FromValue(fold_result);
 	// preserve the name DuckDB would generate for the original expression
