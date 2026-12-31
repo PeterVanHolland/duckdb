@@ -427,20 +427,22 @@ void PrimitiveColumnWriter::SetParquetStatistics(PrimitiveColumnWriterState &sta
 
 	// set min/max/min_value/max_value - NaN values are excluded from these, and only counted in the nan_count
 	// this code is not going to win any beauty contests, but well
+	// a reader that does not know the nan_count takes the min and max for the bounds of every value
+	const bool write_min_max = writer.WriteMinMaxWithNaN() || !state.stats_state->HasNaN();
 	auto min = state.stats_state->GetMin();
-	if (!min.empty()) {
+	if (write_min_max && !min.empty()) {
 		column_chunk.meta_data.statistics.min = min;
 		column_chunk.meta_data.statistics.__isset.min = true;
 		column_chunk.meta_data.__isset.statistics = true;
 	}
 	auto max = state.stats_state->GetMax();
-	if (!max.empty()) {
+	if (write_min_max && !max.empty()) {
 		column_chunk.meta_data.statistics.max = max;
 		column_chunk.meta_data.statistics.__isset.max = true;
 		column_chunk.meta_data.__isset.statistics = true;
 	}
 
-	if (state.stats_state->HasStats()) {
+	if (write_min_max && state.stats_state->HasStats()) {
 		column_chunk.meta_data.statistics.min_value = state.stats_state->GetMinValue();
 		column_chunk.meta_data.statistics.__isset.min_value = true;
 		column_chunk.meta_data.__isset.statistics = true;
