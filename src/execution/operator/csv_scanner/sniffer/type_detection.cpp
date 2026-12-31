@@ -542,4 +542,33 @@ void CSVSniffer::DetectTypes() {
 	D_ASSERT(best_candidate && !best_format_candidates.empty());
 }
 
+bool CSVSniffer::RestoreHeader() {
+	for (auto &candidate : candidates) {
+		auto &result = candidate->GetResult();
+		if (candidate->state_machine != best_candidate->state_machine || result.header_cols == 0 || result.error) {
+			continue;
+		}
+		const idx_t listed_types = options.sql_types_per_column.empty() ? options.sql_type_list.size() : 0;
+		if (MaxValue<idx_t>(options.name_list.size(), listed_types) > result.header_cols) {
+			// The given names or types count the column that the header lacks
+			return false;
+		}
+		auto &state_machine = candidate->GetStateMachine();
+		state_machine.dialect_options.num_cols = result.header_cols;
+		if (!options.null_padding.GetValue()) {
+			state_machine.dialect_options.skip_rows = result.header_dirty_notes;
+		}
+		max_columns_found = result.header_cols;
+		state_machine.dialect_options.date_format = options.dialect_options.date_format;
+		format_candidates.clear();
+		// The types are detected again for this candidate alone, without the errors of the others
+		candidate->error_handler = make_shared_ptr<CSVErrorHandler>(true);
+		std::swap(candidates[0], candidate);
+		candidates.resize(1);
+		best_candidate.reset();
+		return true;
+	}
+	return false;
+}
+
 } // namespace duckdb

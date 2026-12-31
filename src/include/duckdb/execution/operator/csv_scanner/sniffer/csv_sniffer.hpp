@@ -161,6 +161,8 @@ private:
 	//! Second phase of auto-detection: detect types, format template candidates
 	//! ordered by descending specificity (~ from high to low)
 	void DetectTypes();
+	//! Restores a skipped header that lacks the delimiter that ends the rows, returns false without one
+	bool RestoreHeader();
 	//! Change the date format for the type to the string
 	//! Try to cast a string value to the specified sql type
 	static void SetDateFormat(CSVStateMachine &candidate, const string &format_specifier,

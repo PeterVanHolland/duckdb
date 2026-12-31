@@ -57,6 +57,15 @@ public:
 	CSVErrorHandler &error_handler;
 	map<idx_t, shared_ptr<CSVBufferHandle>> buffer_handles;
 	idx_t empty_lines = 0;
+	//! If the scan drops an empty value behind the last column
+	bool drops_empty_value = false;
+	//! If the comment of the current line starts the line or directly follows a delimiter
+	bool no_value_before_comment = false;
+	//! All rows from this one on end with a delimiter, a comment does not count
+	idx_t closing_start = 0;
+	//! The columns of a header in front of these rows that lacks the delimiter, and the lines to skip in front of it
+	idx_t header_cols = 0;
+	idx_t header_dirty_notes = 0;
 	//! If the comment of the current line starts where a value starts
 	bool comment_starts_value = false;
 	//! Adds a Value to the result

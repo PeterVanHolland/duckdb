@@ -6,6 +6,9 @@ ColumnCountResult::ColumnCountResult(CSVStates &states, CSVStateMachine &state_m
                                      CSVErrorHandler &error_handler)
     : ScannerResult(states, state_machine, result_size), error_handler(error_handler) {
 	column_counts.resize(result_size);
+	auto &null_str = state_machine.options.null_str;
+	drops_empty_value =
+	    state_machine.options.IgnoreExtraColumns() || std::find(null_str.begin(), null_str.end(), "") != null_str.end();
 }
 
 void ColumnCountResult::AddValue(ColumnCountResult &result, idx_t buffer_pos) {
@@ -15,6 +18,8 @@ void ColumnCountResult::AddValue(ColumnCountResult &result, idx_t buffer_pos) {
 
 inline void ColumnCountResult::InternalAddRow() {
 	const idx_t column_count = current_column_count + 1;
+	// the entries are reused for every chunk of rows
+	column_counts[result_position] = ColumnCount();
 	column_counts[result_position].number_of_columns = column_count;
 	column_counts[result_position].empty_lines = empty_lines;
 	rows_per_column_count[column_count]++;
@@ -60,7 +65,10 @@ bool ColumnCountResult::AddRow(ColumnCountResult &result, idx_t buffer_pos) {
 	}
 	result.InternalAddRow();
 	result.last_position = cur_position;
-	if (!result.states.EmptyLastValue()) {
+	// The file can end directly behind a delimiter
+	const bool empty_last_value =
+	    result.states.EmptyLastValue() || (result.drops_empty_value && result.states.IsDelimiter());
+	if (!empty_last_value) {
 		idx_t col_count_idx = result.result_position;
 		for (idx_t i = 0; i < result.result_position + 1; i++) {
 			if (!result.column_counts[col_count_idx].last_value_always_empty) {
@@ -68,6 +76,14 @@ bool ColumnCountResult::AddRow(ColumnCountResult &result, idx_t buffer_pos) {
 			}
 			result.column_counts[col_count_idx--].last_value_always_empty = false;
 		}
+	}
+	const bool ends_with_delimiter = result.comment ? result.no_value_before_comment : empty_last_value;
+	if (!ends_with_delimiter || !result.drops_empty_value) {
+		result.closing_start = result.result_position + 1;
+		result.header_cols = 0;
+	} else if (result.column_counts[result.result_position].number_of_columns > result.header_cols + 1) {
+		// the header lacks more than the last delimiter
+		result.header_cols = 0;
 	}
 	result.result_position++;
 	if (result.result_position >= result.result_size) {
@@ -98,9 +114,11 @@ void ColumnCountResult::SetComment(ColumnCountResult &result, idx_t buffer_pos) 
 		result.cur_line_starts_as_comment = true;
 	}
 	if (!result.comment) {
+		result.no_value_before_comment =
+		    result.cur_line_starts_as_comment || result.states.WasState(CSVState::DELIMITER);
 		result.comment_starts_value = result.current_column_count > 0 && result.IsBlankValue(buffer_pos);
+		result.comment = true;
 	}
-	result.comment = true;
 }
 
 bool ColumnCountResult::UnsetComment(ColumnCountResult &result, idx_t buffer_pos) {
@@ -165,6 +183,7 @@ unique_ptr<StringValueScanner> ColumnCountScanner::UpgradeToStringValueScanner()
 
 ColumnCountResult &ColumnCountScanner::ParseChunk() {
 	result.result_position = 0;
+	result.closing_start = 0;
 	column_count = 1;
 	if (cur_buffer_handle) {
 		result.current_buffer_size = cur_buffer_handle->actual_size;
