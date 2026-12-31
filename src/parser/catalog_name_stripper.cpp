@@ -41,6 +41,22 @@ static void StripCatalogFromName(QualifiedName &name, const Identifier &catalog_
 	}
 }
 
+static void StripCatalogFromTable(TableRef &ref, const Identifier &catalog_name,
+                                  const CatalogNameStripper::unqualified_table_t &unqualified_table) {
+	if (ref.type != TableReferenceType::BASE_TABLE) {
+		return;
+	}
+	auto &base = ref.Cast<BaseTableRef>();
+	auto &qualified_name = base.GetQualifiedName();
+	auto name = qualified_name;
+	StripCatalogFromName(name, catalog_name);
+	bool qualified = !qualified_name.Catalog().empty() || !qualified_name.Schema().empty();
+	if (unqualified_table && qualified && name.Catalog().empty() && name.Schema().empty()) {
+		name = unqualified_table(base);
+	}
+	base.SetQualifiedName(std::move(name));
+}
+
 static void StripUnboundType(LogicalType &type, const Identifier &catalog_name) {
 	if (type.id() != LogicalTypeId::UNBOUND) {
 		return;
@@ -50,18 +66,19 @@ static void StripUnboundType(LogicalType &type, const Identifier &catalog_name) 
 	type = LogicalType::UNBOUND(std::move(type_expr));
 }
 
-void CatalogNameStripper::StripMacroFunction(MacroFunction &macro, const Identifier &catalog_name) {
+void CatalogNameStripper::StripMacroFunction(MacroFunction &macro, const Identifier &catalog_name,
+                                             const unqualified_table_t &unqualified_table) {
 	for (auto &type : macro.types) {
 		StripUnboundType(type, catalog_name);
 	}
 	StripUnboundType(macro.return_type, catalog_name);
 	for (auto &default_param : macro.default_parameters) {
-		Strip(*default_param.second, catalog_name);
+		Strip(*default_param.second, catalog_name, unqualified_table);
 	}
 	if (macro.type == MacroType::SCALAR_MACRO) {
-		Strip(*macro.Cast<ScalarMacroFunction>().expression, catalog_name);
+		Strip(*macro.Cast<ScalarMacroFunction>().expression, catalog_name, unqualified_table);
 	} else if (macro.type == MacroType::TABLE_MACRO) {
-		Strip(*macro.Cast<TableMacroFunction>().query_node, catalog_name);
+		Strip(*macro.Cast<TableMacroFunction>().query_node, catalog_name, unqualified_table);
 	}
 }
 
@@ -69,7 +86,8 @@ void CatalogNameStripper::Strip(QualifiedName &name, const Identifier &catalog_n
 	StripCatalogFromName(name, catalog_name);
 }
 
-void CatalogNameStripper::Strip(ParsedExpression &expr, const Identifier &catalog_name) {
+void CatalogNameStripper::Strip(ParsedExpression &expr, const Identifier &catalog_name,
+                                const unqualified_table_t &unqualified_table) {
 	switch (expr.GetExpressionClass()) {
 	case ExpressionClass::COLUMN_REF: {
 		auto &col_ref = expr.Cast<ColumnRefExpression>();
@@ -86,9 +104,9 @@ void CatalogNameStripper::Strip(ParsedExpression &expr, const Identifier &catalo
 	}
 	case ExpressionClass::SUBQUERY: {
 		auto &subquery = expr.Cast<SubqueryExpression>();
-		Strip(*subquery.SubqueryMutable()->node, catalog_name);
+		Strip(*subquery.SubqueryMutable()->node, catalog_name, unqualified_table);
 		if (subquery.GetChild()) {
-			Strip(*subquery.GetChildMutable(), catalog_name);
+			Strip(*subquery.GetChildMutable(), catalog_name, unqualified_table);
 		}
 		return;
 	}
@@ -123,35 +141,21 @@ void CatalogNameStripper::Strip(ParsedExpression &expr, const Identifier &catalo
 	default:
 		break;
 	}
-	ParsedExpressionIterator::EnumerateChildren(expr, [&](ParsedExpression &child) { Strip(child, catalog_name); });
+	ParsedExpressionIterator::EnumerateChildren(
+	    expr, [&](ParsedExpression &child) { Strip(child, catalog_name, unqualified_table); });
 }
 
 void CatalogNameStripper::Strip(TableRef &ref, const Identifier &catalog_name) {
 	ParsedExpressionIterator::EnumerateTableRefChildren(
 	    ref, [&](unique_ptr<ParsedExpression> &expr) { Strip(*expr, catalog_name); },
-	    [&](TableRef &child) {
-		    if (child.type != TableReferenceType::BASE_TABLE) {
-			    return;
-		    }
-		    auto &base = child.Cast<BaseTableRef>();
-		    auto name = base.GetQualifiedName();
-		    StripCatalogFromName(name, catalog_name);
-		    base.SetQualifiedName(std::move(name));
-	    });
+	    [&](TableRef &child) { StripCatalogFromTable(child, catalog_name, nullptr); });
 }
 
-void CatalogNameStripper::Strip(QueryNode &node, const Identifier &catalog_name) {
+void CatalogNameStripper::Strip(QueryNode &node, const Identifier &catalog_name,
+                                const unqualified_table_t &unqualified_table) {
 	ParsedExpressionIterator::EnumerateAllQueryNodeChildren(
-	    node, [&](unique_ptr<ParsedExpression> &expr) { Strip(*expr, catalog_name); },
-	    [&](TableRef &child) {
-		    if (child.type != TableReferenceType::BASE_TABLE) {
-			    return;
-		    }
-		    auto &base = child.Cast<BaseTableRef>();
-		    auto name = base.GetQualifiedName();
-		    StripCatalogFromName(name, catalog_name);
-		    base.SetQualifiedName(std::move(name));
-	    },
+	    node, [&](unique_ptr<ParsedExpression> &expr) { Strip(*expr, catalog_name, unqualified_table); },
+	    [&](TableRef &child) { StripCatalogFromTable(child, catalog_name, unqualified_table); },
 	    [&](QueryNode &child) {
 		    if (child.type == QueryNodeType::INSERT_QUERY_NODE) {
 			    // the name of the target table is what ToString() serializes - also for an INSERT nested in a CTE
@@ -159,7 +163,7 @@ void CatalogNameStripper::Strip(QueryNode &node, const Identifier &catalog_name)
 		    }
 		    for (auto &macro : child.cte_map.macros) {
 			    for (auto &function : macro.functions) {
-				    StripMacroFunction(*function, catalog_name);
+				    StripMacroFunction(*function, catalog_name, unqualified_table);
 			    }
 		    }
 	    });
