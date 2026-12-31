@@ -181,15 +181,16 @@ unique_ptr<StringValueScanner> ColumnCountScanner::UpgradeToStringValueScanner()
 	                                     result_size);
 }
 
+//! If the reader refuses a row because it has too few columns
+static bool LacksColumns(const ColumnCount &row, const idx_t num_cols, const CSVReaderOptions &options) {
+	return row.number_of_columns < num_cols && !options.null_padding.GetValue();
+}
+
 bool ColumnCountScanner::KeepsRows(ColumnCountScanner &other) {
 	auto &options = state_machine->options;
 	auto &dialect = state_machine->state_machine_options;
 	auto &other_dialect = other.state_machine->state_machine_options;
 	if (dialect.delimiter != other_dialect.delimiter || (other.ever_quoted && dialect.quote != other_dialect.quote)) {
-		return false;
-	}
-	if (options.null_padding.GetValue()) {
-		// the lines in front of the first row are padded and read as well
 		return false;
 	}
 	if (result.comment_behind_quote) {
@@ -210,19 +211,20 @@ bool ColumnCountScanner::KeepsRows(ColumnCountScanner &other) {
 		if (other_row.is_comment_in_chunk) {
 			continue;
 		}
-		if (other_row.number_of_columns < other_num_cols && !options.ignore_errors.GetValue()) {
+		if (LacksColumns(other_row, other_num_cols, options) && !options.ignore_errors.GetValue()) {
 			// the other candidate returns nothing, its scan fails at this row
 			return true;
 		}
 		other_reads_every_value = other_reads_every_value && other_row.filled_columns <= other_num_cols;
 	}
 	idx_t line = 0;
-	// the lines in front of the first row are only left out when the user gives no lines to skip
+	// the lines in front of the first row are read as well with padding or when the user gives the lines to skip
 	const bool skip_set_by_user = options.dialect_options.skip_rows.IsSetByUser();
-	for (idx_t other_line = skip_set_by_user ? 0 : other.result.first_row; other_line < other.result.result_position;
+	const bool reads_every_line = skip_set_by_user || options.null_padding.GetValue();
+	for (idx_t other_line = reads_every_line ? 0 : other.result.first_row; other_line < other.result.result_position;
 	     other_line++) {
 		auto &other_row = other.result.column_counts[other_line];
-		if (!other_row.is_comment_in_chunk && other_row.number_of_columns < other_num_cols) {
+		if (!other_row.is_comment_in_chunk && LacksColumns(other_row, other_num_cols, options)) {
 			continue;
 		}
 		while (line < result.result_position && result.column_counts[line].position < other_row.position) {
@@ -234,7 +236,7 @@ bool ColumnCountScanner::KeepsRows(ColumnCountScanner &other) {
 		}
 		auto &row = result.column_counts[line];
 		// a row with too many columns is read when the values behind the last column are NULL
-		const bool has_columns = row.number_of_columns == num_cols ||
+		const bool has_columns = (row.number_of_columns <= num_cols && !LacksColumns(row, num_cols, options)) ||
 		                         row.number_of_columns + other_num_cols == other_row.number_of_columns + num_cols;
 		// a comment behind a row hides text that the other candidate reads
 		const bool has_text = !row.is_mid_comment || other_row.is_mid_comment;

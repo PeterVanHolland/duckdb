@@ -426,7 +426,7 @@ void CSVSniffer::AnalyzeDialectCandidate(unique_ptr<ColumnCountScanner> scanner,
 				    !sniffing_state_machine.dialect_options.state_machine_options.UnquotedEscapes()) {
 					return;
 				}
-				if (stats.best_consistent_rows == consistent_rows && num_cols >= max_columns_found) {
+				if (stats.candidate_rows == consistent_rows && num_cols >= max_columns_found) {
 					// If both have not been escaped, this might get solved later on.
 					sniffing_state_machine.dialect_options.num_cols = num_cols;
 					if (options.dialect_options.skip_rows.IsSetByUser()) {
@@ -473,9 +473,13 @@ void CSVSniffer::AnalyzeDialectCandidate(unique_ptr<ColumnCountScanner> scanner,
 				}
 			}
 		}
-		stats.best_consistent_rows = consistent_rows;
+		stats.candidate_rows = consistent_rows;
+		if (fits_better || num_cols != max_columns_found) {
+			// a candidate that was only chosen for its rows does not make it easier for the next ones
+			stats.best_consistent_rows = consistent_rows;
+			stats.prev_padding_count = padding_count;
+		}
 		max_columns_found = num_cols;
-		stats.prev_padding_count = padding_count;
 		stats.min_ignored_rows = ignored_rows;
 
 		if (options.dialect_options.skip_rows.IsSetByUser()) {

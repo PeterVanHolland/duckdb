@@ -36,6 +36,8 @@ struct CandidateStats {
 	idx_t rows_read = 0;
 	//! Best Number of consistent rows (i.e., presenting all columns)
 	idx_t best_consistent_rows = 0;
+	//! Number of consistent rows of the current candidates
+	idx_t candidate_rows = 0;
 	//! If padding was necessary (i.e., rows are missing some columns, how many)
 	idx_t prev_padding_count = 0;
 	//! Min number of ignored rows
