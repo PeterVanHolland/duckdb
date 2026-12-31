@@ -1,0 +1,126 @@
+# name: test/parquet/timetz_day_boundary.test
+# description: Bounds of a TIME adjusted to UTC on two sides of a day boundary are no bounds of the wrapped values
+# group: [parquet]
+
+require parquet
+
+# written by pyarrow as TIME columns with Bloom filters, with isAdjustedToUTC set in the footer afterwards
+# two row groups of three rows, the first with 10:00, 11:00 and 12:00, the second with raw values around midnight
+query IIIIIII
+SELECT * EXCLUDE (file_row_number)
+FROM read_parquet('{DATA_DIR}/parquet-testing/timetz-day-boundary.parquet', file_row_number = true)
+WHERE file_row_number >= 3 ORDER BY file_row_number
+----
+00:00:00+00	23:59:59.999999+00	23:59:59.999999+00	24:00:00+00	00:00:00.000001+00	23:59:59.999997+00	00:00:00.001+00
+23:59:59.999+00	00:00:00+00	24:00:00+00	00:00:00.000005+00	12:00:00+00	23:59:59.999998+00	00:00:00.002+00
+00:00:00+00	00:00:00.000001+00	00:00:00.000001+00	00:00:00.000006+00	24:00:00+00	23:59:59.999999+00	23:59:59.999+00
+
+# raw bounds on two sides of a day boundary, and from 24:00:00 on, are not used
+# raw bounds within one day, also another one than the first, and up to 24:00:00 keep the order of the values
+query IIIII
+SELECT path_in_schema, stats_min, stats_max, stats_min_value, stats_max_value
+FROM parquet_metadata('{DATA_DIR}/parquet-testing/timetz-day-boundary.parquet')
+WHERE row_group_id = 1 ORDER BY column_id
+----
+ms_cross	NULL	NULL	NULL	NULL
+us_cross	NULL	NULL	NULL	NULL
+ns_cross	NULL	NULL	NULL	NULL
+us_after_24	NULL	NULL	NULL	NULL
+us_to_24	00:00:00.000001+00	24:00:00+00	00:00:00.000001+00	24:00:00+00
+ns_before	23:59:59.999997+00	23:59:59.999999+00	23:59:59.999997+00	23:59:59.999999+00
+ms_next_day	00:00:00.001+00	23:59:59.999+00	00:00:00.001+00	23:59:59.999+00
+
+query III
+SELECT path_in_schema, min_value, max_value
+FROM parquet_page_index('{DATA_DIR}/parquet-testing/timetz-day-boundary.parquet')
+WHERE row_group_id = 1 ORDER BY column_id
+----
+ms_cross	NULL	NULL
+us_cross	NULL	NULL
+ns_cross	NULL	NULL
+us_after_24	NULL	NULL
+us_to_24	00:00:00.000001+00	24:00:00+00
+ns_before	23:59:59.999997+00	23:59:59.999999+00
+ms_next_day	00:00:00.001+00	23:59:59.999+00
+
+# -86400000, -1 and 0 ms have 00:00:00 as both bounds
+query I
+SELECT count(*) FROM '{DATA_DIR}/parquet-testing/timetz-day-boundary.parquet' WHERE ms_cross > '13:00:00+00'::TIMETZ
+----
+1
+
+query I
+SELECT count(*) FROM '{DATA_DIR}/parquet-testing/timetz-day-boundary.parquet'
+WHERE ms_cross = '23:59:59.999+00'::TIMETZ
+----
+1
+
+query I
+SELECT count(*) FROM '{DATA_DIR}/parquet-testing/timetz-day-boundary.parquet' WHERE ms_cross <= '00:00:00+00'::TIMETZ
+----
+2
+
+query I
+SELECT count(*) FROM '{DATA_DIR}/parquet-testing/timetz-day-boundary.parquet' WHERE us_cross > '13:00:00+00'::TIMETZ
+----
+1
+
+query I
+SELECT count(*) FROM '{DATA_DIR}/parquet-testing/timetz-day-boundary.parquet' WHERE ns_cross > '13:00:00+00'::TIMETZ
+----
+2
+
+query I
+SELECT count(*) FROM '{DATA_DIR}/parquet-testing/timetz-day-boundary.parquet'
+WHERE us_after_24 < '01:00:00+00'::TIMETZ
+----
+2
+
+query I
+SELECT count(*) FROM '{DATA_DIR}/parquet-testing/timetz-day-boundary.parquet' WHERE us_to_24 = '24:00:00+00'::TIMETZ
+----
+1
+
+query I
+SELECT count(*) FROM '{DATA_DIR}/parquet-testing/timetz-day-boundary.parquet' WHERE ns_before > '13:00:00+00'::TIMETZ
+----
+3
+
+query I
+SELECT count(*) FROM '{DATA_DIR}/parquet-testing/timetz-day-boundary.parquet'
+WHERE ms_next_day < '01:00:00+00'::TIMETZ
+----
+2
+
+# the Bloom filter holds the raw values, it is only probed when the bounds show values from 0 to below a day
+# 24:00:00 is read as it is stored and hashed as 00:00:00
+query II
+SELECT row_group_id, bloom_filter_excludes FROM parquet_bloom_probe(
+    '{DATA_DIR}/parquet-testing/timetz-day-boundary.parquet', 'ms_cross', '23:59:59.999+00'::TIMETZ)
+ORDER BY row_group_id
+----
+0	true
+1	false
+
+query II
+SELECT row_group_id, bloom_filter_excludes FROM parquet_bloom_probe(
+    '{DATA_DIR}/parquet-testing/timetz-day-boundary.parquet', 'ms_next_day', '00:00:00.002+00'::TIMETZ)
+ORDER BY row_group_id
+----
+0	true
+1	false
+
+query II
+SELECT row_group_id, bloom_filter_excludes FROM parquet_bloom_probe(
+    '{DATA_DIR}/parquet-testing/timetz-day-boundary.parquet', 'us_to_24', '24:00:00+00'::TIMETZ)
+ORDER BY row_group_id
+----
+0	true
+1	false
+
+# bounds within one day before the first one
+query II
+SELECT stats_min_value, stats_max_value FROM parquet_metadata('{DATA_DIR}/parquet-testing/negative-timetz.parquet')
+WHERE path_in_schema = 'col33'
+----
+09:01:00+00	20:08:21+00

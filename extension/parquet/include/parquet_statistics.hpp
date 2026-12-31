@@ -72,6 +72,9 @@ struct ParquetStatisticsUtils {
 	static bool CanHaveNaN(const duckdb_parquet::Statistics &parquet_stats, bool can_have_nan);
 
 	static Value ConvertValue(const LogicalType &type, const ParquetColumnSchema &schema_ele, const std::string &stats);
+	//! Whether min and max bound the values of the column as they are read
+	static bool BoundsKeepOrder(const LogicalType &type, const ParquetColumnSchema &schema_ele, bool min_is_set,
+	                            const std::string &min, bool max_is_set, const std::string &max);
 
 	static ParquetIntervalBloomFilterVersion
 	GetIntervalBloomFilterVersion(const duckdb_parquet::FileMetaData &file_meta_data);
