@@ -1,0 +1,39 @@
+# name: test/sql/catalog/function/test_macro_parameter_qualifier.test
+# description: A column under the qualifier of macro parameters is a parameter only when the macro has it
+# group: [function]
+
+# a parameter in a table function postpones the bind of the body to the call
+statement ok
+CREATE MACRO missing_parameter(a) AS TABLE SELECT "0_macro_parameters".missing FROM range(a);
+
+statement error
+SELECT * FROM missing_parameter(3)
+----
+Binder Error: Referenced table "0_macro_parameters" not found!
+
+statement ok
+CREATE MACRO missing_parameter_in_subquery(a) AS (SELECT "0_macro_parameters".missing FROM range(a));
+
+statement error
+SELECT missing_parameter_in_subquery(3)
+----
+Binder Error: Referenced table "0_macro_parameters" not found!
+
+# a parameter of the macro is replaced under the qualifier
+statement ok
+CREATE MACRO parameter_under_qualifier(a) AS TABLE SELECT "0_macro_parameters".a AS x FROM range(a);
+
+query I
+SELECT * FROM parameter_under_qualifier(2)
+----
+2
+2
+
+# a column of a table with the name of a parameter is not replaced
+statement ok
+CREATE MACRO column_named_like_parameter(a) AS TABLE SELECT t.a FROM (SELECT 42 AS a) t, range(a);
+
+query I
+SELECT * FROM column_named_like_parameter(1)
+----
+42
