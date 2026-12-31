@@ -127,8 +127,17 @@ BindResult BaseSelectBinder::BindWindowExpression(const WindowExpression &window
 	}
 
 	//	Check for macros pretending to be aggregates
-	EntryLookupInfo function_lookup(CatalogType::SCALAR_FUNCTION_ENTRY, window.GetQualifiedName(), error_context);
-	auto entry = GetCatalogEntry(function_lookup, OnEntryNotFound::RETURN_NULL);
+	auto function_name = window.GetQualifiedName();
+	EntryLookupInfo function_lookup(CatalogType::SCALAR_FUNCTION_ENTRY, function_name, error_context);
+	optional_ptr<CatalogEntry> entry;
+	if (function_name.Path().size() <= 2) {
+		// a lone qualifier is a schema of the search path before it is a catalog
+		entry = GetCatalogEntry(function_lookup, OnEntryNotFound::RETURN_NULL);
+	}
+	if (!entry && function_name.Path().size() > 1) {
+		function_name = Binder::BindTableName(binder.EntryRetriever(), function_name);
+		entry = GetCatalogEntry(EntryLookupInfo(function_lookup, function_name), OnEntryNotFound::RETURN_NULL);
+	}
 	if (entry && entry->type == CatalogType::MACRO_ENTRY) {
 		vector<FunctionArgument> arguments;
 		for (auto &argument : window.GetArguments()) {
@@ -165,7 +174,7 @@ BindResult BaseSelectBinder::BindWindowExpression(const WindowExpression &window
 	    (entry->type != CatalogType::AGGREGATE_FUNCTION_ENTRY && entry->type != CatalogType::WINDOW_FUNCTION_ENTRY)) {
 		//	Not an aggregate or window function: Look it up to generate error
 		// the lookup takes the whole name, so it fails for the name the first lookup did not find
-		entry = &Catalog::GetEntry<AggregateFunctionCatalogEntry>(context, window.GetQualifiedName(), error_context);
+		entry = &Catalog::GetEntry<AggregateFunctionCatalogEntry>(context, function_name, error_context);
 	}
 
 	// If we have range expressions, then only one order by clause is allowed.

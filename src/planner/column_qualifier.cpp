@@ -295,7 +295,12 @@ optional_ptr<CatalogEntry> ColumnQualifier::ResolveFunction(const FunctionExpres
 	// promote a lone qualifier that names an attached database to a catalog, so that "db.f()" is not mistaken for a
 	// dot-call on a column named "db" by the rewrite below
 	auto qualified_name = function.GetQualifiedName();
-	binder.BindSchemaOrCatalog(qualified_name);
+	if (qualified_name.ViewCatalog().empty()) {
+		binder.BindSchemaOrCatalog(qualified_name);
+	} else {
+		// the search path of the view knows its schemas, the one of the session does not
+		Binder::BindSchemaOrCatalog(binder.EntryRetriever(), qualified_name);
+	}
 	if (!(qualified_name == function.GetQualifiedName())) {
 		result.rewritten = true;
 		result.name = qualified_name;

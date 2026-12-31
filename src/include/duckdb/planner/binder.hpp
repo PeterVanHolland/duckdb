@@ -334,6 +334,8 @@ public:
 	BoundStatement BindAlterAddIndex(BoundStatement &result, CatalogEntry &entry, unique_ptr<AlterInfo> alter_info);
 
 	void SetCatalogLookupCallback(catalog_entry_callback_t callback);
+	//! Tells the names in the query of a view, which are stored without its catalog, which catalog that is
+	static void MarkViewNames(QueryNode &node, const Identifier &view_catalog);
 	void BindCreateViewInfo(Catalog &catalog, CreateViewInfo &base);
 	static void BindView(ClientContext &context, const SelectStatement &stmt, const Identifier &catalog_name,
 	                     const vector<Identifier> &schema_path, optional_ptr<LogicalDependencyList> dependencies,
