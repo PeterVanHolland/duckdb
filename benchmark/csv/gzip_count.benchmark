@@ -1,0 +1,15 @@
+# name: benchmark/csv/gzip_count.benchmark
+# description: Read a gzip CSV file with several scanners
+# group: [csv]
+
+name CSV Read Benchmark of a gzip file
+group csv
+
+load
+COPY (SELECT i AS a, i * 3 AS b, i % 97 AS c, 'word' || (i % 50) AS txt FROM range(12000000) r(i)) TO '${BENCHMARK_DIR}/gzip_count.csv.gz';
+
+run
+SELECT count(*), sum(a), sum(c), sum(length(txt)) FROM read_csv('${BENCHMARK_DIR}/gzip_count.csv.gz')
+
+result IIII
+12000000	71999994000000	575998944	69600000

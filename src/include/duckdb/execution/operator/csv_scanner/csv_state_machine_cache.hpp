@@ -33,6 +33,8 @@ public:
 	vector<SwarBlock::BytePattern> stop_patterns;
 	//! Whether BaseScanner::ProcessBlocks may drive this state machine, see BlockScanEligible
 	bool block_scan = false;
+	//! The states a read gets into before its first invalid state
+	bool reachable[NUM_STATES] = {};
 
 	const CSVState *operator[](const idx_t i) const {
 		return state_machine[i];

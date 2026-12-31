@@ -9,8 +9,10 @@ benchmark/csv/multiple_small_files.benchmark
 benchmark/csv/time_type.benchmark
 benchmark/csv/time_type_iso.benchmark
 benchmark/csv/lineitem_count.benchmark
+benchmark/csv/gzip_count.benchmark
 benchmark/csv/lineitem_noquote_count.benchmark
 benchmark/csv/lineitem_q6.benchmark
 benchmark/csv/lineitem_load.benchmark
 benchmark/csv/lineitem_quoted_count.benchmark
+benchmark/csv/rows_inside_quoted_values.benchmark
 benchmark/csv/lineitem_crlf_count.benchmark

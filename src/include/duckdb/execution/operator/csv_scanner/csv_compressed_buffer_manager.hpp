@@ -32,7 +32,10 @@ public:
 	bool HasPredictableBufferRanges() const override;
 	CSVBufferExtent GetBufferExtent(const idx_t buffer_idx) override;
 	vector<unique_ptr<AsyncTask>> ScheduleBufferLoad(const idx_t buffer_idx) override;
-	//! The last byte of a decoded buffer, the context the start search of the rules without exact ends needs
+	//! Reads decoded buffer ends using the scan dialect
+	void ReadBufferEnds(shared_ptr<CSVStateMachine> state_machine, idx_t range_size, idx_t scan_start_buffer,
+	                    idx_t scan_start_pos) override;
+	//! Returns the state at a decoded buffer end
 	bool GetBufferEnd(idx_t buffer_idx, CSVBufferEnd &buffer_end, bool through_inexact = false) override;
 	void SetSingleScanner(bool single_scanner) override;
 
@@ -47,7 +50,8 @@ private:
 	//! Pin a buffer that was decoded, or find it past the end of the file, with the lock held. Returns false if it
 	//! still has to be decoded
 	bool TryPinDecoded(const idx_t buffer_idx, shared_ptr<CSVBufferHandle> &result);
-	void FinishBuffer(const idx_t buffer_idx, shared_ptr<CSVBuffer> buffer, idx_t size, char last_byte);
+	void FinishBuffer(const idx_t buffer_idx, shared_ptr<CSVBuffer> buffer, idx_t size, char last_byte,
+	                  const CSVBufferEnd &buffer_end);
 	//! Release the buffers a single scanner moved past, with the lock held
 	void ReleaseBufferInternal(const idx_t buffer_idx);
 	//! Whether the file ends before the buffer, as the end of the file was decoded, with the lock held

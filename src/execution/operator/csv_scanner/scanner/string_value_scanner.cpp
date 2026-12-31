@@ -2398,6 +2398,13 @@ ValidRowInfo StringValueScanner::TryRow(CSVState state, idx_t start_pos, idx_t e
 	        quoted};
 }
 
+bool StringValueScanner::StartsOutsideQuotes() const {
+	auto quoted_iterator = iterator;
+	bool quoted = false;
+	return !SkipUntilState(CSVState::QUOTED, CSVState::RECORD_SEPARATOR, quoted_iterator, quoted) &&
+	       quoted_iterator.pos.buffer_pos < quoted_iterator.GetEndPos();
+}
+
 bool StringValueScanner::BytesBeforeStart(CSVBufferEnd &before_start) const {
 	const idx_t buffer_idx = iterator.pos.buffer_idx;
 	const idx_t buffer_pos = iterator.pos.buffer_pos;
@@ -2410,7 +2417,7 @@ bool StringValueScanner::BytesBeforeStart(CSVBufferEnd &before_start) const {
 	}
 	before_start = CSVBufferManager::ScanBufferEnd(buffer_handle_ptr, buffer_pos,
 	                                               buffer_manager->ScanStartIn(buffer_idx), *state_machine);
-	if (!before_start.exact && buffer_idx > 0) {
+	if (!before_start.exact && buffer_idx > 0 && buffer_manager->HasExactEnds()) {
 		if (!before_start.known && buffer_manager->GetRangeStart(buffer_idx, buffer_pos, before_start, true)) {
 			// escapes that settle nothing, the buffer is read on from an exact end before it
 			before_start.last_byte = buffer_handle_ptr[buffer_pos - 1];
@@ -2554,6 +2561,13 @@ void StringValueScanner::SetStart() {
 			if (best_row.start_pos < escape_row.start_pos) {
 				best_row = escape_row;
 			}
+		}
+	}
+	// The bytes in front can also leave us inside a delimiter of several bytes
+	if (CSVStates::IsDelimiterBytes(before_start.delimiter_state) && StartsOutsideQuotes()) {
+		auto delimiter_row = TryRow(before_start.delimiter_state, iterator.pos.buffer_pos, iterator.GetEndPos());
+		if (delimiter_row.is_valid) {
+			best_row = delimiter_row;
 		}
 	}
 	if (!best_row.is_valid) {

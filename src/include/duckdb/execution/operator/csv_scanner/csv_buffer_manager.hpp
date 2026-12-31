@@ -34,6 +34,8 @@ struct CSVBufferEnd {
 	//! The state the bytes leave the state machine in, the state of their last escapes read from an unquoted value
 	//! when not exact
 	CSVState state = CSVState::STANDARD;
+	//! The state inside a delimiter of several bytes that their last line ends in, STANDARD without one
+	CSVState delimiter_state = CSVState::STANDARD;
 	//! Whether the state was read from the scan start, on from an exact end, or without quotes from a line break,
 	//! so that the bytes behind it read on from it
 	bool exact = false;
@@ -107,8 +109,8 @@ public:
 	idx_t BufferCount() const;
 	//! Reads the ends of the buffers handed out from now on and the states at the range starts inside them, the scan
 	//! starting at a row start of the given buffer
-	void ReadBufferEnds(shared_ptr<CSVStateMachine> state_machine, idx_t range_size, idx_t scan_start_buffer,
-	                    idx_t scan_start_pos);
+	virtual void ReadBufferEnds(shared_ptr<CSVStateMachine> state_machine, idx_t range_size, idx_t scan_start_buffer,
+	                            idx_t scan_start_pos);
 	//! The end of a buffer, false while buffer ends are not read, refined through inexact ends before it when asked to
 	virtual bool GetBufferEnd(idx_t buffer_idx, CSVBufferEnd &buffer_end, bool through_inexact = false);
 	//! Whether one scanner reads the file in the scan that starts, behind which a manager can release its buffers
@@ -117,6 +119,8 @@ public:
 	bool GetRangeStart(idx_t buffer_idx, idx_t buffer_pos, CSVBufferEnd &range_start, bool through_inexact = false);
 	//! Where the scan starts inside the buffer, INVALID_INDEX when it starts in another buffer
 	idx_t ScanStartIn(idx_t buffer_idx);
+	//! Whether the buffer ends are read exactly one after the other
+	bool HasExactEnds();
 	//! Whether buffer ends can be read exactly under the dialect, which takes an escape that works outside quotes
 	static bool ReadsExactEnds(const CSVStateMachineOptions &options);
 	//! How the bytes before size read on, scan_start where the scan starts inside them, else INVALID_INDEX

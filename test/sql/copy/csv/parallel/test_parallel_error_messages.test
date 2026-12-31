@@ -35,11 +35,11 @@ SELECT * FROM read_csv('{DATA_DIR}/csv/error/mixedtypes_rn.csv', parallel=true, 
 ----
 Line: 10002
 
-# Specify the quote character to exercise the unsupported parallel quoted-newline read.
-statement error
-SELECT * FROM read_csv('{DATA_DIR}/csv/error/quotednewlines.csv', parallel=true, sep=',', quote='"', buffer_size=100, columns={'h1': 'varchar', 'h2': 'varchar'}, header=True)
+# The quoted values of this file hold lines that read as rows
+query III
+SELECT count(*), sum(h1::INTEGER), sum(length(h2)) FROM read_csv('{DATA_DIR}/csv/error/quotednewlines.csv', parallel=true, sep=',', quote='"', buffer_size=100, columns={'h1': 'varchar', 'h2': 'varchar'}, header=True)
 ----
-The Parallel CSV Reader currently does not support a full read on this file
+10100	49999950	51700
 
 # Columns that parse with different numeric readers
 foreach type 'bool' 'bigint' 'decimal(12,1)'
