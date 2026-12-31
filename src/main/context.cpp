@@ -318,6 +318,10 @@ SettingLookupResult Context::TryGetCurrentSetting(const Identifier &key, Value &
 	return db.TryGetCurrentSetting(key, result);
 }
 
+SettingLookupResult Context::TryGetDefaultSetting(const Identifier &key, Value &result) const {
+	return DBConfig::GetConfig(db).TryGetDefaultValue(key, result);
+}
+
 SettingLookupResult Context::TryGetCurrentUserSetting(idx_t setting_index, Value &result) const {
 	auto &db_config = DBConfig::GetConfig(db);
 	if (config) {
