@@ -566,6 +566,8 @@ private:
 	//! If the current row we found is valid
 	bool IsRowValid(CSVIterator &current_iterator) const;
 	ValidRowInfo TryRow(CSVState state, idx_t start_pos, idx_t end_pos, bool exact = false) const;
+	//! Whether the bytes of the range, read as the rest of a quoted value, are invalid before a row ends
+	bool StartsOutsideQuotes() const;
 	bool FirstValueEndsOnQuote(CSVIterator iterator) const;
 
 	StringValueResult result;
