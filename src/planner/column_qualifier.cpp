@@ -102,7 +102,8 @@ static BindingAlias MakeTableQualification(const vector<Identifier> &names, idx_
 	return BindingAlias::FromPath(has_catalog ? names[0] : Identifier(), std::move(path));
 }
 
-unique_ptr<ParsedExpression> ColumnQualifier::CreateStructPack(const ColumnRefExpression &col_ref) {
+unique_ptr<ParsedExpression> ColumnQualifier::CreateStructPack(const ColumnRefExpression &col_ref,
+                                                               optional_ptr<bool> leading_catalog) {
 	D_ASSERT(!col_ref.ColumnNames().empty());
 
 	// the whole reference names a table - try to interpret it as "[catalog.][schema path.]table"
@@ -118,6 +119,9 @@ unique_ptr<ParsedExpression> ColumnQualifier::CreateStructPack(const ColumnRefEx
 		auto alias = MakeTableQualification(names, table_index, table_index >= 1 && candidate_idx == 0);
 		binding = binder.bind_context.GetBinding(alias, error);
 		if (binding) {
+			if (leading_catalog) {
+				*leading_catalog = table_index >= 1 && candidate_idx == 0;
+			}
 			break;
 		}
 	}
@@ -219,6 +223,7 @@ void ColumnQualifier::QualifyColumnNames(unique_ptr<ParsedExpression> &expr, vec
 
 			// replace the expression with the qualified column reference
 			new_expr->SetQueryLocation(col_ref.GetQueryLocation());
+			binder.RecordQualified(*new_expr);
 			expr = std::move(new_expr);
 		}
 		return;
@@ -295,7 +300,12 @@ optional_ptr<CatalogEntry> ColumnQualifier::ResolveFunction(const FunctionExpres
 	// promote a lone qualifier that names an attached database to a catalog, so that "db.f()" is not mistaken for a
 	// dot-call on a column named "db" by the rewrite below
 	auto qualified_name = function.GetQualifiedName();
-	binder.BindSchemaOrCatalog(qualified_name);
+	if (qualified_name.ViewCatalog().empty()) {
+		binder.BindSchemaOrCatalog(qualified_name);
+	} else {
+		// the search path of the view knows its schemas, the one of the session does not
+		Binder::BindSchemaOrCatalog(binder.EntryRetriever(), qualified_name);
+	}
 	if (!(qualified_name == function.GetQualifiedName())) {
 		result.rewritten = true;
 		result.name = qualified_name;
@@ -321,6 +331,14 @@ optional_ptr<CatalogEntry> ColumnQualifier::ResolveFunction(const FunctionExpres
 	                              OnEntryNotFound::RETURN_NULL);
 	if (!func) {
 		// we could not find the function - bail
+		return nullptr;
+	}
+	auto &view_catalog = qualified_name.ViewCatalog();
+	auto &func_catalog = func->ParentCatalog();
+	if (!view_catalog.empty() && !func_catalog.IsSystemCatalog() && func_catalog.GetName() != view_catalog &&
+	    (bound_name.Catalog().empty() || bound_name.Catalog() == view_catalog) &&
+	    Catalog::GetSchema(binder.context, view_catalog, bound_name.SchemaPath(), OnEntryNotFound::RETURN_NULL)) {
+		// a view that names a schema of its own calls no function of another catalog in place of a missing one
 		return nullptr;
 	}
 	// the function exists in the system catalog - turn this into a dot call
@@ -353,10 +371,21 @@ static void ApplyFunctionQualification(FunctionExpression &function,
 	function.SetQualifiedName(qualification.name);
 }
 
+void ColumnQualifier::RecordLeadingCatalog(const FunctionExpression &function, CatalogEntry &entry,
+                                           const FunctionQualification &qualification) {
+	// with a lone schema the function can be a call on a lambda parameter of that name
+	auto &schema = entry.ParentSchema();
+	bool is_parameter = !schema.GetParentSchema() && IsActiveLambdaParameter(schema.name);
+	binder.RecordLeadingCatalog(function, !qualification.receiver && !is_parameter);
+}
+
 optional_ptr<CatalogEntry> ColumnQualifier::QualifyFunction(const FunctionExpression &function,
                                                             unique_ptr<FunctionExpression> &qualified) {
 	FunctionQualification qualification;
 	auto func = ResolveFunction(function, qualification);
+	if (func) {
+		RecordLeadingCatalog(function, *func, qualification);
+	}
 	if (qualification.rewritten) {
 		qualified = unique_ptr_cast<ParsedExpression, FunctionExpression>(function.Copy());
 		ApplyFunctionQualification(*qualified, qualification);
@@ -367,6 +396,9 @@ optional_ptr<CatalogEntry> ColumnQualifier::QualifyFunction(const FunctionExpres
 optional_ptr<CatalogEntry> ColumnQualifier::QualifyFunction(FunctionExpression &function) {
 	FunctionQualification qualification;
 	auto func = ResolveFunction(function, qualification);
+	if (func) {
+		RecordLeadingCatalog(function, *func, qualification);
+	}
 	if (qualification.rewritten) {
 		ApplyFunctionQualification(function, qualification);
 	}
@@ -425,7 +457,8 @@ void ColumnQualifier::QualifyColumnNamesInLambda(FunctionExpression &function,
 
 unique_ptr<ParsedExpression> ColumnQualifier::QualifyColumnNameWithManyDotsInternal(const ColumnRefExpression &col_ref,
                                                                                     ErrorData &error,
-                                                                                    idx_t &struct_extract_start) {
+                                                                                    idx_t &struct_extract_start,
+                                                                                    bool &leading_catalog) {
 	// two or more dots (i.e. "part1.part2.part3.part4...")
 	// the reference can be qualified with an arbitrarily deep catalog/schema path, e.g.:
 	// -> catalog.schema1.schema2...table.column.field...
@@ -455,6 +488,7 @@ unique_ptr<ParsedExpression> ColumnQualifier::QualifyColumnNameWithManyDotsInter
 				auto binding = binder.GetMatchingBinding(alias, column_name, attempt_error);
 				if (binding) {
 					struct_extract_start = table_index + 2;
+					leading_catalog = table_index >= 1 && candidate_idx == 0;
 					return binder.bind_context.CreateColumnReference(*binding, column_name);
 				}
 				idx_t priority = 0;
@@ -484,7 +518,7 @@ unique_ptr<ParsedExpression> ColumnQualifier::QualifyColumnNameWithManyDotsInter
 		struct_extract_start = 1;
 		return result_expr;
 	}
-	auto struct_pack = CreateStructPack(col_ref);
+	auto struct_pack = CreateStructPack(col_ref, leading_catalog);
 	if (struct_pack) {
 		return struct_pack;
 	}
@@ -516,10 +550,12 @@ bool ColumnQualifier::TableBindingExists(const BindingAlias &alias) {
 unique_ptr<ParsedExpression> ColumnQualifier::QualifyColumnNameWithManyDots(const ColumnRefExpression &col_ref,
                                                                             ErrorData &error) {
 	idx_t struct_extract_start = col_ref.ColumnNames().size();
-	auto result_expr = QualifyColumnNameWithManyDotsInternal(col_ref, error, struct_extract_start);
+	bool leading_catalog = false;
+	auto result_expr = QualifyColumnNameWithManyDotsInternal(col_ref, error, struct_extract_start, leading_catalog);
 	if (!result_expr) {
 		return nullptr;
 	}
+	binder.RecordLeadingCatalog(col_ref, leading_catalog);
 
 	// create a struct extract with all remaining column names
 	for (idx_t i = struct_extract_start; i < col_ref.ColumnNames().size(); i++) {

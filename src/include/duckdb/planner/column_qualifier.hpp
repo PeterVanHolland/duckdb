@@ -26,8 +26,9 @@ public:
 
 	//! Returns the STRUCT_EXTRACT operator expression
 	unique_ptr<ParsedExpression> CreateStructExtract(unique_ptr<ParsedExpression> base, const Identifier &field_name);
-	//! Returns a STRUCT_PACK function expression
-	unique_ptr<ParsedExpression> CreateStructPack(const ColumnRefExpression &col_ref);
+	//! Returns a STRUCT_PACK function expression, leading_catalog tells whether the first name is a catalog
+	unique_ptr<ParsedExpression> CreateStructPack(const ColumnRefExpression &col_ref,
+	                                              optional_ptr<bool> leading_catalog = nullptr);
 
 	//! Returns a qualified column reference from a column name
 	unique_ptr<ParsedExpression> QualifyColumnName(const ParsedExpression &expr, const Identifier &column_name,
@@ -68,7 +69,8 @@ private:
 
 private:
 	unique_ptr<ParsedExpression> QualifyColumnNameWithManyDotsInternal(const ColumnRefExpression &col_ref,
-	                                                                   ErrorData &error, idx_t &struct_extract_start);
+	                                                                   ErrorData &error, idx_t &struct_extract_start,
+	                                                                   bool &leading_catalog);
 	//! Whether the given (possibly nested) table qualification matches a binding in the current bind context
 	bool TableBindingExists(const BindingAlias &alias);
 	//! Whether any binding in the current bind context has the given table name (ignoring catalog/schema)
@@ -76,6 +78,9 @@ private:
 	//! Whether the name is a lambda parameter of an enclosing lambda (while qualifying or binding its body)
 	bool IsActiveLambdaParameter(const Identifier &name);
 	optional_ptr<CatalogEntry> ResolveFunction(const FunctionExpression &function, FunctionQualification &result);
+	//! Records whether the function can be stored with its schema instead of the catalog that it starts with
+	void RecordLeadingCatalog(const FunctionExpression &function, CatalogEntry &entry,
+	                          const FunctionQualification &qualification);
 
 	unique_ptr<ParsedExpression> QualifyColumnNameInternal(const ColumnRefExpression &col_ref, ErrorData &error);
 };

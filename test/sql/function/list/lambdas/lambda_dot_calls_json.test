@@ -30,6 +30,23 @@ SELECT count(*) FROM (VALUES ('{"a":1,"b":222}'::JSON)) t(j) WHERE json_extract_
 ----
 1
 
+# and in a view of another database, which stores the database of the macro
+
+statement ok
+ATTACH ':memory:' AS other;
+
+statement ok
+CREATE MACRO pick_b() AS 'b';
+
+statement ok
+CREATE VIEW other.v AS
+SELECT json_extract_string(main -> main.pick_b(), '$') FROM (VALUES ('{"a":1,"b":222}'::JSON)) t(main);
+
+query I
+FROM other.v;
+----
+222
+
 # a keyword lambda parameter of the same name does shadow the schema
 
 query I

@@ -1,0 +1,327 @@
+# name: test/sql/copy_database/copy_database_view_target_name.test
+# description: Test that a copied view that names the target database follows it under another alias
+# group: [copy_database]
+
+require parquet
+
+statement ok
+ATTACH '{TEST_DIR}/copy_database_view_target_name_src.db' AS src;
+
+statement ok
+ATTACH '{TEST_DIR}/copy_database_view_target_name_dst.db' AS dst;
+
+statement ok
+CREATE TABLE dst.t AS SELECT 42 AS i;
+
+statement ok
+CREATE MACRO src.add1(x) AS x + 1;
+
+# views of the source over the table of the target, one with a macro of the source and one that is not bound
+statement ok
+CREATE VIEW src.v AS SELECT i FROM dst.t;
+
+statement ok
+CREATE VIEW src.v_macro AS SELECT src.add1(dst.t.i) AS j FROM dst.t;
+
+statement ok
+CREATE VIEW src.v_deferred WITH (DEFER_BINDING) AS SELECT i FROM dst.t;
+
+# views that stand in front of the view they read
+statement ok
+CREATE VIEW src.z_base AS SELECT i FROM dst.t;
+
+statement ok
+CREATE VIEW src.a_over AS SELECT b.i FROM src.z_base a, dst.t b;
+
+statement ok
+CREATE VIEW src.a_first AS SELECT b.i FROM src.a_over a, dst.t b;
+
+# a view that names the target over a view that does not
+statement ok
+CREATE VIEW src.plain AS SELECT 1 AS one;
+
+statement ok
+CREATE VIEW src.over_plain AS SELECT p.one + b.i AS j FROM src.plain p, dst.t b;
+
+# a column that is named by its text keeps that text, a view reads it by that name
+statement ok
+CREATE VIEW src.v_call AS SELECT src.add1(dst.t.i) FROM dst.t;
+
+statement ok
+CREATE VIEW src.v_named AS SELECT "main.add1(dst.t.i)" AS j FROM src.v_call;
+
+# the same for the field of a struct
+statement ok
+CREATE VIEW src.v_row AS SELECT q AS s FROM (SELECT src.add1(dst.t.i) FROM dst.t) q;
+
+# a struct column of the source that is spelled like the target
+statement ok
+CREATE TABLE src.sales AS SELECT {'region': {'id': 1}} AS dst, {'id': 7} AS region, 100 AS amount;
+
+statement ok
+CREATE VIEW src.v_struct AS SELECT amount FROM src.sales WHERE dst.region.id = 1;
+
+statement ok
+COPY FROM DATABASE src TO dst;
+
+query II
+SELECT view_name, contains(sql, 'dst.') FROM duckdb_views() WHERE database_name = 'dst' AND NOT internal ORDER BY ALL;
+----
+a_first	false
+a_over	false
+over_plain	false
+plain	false
+v	false
+v_call	true
+v_deferred	false
+v_macro	false
+v_named	true
+v_row	true
+v_struct	true
+z_base	false
+
+query I
+SELECT j FROM dst.v_named;
+----
+43
+
+statement ok
+DETACH src;
+
+statement ok
+DETACH dst;
+
+statement ok
+ATTACH '{TEST_DIR}/copy_database_view_target_name_dst.db' AS other;
+
+# another database under the name that the target had
+statement ok
+ATTACH ':memory:' AS dst;
+
+statement ok
+CREATE TABLE dst.t AS SELECT 7 AS i;
+
+query IIIIIII
+SELECT (SELECT i FROM other.v), (SELECT j FROM other.v_macro), (SELECT i FROM other.v_deferred),
+       (SELECT amount FROM other.v_struct), (SELECT i FROM other.a_over), (SELECT j FROM other.over_plain),
+       (SELECT i FROM other.a_first);
+----
+42	43	42	100	42	43	42
+
+# a schema of the source with the name of the target cannot be told from the target, that copy keeps the names
+statement ok
+ATTACH ':memory:' AS src2;
+
+statement ok
+CREATE SCHEMA src2.staging;
+
+statement ok
+CREATE TABLE src2.staging.kv AS SELECT 7 AS v;
+
+statement ok
+CREATE TABLE src2.kv AS SELECT 19 AS v;
+
+statement ok
+CREATE VIEW src2.of_schema AS SELECT v FROM src2.staging.kv;
+
+statement ok
+ATTACH '{TEST_DIR}/copy_database_view_target_name_staging.db' AS staging (STORAGE_VERSION 'v2.1.0');
+
+statement ok
+COPY FROM DATABASE src2 TO staging;
+
+statement ok
+DETACH staging;
+
+statement ok
+ATTACH '{TEST_DIR}/copy_database_view_target_name_staging.db' AS other2;
+
+query I
+SELECT v FROM other2.of_schema;
+----
+7
+
+# a view that does not bind any more is copied as it is, a table of that name in the database in use is not its table
+statement ok
+ATTACH '{TEST_DIR}/copy_database_view_target_name_dst3.db' AS dst3 (STORAGE_VERSION 'v2.1.0');
+
+statement ok
+CREATE TABLE dst3.t AS SELECT 42 AS i;
+
+statement ok
+COPY (SELECT 1 AS v) TO '{TEST_DIR}/copy_database_view_target_name.parquet';
+
+statement ok
+CREATE VIEW src2.of_file AS
+SELECT f.v FROM read_parquet('{TEST_DIR}/copy_database_view_target_name.parquet') f, dst3.t;
+
+statement ok
+COPY (SELECT 1 AS v) TO '{TEST_DIR}/copy_database_view_target_name.parquet' (FORMAT csv);
+
+statement ok
+CREATE TABLE src2.gone AS SELECT 1 AS v;
+
+statement ok
+CREATE VIEW src2.stale AS SELECT g.v FROM src2.main.gone g, dst3.t;
+
+statement ok
+DROP TABLE src2.gone;
+
+statement ok
+ATTACH ':memory:' AS decoy;
+
+statement ok
+CREATE TABLE decoy.gone AS SELECT 99 AS v;
+
+statement ok
+USE decoy;
+
+statement ok
+COPY FROM DATABASE src2 TO dst3;
+
+query III
+SELECT view_name, contains(sql, 'decoy'), contains(sql, 'dst3') FROM duckdb_views()
+WHERE database_name = 'dst3' AND NOT internal ORDER BY ALL;
+----
+of_file	false	true
+of_schema	false	false
+stale	false	true
+
+statement error
+SELECT v FROM dst3.stale;
+----
+does not exist
+
+# a view whose bind changes a database that the copy only reads stops the copy, the database stays in use
+statement ok
+ATTACH ':memory:' AS src4;
+
+statement ok
+ATTACH '{TEST_DIR}/copy_database_view_target_name_dst4.db' AS dst4 (STORAGE_VERSION 'v2.1.0');
+
+statement ok
+CREATE TABLE dst4.t AS SELECT 42 AS i;
+
+statement ok
+CREATE SEQUENCE src4.s;
+
+statement ok
+CREATE TABLE src4.gone AS SELECT 1 AS i;
+
+statement ok
+CREATE VIEW src4.a_stale AS SELECT count(*) AS c FROM range(nextval('src4.s')), src4.main.gone, dst4.t;
+
+statement ok
+DROP TABLE src4.gone;
+
+statement ok
+CREATE VIEW src4.counted AS SELECT count(*) AS c FROM range(nextval('src4.s')), dst4.t;
+
+statement error
+COPY FROM DATABASE src4 TO dst4 (SCHEMA);
+----
+Cannot copy view "a_stale", the bind of its query changed database "src4" that the copy only reads
+
+statement ok
+DROP VIEW src4.a_stale;
+
+statement error
+COPY FROM DATABASE src4 TO dst4 (SCHEMA);
+----
+Cannot copy view "counted", the bind of its query changed database "src4" that the copy only reads
+
+statement ok
+BEGIN;
+
+statement error
+COPY FROM DATABASE src4 TO dst4 (SCHEMA);
+----
+Cannot copy view "counted", the bind of its query changed database "src4" that the copy only reads
+
+statement ok
+ROLLBACK;
+
+query I
+SELECT count(*) FROM duckdb_views() WHERE database_name = 'dst4' AND NOT internal;
+----
+0
+
+statement ok
+DROP VIEW src4.counted;
+
+# a view that does not name the target is not bound, and a temporary sequence is in no database that the copy only reads
+statement ok
+CREATE VIEW src4.unnamed AS SELECT count(*) AS c FROM range(nextval('src4.s'));
+
+statement ok
+CREATE TEMPORARY SEQUENCE ts;
+
+statement ok
+CREATE VIEW src4.of_temp AS SELECT count(*) AS c FROM range(nextval('temp.ts')), dst4.t;
+
+statement ok
+COPY FROM DATABASE src4 TO dst4 (SCHEMA);
+
+query II
+SELECT view_name, contains(sql, 'dst4') FROM duckdb_views() WHERE database_name = 'dst4' AND NOT internal ORDER BY ALL;
+----
+of_temp	false
+unnamed	false
+
+# with recorded dependencies a view is created behind the view it reads, also when only that view names the target
+statement ok
+SET enable_view_dependencies = true;
+
+statement ok
+ATTACH ':memory:' AS src5;
+
+statement ok
+ATTACH '{TEST_DIR}/copy_database_view_target_name_dst5.db' AS dst5 (STORAGE_VERSION 'v2.1.0');
+
+statement ok
+CREATE TABLE dst5.t AS SELECT 42 AS i;
+
+statement ok
+CREATE VIEW src5.a_base AS SELECT i FROM dst5.t;
+
+statement ok
+CREATE VIEW src5.z_dep AS SELECT i FROM src5.a_base;
+
+# the same for a view that keeps its query for the name of its column
+statement ok
+CREATE VIEW src5.b_call AS SELECT dst5.t.i + 1 FROM dst5.t;
+
+statement ok
+CREATE VIEW src5.c_named AS SELECT "(dst5.t.i + 1)" AS j FROM src5.b_call;
+
+# and for a view that does not bind any more
+statement ok
+COPY (SELECT 1 AS v) TO '{TEST_DIR}/copy_database_view_target_name.parquet';
+
+statement ok
+CREATE VIEW src5.d_file AS
+SELECT f.v FROM read_parquet('{TEST_DIR}/copy_database_view_target_name.parquet') f, dst5.t;
+
+statement ok
+CREATE VIEW src5.e_dep AS SELECT v FROM src5.d_file;
+
+statement ok
+COPY (SELECT 1 AS v) TO '{TEST_DIR}/copy_database_view_target_name.parquet' (FORMAT csv);
+
+statement ok
+COPY FROM DATABASE src5 TO dst5 (SCHEMA);
+
+statement error
+DROP VIEW dst5.a_base;
+----
+view "z_dep" depends on view "a_base"
+
+statement error
+DROP VIEW dst5.d_file;
+----
+view "e_dep" depends on view "d_file"
+
+query I
+SELECT j FROM dst5.c_named;
+----
+43

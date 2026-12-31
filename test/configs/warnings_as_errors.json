@@ -10,6 +10,7 @@
         "test/optimizer/group_by_top_key_limit_guards.test",
         "test/sql/attach/attach_ducklake_metadata_warning.test",
         "test/sql/attach/external_resource_show_subquery.test",
+        "test/sql/catalog/view/view_catalog_alias_show_table.test",
         "test/sql/logging/logging_deprecated_names.test",
         "test/sql/pragma/test_show_tables.test",
         "test/sql/settings/pragma_assignment_deprecated.test",
