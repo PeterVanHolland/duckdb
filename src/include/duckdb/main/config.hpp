@@ -347,6 +347,7 @@ public:
 	SettingLookupResult TryGetDefaultValue(optional_ptr<const ConfigurationOption> option, Value &result) const;
 	SettingLookupResult TryGetDefaultValue(const Identifier &key, optional_ptr<const ConfigurationOption> option,
 	                                       Value &result) const;
+	SettingLookupResult TryGetDefaultValue(const Identifier &key, Value &result) const;
 
 	//! The context is used to expand "~" using the connection-specific home_directory
 	bool CanAccessFile(Context &context, const string &path, FileType type);

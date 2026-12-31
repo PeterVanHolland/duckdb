@@ -759,6 +759,84 @@ TEST_CASE("Test extension option defaults are not user settings", "[api]") {
 	REQUIRE(!con.context->TryGetCurrentSetting(Identifier("my_option_without_default"), value));
 }
 
+TEST_CASE("Test typed reads of a setting that is NULL", "[api][settings]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto &config = DBConfig::GetConfig(*db.instance);
+	config.AddExtensionOption("my_flag", "An option", LogicalType::BOOLEAN, Value::BOOLEAN(true));
+	config.AddExtensionOption("my_text", "An option", LogicalType::VARCHAR, Value("text"));
+	config.AddExtensionOption("my_name", "An option", LogicalType::VARCHAR, Value(LogicalType::VARCHAR));
+	SettingLookupResult lookup;
+	Value value;
+	bool flag;
+	string text;
+
+	for (auto &scope : {"SESSION", "GLOBAL"}) {
+		bool is_session = StringUtil::Equals(scope, "SESSION");
+		auto set_scope = is_session ? SettingScope::LOCAL : SettingScope::GLOBAL;
+		auto &context = is_session ? con.context->GetContext() : db.instance->GetContext();
+		for (auto &name : {"my_flag", "my_text", "my_name"}) {
+			REQUIRE_NO_FAIL(con.Query(StringUtil::Format("SET %s %s = NULL", scope, name)));
+			// a read into a Value keeps the NULL and its scope
+			value = Value(42);
+			lookup = context.TryGetCurrentSetting(name, value);
+			REQUIRE((lookup && lookup.GetScope() == set_scope && value.IsNull()));
+			value = Value(42);
+			lookup = context.TryGetCurrentSetting<Value>(name, value);
+			REQUIRE((lookup && lookup.GetScope() == set_scope && value.IsNull()));
+		}
+
+		// a typed read takes the default value, with the scope of a default value
+		flag = false;
+		lookup = context.TryGetCurrentSetting("my_flag", flag);
+		REQUIRE((lookup && lookup.GetScope() == SettingScope::GLOBAL && flag));
+		flag = false;
+		REQUIRE(bool(con.context->TryGetCurrentSetting("my_flag", flag)));
+		REQUIRE(flag);
+		text.clear();
+		lookup = context.TryGetCurrentSetting("my_text", text);
+		REQUIRE((lookup && lookup.GetScope() == SettingScope::GLOBAL && text == "text"));
+
+		// an option without a default value is not found, the result is left untouched
+		text = "untouched";
+		REQUIRE(!context.TryGetCurrentSetting("my_name", text));
+		REQUIRE(text == "untouched");
+
+		// a value that is not NULL keeps its scope
+		REQUIRE_NO_FAIL(con.Query(StringUtil::Format("SET %s my_flag = false", scope)));
+		flag = true;
+		lookup = context.TryGetCurrentSetting("my_flag", flag);
+		REQUIRE((lookup && lookup.GetScope() == set_scope && !flag));
+
+		for (auto &name : {"my_flag", "my_text", "my_name"}) {
+			REQUIRE_NO_FAIL(con.Query(StringUtil::Format("RESET %s %s", scope, name)));
+		}
+	}
+
+	// a NULL of the session hides a global value
+	REQUIRE_NO_FAIL(con.Query("SET GLOBAL my_flag = false"));
+	REQUIRE_NO_FAIL(con.Query("SET SESSION my_flag = NULL"));
+	flag = false;
+	REQUIRE(bool(con.context->TryGetCurrentSetting("my_flag", flag)));
+	REQUIRE(flag);
+	REQUIRE(bool(db.instance->GetContext().TryGetCurrentSetting("my_flag", flag)));
+	REQUIRE(!flag);
+
+	// a setting of DuckDB itself, by its name and by an alias
+	REQUIRE_NO_FAIL(con.Query("SET enable_caching_operators = NULL"));
+	for (auto &name : {"enable_caching_operators", "debug_enable_caching_operators"}) {
+		flag = false;
+		REQUIRE(bool(con.context->TryGetCurrentSetting(name, flag)));
+		REQUIRE(flag);
+	}
+
+	// enable_profiling is NULL while profiling is off and has no default value
+	text = "untouched";
+	REQUIRE(!con.context->TryGetCurrentSetting("enable_profiling", text));
+	REQUIRE(text == "untouched");
+	REQUIRE(!con.context->TryGetCurrentSetting("my_missing_option", text));
+}
+
 TEST_CASE("Test every deprecated setting warns when set", "[api]") {
 	DuckDB db(nullptr);
 	Connection con(db);
