@@ -33,10 +33,21 @@ struct ColumnCount {
 	bool is_mid_comment = false;
 	//! If the comment of this row starts where a value starts
 	bool comment_starts_value = false;
+	//! If the reader returns no values in front of the comment of this row
+	bool is_dropped = false;
 	//! Number of columns up to the last one with a value
 	idx_t filled_columns = 0;
 	//! Number of empty lines before this value
 	idx_t empty_lines = 0;
+
+	//! If this line of the current chunk counts only as a comment
+	bool IsCommentLine() const {
+		return is_comment_in_chunk && !is_mid_comment;
+	}
+	//! If this row has as many columns, or one more without a value
+	bool HasColumns(const idx_t num_cols) const {
+		return number_of_columns == num_cols || number_of_columns == num_cols + last_value_always_empty;
+	}
 };
 
 class ColumnCountResult : public ScannerResult {
@@ -53,7 +64,7 @@ public:
 	idx_t current_column_count = 0;
 	//! Number of columns in front of the current one, up to the last one with a value
 	idx_t filled_columns = 0;
-	//! Where the current value starts in the current buffer, invalid if it has text in an earlier one
+	//! Where the current value starts in the current buffer, wraps around if it has text in an earlier one
 	idx_t value_start = 0;
 	bool error = false;
 	idx_t result_position = 0;
@@ -61,6 +72,10 @@ public:
 	idx_t first_row = 0;
 	//! If a row counts as a comment line because of a comment behind a closing quote
 	bool comment_behind_quote = false;
+	//! If the comment of the current line stands behind a closing quote
+	bool quote_before_comment = false;
+	//! If the reader returns the values in front of the comment of the current line
+	bool values_before_comment = false;
 
 	idx_t cur_buffer_idx = 0;
 	idx_t current_buffer_size = 0;

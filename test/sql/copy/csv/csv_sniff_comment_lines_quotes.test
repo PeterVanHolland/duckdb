@@ -146,6 +146,17 @@ FROM read_csv('{TEST_DIR}/comment_quotes_two_delimiters.csv', ignore_errors = tr
 #2	Bob
 3	Cid
 
+# the same with a delimiter of two bytes
+statement ok
+COPY (SELECT unnest(['#id||name', '1||"Ann"||||', '#2||"Bob"||||']))
+TO '{TEST_DIR}/comment_quotes_long_delimiter.csv' (HEADER false, QUOTE '', DELIM ';');
+
+query II
+SELECT "#id", name FROM read_csv('{TEST_DIR}/comment_quotes_long_delimiter.csv', delim = '||', ignore_errors = true);
+----
+1	Ann
+#2	Bob
+
 # one of the rows does not end with a delimiter
 statement ok
 COPY (SELECT unnest(['#id,name', '1,"Ann",', '2,"Bob",', '#3,"Cid"']))
@@ -221,6 +232,49 @@ query I
 SELECT count(*) FROM read_csv('{TEST_DIR}/comment_quotes_padding.csv', header = false, null_padding = true);
 ----
 3
+
+# the same with a padded row behind them
+statement ok
+COPY (SELECT unnest(['x,''t Hof', 'y,the boys''', 'a,b,c', 'd,e', '# note,''']))
+TO '{TEST_DIR}/comment_quotes_padding.csv' (HEADER false, QUOTE '', DELIM '|');
+
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/comment_quotes_padding.csv', header = false, null_padding = true);
+----
+4
+
+# quotes count when no padded row gets lost
+statement ok
+COPY (SELECT unnest(['# note', 'id,name,city', '1,"Ann, Jr",Rome', '2,Bob']))
+TO '{TEST_DIR}/comment_quotes_padding.csv' (HEADER false, QUOTE '', DELIM '|');
+
+query III
+SELECT id, name, city FROM read_csv('{TEST_DIR}/comment_quotes_padding.csv', skip = 0, null_padding = true);
+----
+1	Ann, Jr	Rome
+2	Bob	NULL
+
+# of two kinds of quotes the first one counts, as without the comment line
+statement ok
+COPY (SELECT unnest(['Report', '# note', '1,''Ann, Jr''', '2,"Bob, Jr"']))
+TO '{TEST_DIR}/comment_quotes_padding.csv' (HEADER false, QUOTE '', DELIM '|');
+
+query III
+FROM read_csv('{TEST_DIR}/comment_quotes_padding.csv', skip = 1, header = false, null_padding = true);
+----
+1	'Ann	 Jr'
+2	Bob, Jr	NULL
+
+# the same when it gives fewer columns
+statement ok
+COPY (SELECT unnest(['Report', '# note', '1,''Ann''', '2,"Bob, Jr"']))
+TO '{TEST_DIR}/comment_quotes_padding.csv' (HEADER false, QUOTE '', DELIM '|');
+
+query II
+FROM read_csv('{TEST_DIR}/comment_quotes_padding.csv', skip = 1, header = false, null_padding = true);
+----
+1	'Ann'
+2	Bob, Jr
 
 # quotes behind another delimiter are text
 statement ok
