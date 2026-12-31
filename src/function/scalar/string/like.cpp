@@ -24,9 +24,9 @@ static int32_t GlobCharacter(const char *data, idx_t len, idx_t pos, idx_t &char
 	int sz = 1;
 	int32_t codepoint;
 	if (!Utf8Proc::TryUTF8ToCodepoint(data + pos, sz, len - pos, codepoint) || sz <= 0) {
-		// not valid UTF-8: treat the byte as a character
+		// keep invalid bytes distinct from Unicode code points
 		char_len = 1;
-		return byte;
+		return -static_cast<int32_t>(byte);
 	}
 	char_len = UnsafeNumericCast<idx_t>(sz);
 	return codepoint;
