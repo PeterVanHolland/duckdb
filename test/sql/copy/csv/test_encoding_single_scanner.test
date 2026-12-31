@@ -1,0 +1,104 @@
+# name: test/sql/copy/csv/test_encoding_single_scanner.test
+# description: One scanner of a CSV file in another encoding releases the buffers behind it
+# group: [csv]
+
+statement ok
+COPY (SELECT i AS a, 'v' || i AS b, 'some text with words ' || (i % 977) AS c FROM range(1500000) t(i))
+TO '{TEST_DIR}/encoding_one_scanner.csv' (FORMAT csv, HEADER false);
+
+statement ok
+COPY (SELECT i AS a, 'v' || i AS b, 'some text with words ' || (i % 977) AS c FROM range(200000) t(i))
+TO '{TEST_DIR}/encoding_one_scanner_small.csv' (FORMAT csv, HEADER false);
+
+statement ok
+SET threads=2;
+
+statement ok
+SET memory_limit='40MB';
+
+statement ok
+SET max_temp_directory_size='0KB';
+
+# the file is larger than the memory limit, one scanner keeps the buffer it reads and the one before it
+foreach skip 0 600000
+
+query I
+SELECT count(*) + {skip} FROM read_csv('{TEST_DIR}/encoding_one_scanner.csv',
+    columns={'a': 'BIGINT', 'b': 'VARCHAR', 'c': 'VARCHAR'}, header=false, auto_detect=false, skip={skip},
+    encoding='latin-1', parallel=false, buffer_size=1048576);
+----
+1500000
+
+endloop
+
+# two buffers of 16 MiB fit the limit and three do not, the buffer behind goes before the next one is read
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/encoding_one_scanner.csv',
+    columns={'a': 'BIGINT', 'b': 'VARCHAR', 'c': 'VARCHAR'}, header=false, auto_detect=false,
+    encoding='latin-1', parallel=false, buffer_size=16777216);
+----
+1500000
+
+# rows that cross the buffer ends are read from the two buffers that are kept
+query IIII
+SELECT count(*), sum(a), sum(length(b)), sum(length(c))
+FROM read_csv('{TEST_DIR}/encoding_one_scanner_small.csv',
+    columns={'a': 'BIGINT', 'b': 'VARCHAR', 'c': 'VARCHAR'}, header=false, auto_detect=false,
+    encoding='latin-1', parallel=false, buffer_size=4096);
+----
+200000	19999900000	1288890	4777450
+
+# with more than twice as many files as threads each file has one scanner
+query II
+SELECT count(*), sum(a) FROM read_csv(['{TEST_DIR}/encoding_one_scanner.csv',
+    '{TEST_DIR}/encoding_one_scanner.csv', '{TEST_DIR}/encoding_one_scanner.csv',
+    '{TEST_DIR}/encoding_one_scanner.csv', '{TEST_DIR}/encoding_one_scanner.csv'],
+    columns={'a': 'BIGINT', 'b': 'VARCHAR', 'c': 'VARCHAR'}, header=false, auto_detect=false,
+    encoding='latin-1', buffer_size=1048576);
+----
+7500000	5624996250000
+
+# the sniffer has read the first buffers before the scan starts
+query II
+SELECT count(*), sum(column0) FROM read_csv('{TEST_DIR}/encoding_one_scanner.csv', header=false,
+    encoding='latin-1', parallel=false, buffer_size=1048576);
+----
+1500000	1124999250000
+
+# a recursive CTE scans the file again after one scanner has released its first buffers
+foreach skip 0 100000
+
+query I
+WITH RECURSIVE t(i, s) AS (
+    SELECT 0, 0::HUGEINT
+    UNION ALL
+    SELECT i + 1, s + a FROM t, read_single_csv_file('{TEST_DIR}/encoding_one_scanner_small.csv',
+        columns={'a': 'BIGINT', 'b': 'VARCHAR', 'c': 'VARCHAR'}, header=false, skip={skip}, encoding='latin-1',
+        parallel=false, buffer_size=65536)
+    WHERE i < 3 AND a = 199999
+)
+SELECT list(s ORDER BY i) FROM t;
+----
+[0, 199999, 399998, 599997]
+
+endloop
+
+# a scan that a LIMIT ended behind its first buffers is not done, the next one reads the file again as well
+query I
+WITH RECURSIVE t(i, s) AS (
+    SELECT 0, 0::HUGEINT
+    UNION ALL
+    SELECT i + 1, s + a FROM t, (SELECT a FROM read_single_csv_file('{TEST_DIR}/encoding_one_scanner_small.csv',
+        columns={'a': 'BIGINT', 'b': 'VARCHAR', 'c': 'VARCHAR'}, header=false, encoding='latin-1',
+        parallel=false, buffer_size=65536) WHERE a = 100000 LIMIT 1)
+    WHERE i < 3
+)
+SELECT list(s ORDER BY i) FROM t;
+----
+[0, 100000, 200000, 300000]
+
+statement ok
+RESET max_temp_directory_size;
+
+statement ok
+RESET memory_limit;

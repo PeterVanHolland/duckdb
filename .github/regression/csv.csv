@@ -5,6 +5,7 @@ benchmark/csv/null_padding.benchmark
 benchmark/csv/projection_pushdown.benchmark
 benchmark/csv/1_byte_values.benchmark
 benchmark/csv/16_byte_values.benchmark
+benchmark/csv/encoding_single_scanner.benchmark
 benchmark/csv/multiple_small_files.benchmark
 benchmark/csv/time_type.benchmark
 benchmark/csv/time_type_iso.benchmark

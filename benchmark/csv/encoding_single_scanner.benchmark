@@ -1,0 +1,20 @@
+# name: benchmark/csv/encoding_single_scanner.benchmark
+# description: Read a CSV file in another encoding with one scanner under a memory limit
+# group: [csv]
+
+name CSV Read of Another Encoding with One Scanner
+group csv
+
+load
+COPY (SELECT i AS a, md5(i::VARCHAR) AS b, repeat('x', 60) AS c FROM range(12000000) t(i))
+TO '${BENCHMARK_DIR}/encoding_single_scanner.csv' (FORMAT CSV, HEADER false);
+
+init
+SET memory_limit='400MB';
+
+run
+SELECT count(*), sum(a) FROM read_csv('${BENCHMARK_DIR}/encoding_single_scanner.csv', auto_detect=false, header=false,
+    columns={'a': 'BIGINT', 'b': 'VARCHAR', 'c': 'VARCHAR'}, encoding='latin-1', parallel=false);
+
+result II
+12000000	71999994000000

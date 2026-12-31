@@ -21,6 +21,7 @@ public:
 	shared_ptr<CSVBufferHandle> GetBuffer(const idx_t buffer_idx) override;
 	CSVBufferResidency GetBufferResidency(const idx_t buffer_idx, shared_ptr<CSVBufferHandle> &handle) override;
 	void ResetBuffer(const idx_t buffer_idx) override;
+	void SetSingleScanner(bool single_scanner) override;
 	bool Done() const override;
 	void ResetBufferManager() override;
 
@@ -30,6 +31,10 @@ private:
 	bool ReadNextAndCacheIt();
 	//! Releases the chain's own pin on the predecessor of an accessed buffer
 	void UnpinPrevious(const idx_t pos);
+	//! Releases the buffer that a single scanner leaves behind when it asks for this one
+	void ReleaseBehindSingleScanner(const idx_t pos);
+	//! Releases a buffer once the one before it is released, with the lock held
+	void ReleaseBufferInternal(const idx_t buffer_idx);
 
 	//! The last buffer it was accessed
 	shared_ptr<CSVBuffer> last_buffer;
@@ -38,6 +43,8 @@ private:
 	bool done = false;
 	unordered_set<idx_t> reset_when_possible;
 	bool is_pipe;
+	//! Whether one scanner reads the file in the scan that runs
+	bool single_scanner = false;
 };
 
 } // namespace duckdb
