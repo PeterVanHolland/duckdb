@@ -15,8 +15,13 @@ CreateTableFunctionInfo::CreateTableFunctionInfo(TableFunctionSet set)
 	SetFunctionName(functions.name);
 	for (auto &func : functions.functions) {
 		func->GetSignature().Verify();
+		if (func->name != functions.name) {
+			// an overload that has the name stays the object that functions are bound from
+			auto renamed = make_shared_ptr<TableFunction>(*func);
+			renamed->name = functions.name;
+			func = std::move(renamed);
+		}
 	}
-	functions.ApplyToFunctions([&](TableFunction &func) { func.name = functions.name; });
 	internal = true;
 }
 
@@ -30,7 +35,7 @@ unique_ptr<CreateInfo> CreateTableFunctionInfo::Copy() const {
 
 unique_ptr<AlterInfo> CreateTableFunctionInfo::GetAlterInfo() const {
 	return make_uniq_base<AlterInfo, AddTableFunctionOverloadInfo>(
-	    AlterEntryData(GetQualifiedName(), OnEntryNotFound::RETURN_NULL), functions, descriptions);
+	    AlterEntryData(GetQualifiedName(), OnEntryNotFound::RETURN_NULL), functions, descriptions, alias_of);
 }
 
 } // namespace duckdb
