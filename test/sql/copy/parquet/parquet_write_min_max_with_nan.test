@@ -1,0 +1,78 @@
+# name: test/sql/copy/parquet/parquet_write_min_max_with_nan.test
+# description: Test the WRITE_MIN_MAX_WITH_NAN option of the Parquet writer
+# group: [parquet]
+
+require parquet
+
+# two row groups, d holds NaN values in the second one and s.x in both
+statement ok
+COPY (
+	SELECT CASE WHEN i < 2048 OR i % 2 = 0 THEN i::DOUBLE ELSE 'nan'::DOUBLE END d, i::FLOAT f,
+	       {'x': CASE WHEN i % 2 = 0 THEN i::FLOAT ELSE 'nan'::FLOAT END} s
+	FROM range(4096) t(i)
+) TO '{TEST_DIR}/without_min_max.parquet' (FORMAT PARQUET, ROW_GROUP_SIZE 2048, WRITE_MIN_MAX_WITH_NAN false)
+
+# a chunk with NaN values keeps its nan_count and gets no min and max
+query IIIIIII
+SELECT row_group_id, path_in_schema, stats_nan_count, stats_min, stats_max, stats_min_value, stats_max_value
+FROM parquet_metadata('{TEST_DIR}/without_min_max.parquet') ORDER BY ALL
+----
+0	d	0	0.0	2047.0	0.0	2047.0
+0	f	0	0.0	2047.0	0.0	2047.0
+0	s, x	1024	NULL	NULL	NULL	NULL
+1	d	1024	NULL	NULL	NULL	NULL
+1	f	0	2048.0	4095.0	2048.0	4095.0
+1	s, x	1024	NULL	NULL	NULL	NULL
+
+foreach option false true
+
+query II
+SELECT count(*), min(d) FROM read_parquet('{TEST_DIR}/without_min_max.parquet', can_have_nan={option}) WHERE d > 5000
+----
+1024	nan
+
+query I
+SELECT count(*) FROM read_parquet('{TEST_DIR}/without_min_max.parquet', can_have_nan={option}) WHERE d < 10
+----
+10
+
+query I
+SELECT count(*) FROM read_parquet('{TEST_DIR}/without_min_max.parquet', can_have_nan={option}) WHERE s.x > 5000
+----
+2048
+
+endloop
+
+# a row group without a min and max is not pruned
+query II
+EXPLAIN ANALYZE SELECT count(*) FROM read_parquet('{TEST_DIR}/without_min_max.parquet') WHERE d < 10
+----
+analyzed_plan	<REGEX>:(?s).*Row Groups Scanned: 2 / 2.*
+
+# the statistics that the statement returns keep the min and max
+query IIIIIII
+COPY (SELECT CASE WHEN i % 2 = 0 THEN i::DOUBLE ELSE 'nan'::DOUBLE END d FROM range(100) t(i))
+TO '{TEST_DIR}/returned.parquet' (FORMAT PARQUET, RETURN_STATS, WRITE_MIN_MAX_WITH_NAN false)
+----
+<REGEX>:.*returned.parquet	100	<REGEX>:\d+	<REGEX>:\d+	<REGEX>:.*max=98.0,.*min=0.0,.*	NULL	{row_group_count=1}
+
+# the default and true write them
+statement ok
+COPY (SELECT CASE WHEN i % 2 = 0 THEN i::DOUBLE ELSE 'nan'::DOUBLE END d FROM range(100) t(i))
+TO '{TEST_DIR}/with_min_max_default.parquet' (FORMAT PARQUET)
+
+statement ok
+COPY (SELECT CASE WHEN i % 2 = 0 THEN i::DOUBLE ELSE 'nan'::DOUBLE END d FROM range(100) t(i))
+TO '{TEST_DIR}/with_min_max_true.parquet' (FORMAT PARQUET, WRITE_MIN_MAX_WITH_NAN true)
+
+query III
+SELECT stats_nan_count, stats_min_value, stats_max_value
+FROM parquet_metadata('{TEST_DIR}/with_min_max_*.parquet')
+----
+50	0.0	98.0
+50	0.0	98.0
+
+statement error
+COPY (SELECT 1 AS a) TO '{TEST_DIR}/refused.parquet' (FORMAT PARQUET, WRITE_MIN_MAX_WITH_NAN 'maybe')
+----
+could not be cast

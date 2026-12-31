@@ -1414,6 +1414,11 @@ void ParquetWriter::FlushColumnStats(idx_t col_idx, duckdb_parquet::ColumnChunk 
 			stats_unifier->max_is_exact = stats_unifier->max_is_exact &&
 			                              column.meta_data.statistics.__isset.is_max_value_exact &&
 			                              column.meta_data.statistics.is_max_value_exact;
+		} else if (writer_stats && writer_stats->HasNaN() && writer_stats->HasStats()) {
+			// the returned statistics keep the bounds
+			stats_unifier->UnifyMinMax(writer_stats->GetMin(), writer_stats->GetMax());
+			stats_unifier->min_is_exact = stats_unifier->min_is_exact && writer_stats->MinIsExact();
+			stats_unifier->max_is_exact = stats_unifier->max_is_exact && writer_stats->MaxIsExact();
 		} else if (column.meta_data.statistics.__isset.null_count &&
 		           column.meta_data.statistics.null_count == column.meta_data.num_values) {
 			// every value of this column in the row group is NULL, so the row group has no min/max to contribute:

@@ -197,6 +197,8 @@ struct ParquetWriterOptions {
 	bool enable_bloom_filters;
 	//! Whether to write the page index (ColumnIndex and OffsetIndex per column chunk)
 	bool write_page_index;
+	//! Whether a FLOAT or DOUBLE column chunk that holds NaN values gets a min and max
+	bool write_min_max_with_nan = true;
 	//! Maximum ratio of false-positives to allow in the written bloom filter
 	double bloom_filter_false_positive_ratio;
 	//! Per-row-group budget for building fallback filters, and the buffered size at which they are flushed
@@ -270,6 +272,9 @@ public:
 	bool WritePageIndex() const {
 		// the page index of an encrypted file would have to be encrypted as well - not supported (yet)
 		return options.write_page_index && !options.encryption_config;
+	}
+	bool WriteMinMaxWithNaN() const {
+		return options.write_min_max_with_nan;
 	}
 	double BloomFilterFalsePositiveRatio() const {
 		return options.bloom_filter_false_positive_ratio;

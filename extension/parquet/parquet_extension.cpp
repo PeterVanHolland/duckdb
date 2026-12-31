@@ -114,6 +114,8 @@ struct ParquetWriteBindData : public TableFunctionData {
 
 	bool enable_bloom_filters = true;
 	bool write_page_index = false;
+	//! Whether a FLOAT or DOUBLE column chunk that holds NaN values gets a min and max
+	bool write_min_max_with_nan = true;
 	//! What false positive rate are we willing to accept for bloom filters
 	double bloom_filter_false_positive_ratio = 0.01;
 	idx_t bloom_filter_fallback_size_threshold = ParquetBloomFilter::DEFAULT_FALLBACK_SIZE_THRESHOLD;
@@ -162,6 +164,7 @@ static void ParquetListCopyOptions(ClientContext &context, CopyOptionsInput &inp
 	copy_options["write_bloom_filter"] = CopyOption(LogicalType::BOOLEAN, CopyOptionMode::WRITE_ONLY);
 	copy_options["bloom_filter_fallback_size_threshold"] = CopyOption(LogicalType::ANY, CopyOptionMode::WRITE_ONLY);
 	copy_options["write_page_index"] = CopyOption(LogicalType::BOOLEAN, CopyOptionMode::WRITE_ONLY);
+	copy_options["write_min_max_with_nan"] = CopyOption(LogicalType::BOOLEAN, CopyOptionMode::WRITE_ONLY);
 	copy_options["compression_level"] = CopyOption(LogicalType::BIGINT, CopyOptionMode::WRITE_ONLY);
 	copy_options["parquet_version"] = CopyOption(LogicalType::VARCHAR, CopyOptionMode::WRITE_ONLY);
 	copy_options["binary_as_string"] = CopyOption(LogicalType::BOOLEAN, CopyOptionMode::READ_ONLY);
@@ -334,6 +337,8 @@ static unique_ptr<FunctionData> ParquetWriteBind(ClientContext &context, CopyFun
 			    ParseBytesArg(context.GetContext(), option_name, option_values[0]);
 		} else if (option_name == "write_page_index") {
 			bind_data->write_page_index = option_values[0].GetValue<bool>();
+		} else if (option_name == "write_min_max_with_nan") {
+			bind_data->write_min_max_with_nan = option_values[0].GetValue<bool>();
 		} else if (option_name == "bloom_filter_false_positive_ratio") {
 			auto val = option_values[0].GetValue<double>();
 			if (!(val > 0 && val <= 1)) {
@@ -429,6 +434,7 @@ ParquetWriteInitializeGlobal(ClientContext &context, const FunctionData &bind_da
 	                                         : PrimitiveColumnWriter::MAX_UNCOMPRESSED_PAGE_SIZE);
 	options.enable_bloom_filters = parquet_bind.enable_bloom_filters,
 	options.write_page_index = parquet_bind.write_page_index;
+	options.write_min_max_with_nan = parquet_bind.write_min_max_with_nan;
 	options.bloom_filter_false_positive_ratio = parquet_bind.bloom_filter_false_positive_ratio;
 	options.bloom_filter_fallback_size_threshold = parquet_bind.bloom_filter_fallback_size_threshold;
 	options.compression_level = parquet_bind.compression_level;
@@ -841,6 +847,8 @@ static void ParquetCopySerialize(Serializer &serializer, const FunctionData &bin
 	serializer.WritePropertyWithDefault(124, "bloom_filter_fallback_size_threshold",
 	                                    bind_data.bloom_filter_fallback_size_threshold,
 	                                    default_value.bloom_filter_fallback_size_threshold);
+	serializer.WritePropertyWithDefault(125, "write_min_max_with_nan", bind_data.write_min_max_with_nan,
+	                                    default_value.write_min_max_with_nan);
 }
 
 static unique_ptr<FunctionData> ParquetCopyDeserialize(Deserializer &deserializer, CopyFunction &function) {
@@ -889,6 +897,8 @@ static unique_ptr<FunctionData> ParquetCopyDeserialize(Deserializer &deserialize
 	    deserializer.ReadPropertyWithExplicitDefault(123, "enable_bloom_filters", default_value.enable_bloom_filters);
 	data->bloom_filter_fallback_size_threshold = deserializer.ReadPropertyWithExplicitDefault(
 	    124, "bloom_filter_fallback_size_threshold", default_value.bloom_filter_fallback_size_threshold);
+	data->write_min_max_with_nan = deserializer.ReadPropertyWithExplicitDefault(125, "write_min_max_with_nan",
+	                                                                            default_value.write_min_max_with_nan);
 
 	return std::move(data);
 }
