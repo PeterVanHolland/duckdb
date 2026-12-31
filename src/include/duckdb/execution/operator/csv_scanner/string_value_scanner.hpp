@@ -36,7 +36,13 @@ public:
 	static void SanitizeError(string &value);
 	//! Reconstructs the current line to be used in error messages
 	template <class T>
-	string ReconstructCurrentLine(bool &first_char_nl, T &buffer_handles, bool reconstruct_line) const {
+	string ReconstructCurrentLine(bool &first_char_nl, T &buffer_handles, bool reconstruct_line) {
+		// step over each \r of a line break in front, its line feed is left out below
+		auto begin_handle = buffer_handles.find(begin.buffer_idx);
+		while (begin.buffer_pos < begin.buffer_size && begin_handle != buffer_handles.end() &&
+		       begin_handle->second->Ptr()[begin.buffer_pos] == '\r') {
+			begin.buffer_pos++;
+		}
 		if (!reconstruct_line || begin == end) {
 			return {};
 		}
