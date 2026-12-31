@@ -1,7 +1,61 @@
 #include "catch.hpp"
 #include "test_helpers.hpp"
 
+#include <clocale>
+
 using namespace duckdb;
+
+namespace {
+
+void RequireEqualTables(Connection &con, const string &left_suffix, const string &right_suffix) {
+	const vector<string> tables = {"call_center",
+	                               "catalog_page",
+	                               "catalog_returns",
+	                               "catalog_sales",
+	                               "customer",
+	                               "customer_address",
+	                               "customer_demographics",
+	                               "date_dim",
+	                               "household_demographics",
+	                               "income_band",
+	                               "inventory",
+	                               "item",
+	                               "promotion",
+	                               "reason",
+	                               "ship_mode",
+	                               "store",
+	                               "store_returns",
+	                               "store_sales",
+	                               "time_dim",
+	                               "warehouse",
+	                               "web_page",
+	                               "web_returns",
+	                               "web_sales",
+	                               "web_site"};
+
+	for (auto &table : tables) {
+		auto left = table + left_suffix;
+		auto right = table + right_suffix;
+		auto diff = con.Query("SELECT count(*) FROM ((SELECT * FROM " + left + " EXCEPT ALL SELECT * FROM " + right +
+		                      ") UNION ALL (SELECT * FROM " + right + " EXCEPT ALL SELECT * FROM " + left + "))");
+		REQUIRE_NO_FAIL(*diff);
+		REQUIRE(diff->Collection().GetValue(0, 0).GetValue<int64_t>() == 0);
+	}
+}
+
+struct CTypeLocale {
+	explicit CTypeLocale(const char *name) : previous(std::setlocale(LC_CTYPE, nullptr)) {
+		is_set = std::setlocale(LC_CTYPE, name) != nullptr;
+	}
+	~CTypeLocale() {
+		std::setlocale(LC_CTYPE, previous.c_str());
+	}
+
+	string previous;
+	bool is_set;
+};
+
+} // namespace
 
 TEST_CASE("Test TPC-DS dsdgen progress", "[tpcds][progress-bar][.]") {
 	DuckDB db(nullptr);
@@ -136,38 +190,7 @@ TEST_CASE("Test TPC-DS dsdgen parallel output matches sequential output", "[tpcd
 	REQUIRE_NO_FAIL(con.Query("PRAGMA threads=4"));
 	REQUIRE_NO_FAIL(con.Query("CALL dsdgen(sf=1, suffix='_par')"));
 
-	const vector<string> tables = {"call_center",
-	                               "catalog_page",
-	                               "catalog_returns",
-	                               "catalog_sales",
-	                               "customer",
-	                               "customer_address",
-	                               "customer_demographics",
-	                               "date_dim",
-	                               "household_demographics",
-	                               "income_band",
-	                               "inventory",
-	                               "item",
-	                               "promotion",
-	                               "reason",
-	                               "ship_mode",
-	                               "store",
-	                               "store_returns",
-	                               "store_sales",
-	                               "time_dim",
-	                               "warehouse",
-	                               "web_page",
-	                               "web_returns",
-	                               "web_sales",
-	                               "web_site"};
-
-	for (auto &table : tables) {
-		auto diff =
-		    con.Query("SELECT count(*) FROM ((SELECT * FROM " + table + "_seq EXCEPT ALL SELECT * FROM " + table +
-		              "_par) UNION ALL (SELECT * FROM " + table + "_par EXCEPT ALL SELECT * FROM " + table + "_seq))");
-		REQUIRE_NO_FAIL(*diff);
-		REQUIRE(diff->Collection().GetValue(0, 0).GetValue<int64_t>() == 0);
-	}
+	RequireEqualTables(con, "_seq", "_par");
 #endif
 }
 
@@ -199,4 +222,28 @@ TEST_CASE("Test TPC-DS dsdgen rollback after interrupted optimistic write", "[tp
 	REQUIRE_NO_FAIL(con.Query("CALL dsdgen(sf=0.01, suffix='_after_interrupt')"));
 	REQUIRE_NO_FAIL(con.Query("CHECKPOINT"));
 #endif
+}
+
+TEST_CASE("Test TPC-DS dsdgen with a Turkish LC_CTYPE", "[api]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	if (!db.ExtensionIsLoaded("tpcds")) {
+		return;
+	}
+	if (!CTypeLocale("tr_TR.UTF-8").is_set) {
+		SKIP_TEST("requires the locale tr_TR.UTF-8");
+		return;
+	}
+	// workers that exist keep the case tables of the old LC_CTYPE
+	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	// one step of eight has descriptions that start with an i
+	REQUIRE_NO_FAIL(con.Query("CALL dsdgen(sf=0.01, children=8, step=0)"));
+
+	// with a Turkish LC_CTYPE toupper('i') need not be 'I'
+	CTypeLocale locale("tr_TR.UTF-8");
+	REQUIRE(locale.is_set);
+	REQUIRE_NO_FAIL(con.Query("CALL dsdgen(sf=0.01, children=8, step=0, suffix='_tr')"));
+	RequireEqualTables(con, "", "_tr");
+	auto result = con.Query("SELECT count(*) FROM catalog_page_tr WHERE cp_description SIMILAR TO '[a-z].*'");
+	REQUIRE(CHECK_COLUMN(result, 0, {0}));
 }
