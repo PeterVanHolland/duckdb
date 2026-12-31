@@ -225,6 +225,7 @@ bool StringValueResult::UnsetComment(StringValueResult &result, idx_t buffer_pos
 	                                   result.buffer_size};
 	result.current_line_position.begin = result.current_line_position.end;
 	result.current_line_position.end = current_line_start;
+	result.line_size_before_chunk = 0;
 	result.cur_col_id = 0;
 	result.chunk_col_id = 0;
 	return done;
@@ -565,8 +566,10 @@ void StringValueResult::Reset() {
 	}
 	current_errors.Reset();
 	borked_rows.clear();
-	current_line_position.begin = {iterator.pos.buffer_idx, iterator.pos.buffer_pos, actual_size};
-	current_line_position.end = current_line_position.begin;
+	LinePosition chunk_start = {iterator.pos.buffer_idx, iterator.pos.buffer_pos, actual_size};
+	line_size_before_chunk = chunk_start - current_line_position.end;
+	current_line_position.begin = chunk_start;
+	current_line_position.end = chunk_start;
 }
 
 void StringValueResult::AddQuotedValue(StringValueResult &result, const idx_t buffer_pos) {
@@ -859,7 +862,8 @@ void StringValueResult::InvalidateUnwrittenColumns(idx_t first_unwritten_col) {
 
 bool StringValueResult::AddRowInternal() {
 	LinePosition current_line_start = {iterator.pos.buffer_idx, iterator.pos.buffer_pos, buffer_size};
-	idx_t current_line_size = current_line_start - current_line_position.end;
+	idx_t current_line_size = current_line_start - current_line_position.end + line_size_before_chunk;
+	line_size_before_chunk = 0;
 	current_line_position.begin = current_line_position.end;
 	current_line_position.end = current_line_start;
 	if (current_line_size > state_machine.options.maximum_line_size.GetValue()) {
@@ -1005,6 +1009,7 @@ void StringValueResult::StartLineAfterEmptyLine() {
 	}
 	current_line_position.begin = current_line_position.end;
 	current_line_position.end = {iterator.pos.buffer_idx, line_break_pos, buffer_size};
+	line_size_before_chunk = 0;
 }
 
 bool StringValueResult::EmptyLine(StringValueResult &result, const idx_t buffer_pos) {
