@@ -459,6 +459,12 @@ int64_t CastRules::ImplicitCast(const LogicalType &from, const LogicalType &to) 
 			return ImplicitCastToUnionMember(from, to);
 		}
 
+		// any struct with an alias fits here, except an aggregate state whose fields are read through a cast
+		if (from.id() == LogicalTypeId::STRUCT && to == LogicalType(LogicalTypeId::STRUCT) &&
+		    !from.IsAggregateState()) {
+			return TargetTypeCost(to);
+		}
+
 		return -1;
 	}
 	if (from.id() == LogicalTypeId::LIST && to.id() == LogicalTypeId::LIST) {

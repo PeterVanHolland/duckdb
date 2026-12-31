@@ -4,6 +4,7 @@
 #include "duckdb/function/function_set.hpp"
 #include "duckdb/function/scalar_function.hpp"
 #include "duckdb/main/client_context.hpp"
+#include "duckdb/main/extension/extension_loader.hpp"
 
 using namespace duckdb;
 
@@ -297,4 +298,53 @@ TEST_CASE("A parameter value cast to an aggregate state keeps the state type", "
 	    FunctionBinder::CastToParameterType(*con.context, chunk->GetValue(0, 0), LogicalType::LIST(LogicalType::ANY));
 	REQUIRE(any_value.type() == chunk->GetValue(0, 0).type());
 	con.Rollback();
+}
+
+TEST_CASE("A parameter that takes any struct takes a struct with an alias", "[api][function_binding]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto struct_type = LogicalType::STRUCT({{"x", LogicalType::INTEGER}, {"y", LogicalType::INTEGER}});
+	auto pair_type = struct_type.WithAlias("PAIR");
+	auto matches = [&](const vector<LogicalType> &parameters, const LogicalType &argument, idx_t overload) {
+		ScalarFunctionSet set("s");
+		for (auto &parameter : parameters) {
+			FunctionSignature sig;
+			sig.AddParameter("a", parameter);
+			sig.SetReturnType(LogicalType::INTEGER);
+			set.AddFunction(ScalarFunction("s", std::move(sig), NoopExec));
+		}
+		auto selection = FunctionBinder::SelectFunction(*con.context, set, {argument});
+		return selection.IsSuccess() && selection.GetBinding().GetOverloadIndex() == overload;
+	};
+	REQUIRE(matches({LogicalTypeId::STRUCT}, pair_type, 0));
+	// a parameter of the type itself comes first, also inside a list
+	REQUIRE(matches({LogicalTypeId::STRUCT, pair_type}, pair_type, 1));
+	auto pair_list = LogicalType::LIST(pair_type);
+	REQUIRE(matches({LogicalType::LIST(LogicalTypeId::STRUCT), pair_list}, pair_list, 1));
+	// a parameter that takes anything keeps the call
+	REQUIRE(matches({LogicalTypeId::STRUCT, LogicalType::ANY}, pair_type, 1));
+	// a struct parameter with fields and a tuple parameter do not take it
+	REQUIRE(!matches({struct_type}, pair_type, 0));
+	REQUIRE(!matches({LogicalTypeId::TUPLE}, pair_type, 0));
+	// a tuple and an aggregate state with an alias are not taken as a struct
+	auto tuple_type = LogicalType::TUPLE({LogicalType::INTEGER, LogicalType::INTEGER}).WithAlias("PAIR_TUPLE");
+	REQUIRE(!matches({LogicalTypeId::STRUCT}, tuple_type, 0));
+	auto result = con.Query("SELECT avg(1) EXPORT_STATE");
+	REQUIRE_NO_FAIL(*result);
+	REQUIRE(!matches({LogicalTypeId::STRUCT}, result->GetTypes()[0], 0));
+
+	// the functions that take any struct read the fields of a registered type
+	ExtensionLoader loader(*db.instance, "struct_alias");
+	loader.RegisterType(pair_type.GetAlias(), pair_type);
+	result = con.Query("SELECT (p).y, struct_extract(p, 'x'), struct_extract_at(p, 2), p['x'], struct_values(p)[1], "
+	                   "typeof(p) FROM (SELECT {'x': 1, 'y': 2}::PAIR AS p)");
+	REQUIRE(CHECK_COLUMN(result, 0, {2}));
+	REQUIRE(CHECK_COLUMN(result, 1, {1}));
+	REQUIRE(CHECK_COLUMN(result, 2, {2}));
+	REQUIRE(CHECK_COLUMN(result, 3, {1}));
+	REQUIRE(CHECK_COLUMN(result, 4, {1}));
+	REQUIRE(CHECK_COLUMN(result, 5, {"PAIR"}));
+	result = con.Query("SELECT unnest(p) FROM (SELECT {'x': 1, 'y': 2}::PAIR AS p)");
+	REQUIRE(CHECK_COLUMN(result, 0, {1}));
+	REQUIRE(CHECK_COLUMN(result, 1, {2}));
 }
