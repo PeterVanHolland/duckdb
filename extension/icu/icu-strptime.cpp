@@ -3,6 +3,7 @@
 #include "include/icu-helpers.hpp"
 
 #include "duckdb/catalog/catalog_entry/scalar_function_catalog_entry.hpp"
+#include "duckdb/common/atomic.hpp"
 #include "duckdb/common/operator/cast_operators.hpp"
 #include "duckdb/common/types/cast_helpers.hpp"
 #include "duckdb/common/types/date.hpp"
@@ -261,7 +262,8 @@ struct ICUStrptime : public ICUDateFunc {
 		}
 	}
 
-	static bind_scalar_function_t bind_strptime; // NOLINT
+	//! Every load of the extension writes it, while the statements of other databases bind
+	static atomic<bind_scalar_function_t> bind_strptime; // NOLINT
 
 	static duckdb::unique_ptr<FunctionData> StrpTimeBindFunction(BindScalarFunctionInput &input) {
 		auto &context = input.GetClientContext();
@@ -330,14 +332,15 @@ struct ICUStrptime : public ICUDateFunc {
 		}
 
 		// Fall back to faster, non-TZ parsing
-		bound_function.SetBindCallback(bind_strptime);
+		bound_function.SetBindCallback(bind_strptime.load());
 		auto argument_names = input.GetArgumentNames();
 		BindScalarFunctionInput new_input(context, bound_function, arguments, *argument_names,
 		                                  input.HasBinder() ? &input.GetBinder() : nullptr);
 		return bound_function.GetBindCallback()(new_input);
 	}
 
-	static void TailPatch(const Identifier &name, ExtensionLoader &loader, const vector<LogicalType> &types) {
+	//! A copy of an overload of the function that binds through StrpTimeBindFunction
+	static ScalarFunction TailPatch(const Identifier &name, ExtensionLoader &loader, const vector<LogicalType> &types) {
 		// Find the old function
 		auto &scalar_function = loader.GetFunction(name);
 		auto &functions = scalar_function.functions.functions;
@@ -365,19 +368,22 @@ struct ICUStrptime : public ICUDateFunc {
 		if (!best_index.IsValid()) {
 			throw InternalException("ICU - Function for TailPatch not found");
 		}
-		// the overloads are immutable - swap in a patched copy
-		auto patched = make_shared_ptr<ScalarFunction>(*functions[best_index.GetIndex()]);
-		bind_strptime = patched->GetBindCallback();
-		patched->SetBindCallback(StrpTimeBindFunction);
-		functions[best_index.GetIndex()] = std::move(patched);
+		// the overloads are immutable - patch a copy
+		ScalarFunction patched(*functions[best_index.GetIndex()]);
+		bind_strptime = patched.GetBindCallback();
+		patched.SetBindCallback(StrpTimeBindFunction);
+		return patched;
 	}
 
 	static void AddBinaryTimestampFunction(const Identifier &name, ExtensionLoader &loader) {
+		ScalarFunctionSet patched(name);
 		vector<LogicalType> types {LogicalType::VARCHAR, LogicalType::VARCHAR};
-		TailPatch(name, loader, types);
+		patched.AddFunction(TailPatch(name, loader, types));
 
 		types[1] = LogicalType::LIST(LogicalType::VARCHAR);
-		TailPatch(name, loader, types);
+		patched.AddFunction(TailPatch(name, loader, types));
+		// the patched overloads take the place of the old ones in a new entry of the function
+		loader.RegisterFunction(std::move(patched));
 	}
 
 	static optional<timestamp_tz_t> VarcharToTimestampTZUS(CalendarPtr &cal, CalendarCacheState &cache, string_t input,
@@ -535,7 +541,7 @@ struct ICUStrptime : public ICUDateFunc {
 	}
 };
 
-bind_scalar_function_t ICUStrptime::bind_strptime = nullptr; // NOLINT
+atomic<bind_scalar_function_t> ICUStrptime::bind_strptime {nullptr}; // NOLINT
 
 struct ICUStrftime : public ICUDateFunc {
 	static void ParseFormatSpecifier(const string_t &format_str, StrfTimeFormat &format) {

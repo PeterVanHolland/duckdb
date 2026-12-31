@@ -176,6 +176,8 @@ private:
 	//! The catalog lock is used to make changes to the data
 	mutex catalog_lock;
 	CatalogEntryMap map;
+	//! Function entries that an alter without a transaction replaced, a binder can still hold them
+	vector<unique_ptr<CatalogEntry>> replaced_functions;
 	//! The generator used to generate default internal entries
 	unique_ptr<DefaultGenerator> defaults;
 };

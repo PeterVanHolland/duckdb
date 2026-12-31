@@ -1,0 +1,56 @@
+# name: test/sql/extensions/extension_load_beside_binding.test
+# description: An extension is loaded for the first time while other connections bind casts and functions it patches
+# group: [extensions]
+
+require icu
+
+# the load is the first use of the icu extension in its database
+require skip_reload
+
+restart no_extension_load
+
+statement ok
+CREATE TABLE tbl AS SELECT range AS i FROM range(2)
+
+query I
+SELECT loaded FROM duckdb_extensions() WHERE extension_name = 'icu'
+----
+false
+
+concurrentloop threadid 0 8
+
+onlyif threadid=0
+statement ok
+SELECT sleep_ms(50)
+
+# the load registers casts and replaces overloads of strptime and try_strptime
+onlyif threadid=0
+query I
+SELECT epoch(TIMESTAMPTZ '2020-01-01 00:00:00+00')
+----
+1577836800.0
+
+skipif threadid=0
+loop j 0 100
+
+skipif threadid=0
+query IIII
+SELECT CAST(max(i) AS VARCHAR), max(i)::DOUBLE, strptime('2020-01-01', '%Y-%m-%d'), try_strptime('2020-01-01', '%Y-%m-%d') FROM tbl
+----
+1	1.0	2020-01-01 00:00:00	2020-01-01 00:00:00
+
+skipif threadid=0
+endloop
+
+endloop
+
+query I
+SELECT loaded FROM duckdb_extensions() WHERE extension_name = 'icu'
+----
+true
+
+# the patched functions parse a time zone
+query I
+SELECT strptime('2020-01-01 00:00:00 UTC', '%Y-%m-%d %H:%M:%S %Z') = TIMESTAMPTZ '2020-01-01 00:00:00+00'
+----
+true
