@@ -79,6 +79,36 @@ TEST_CASE("Test error replacement scan", "[capi]") {
 	REQUIRE_FAIL(tester.Query("SELECT * FROM nonexistant"));
 }
 
+void orders_replacement_scan(duckdb_replacement_scan_info info, const char *table_name, void *data) {
+	auto &requested_name = *reinterpret_cast<string *>(data);
+	requested_name = table_name;
+	if (requested_name != "orders") {
+		return;
+	}
+	duckdb_replacement_scan_set_function_name(info, "range");
+	auto val = duckdb_create_int64(3);
+	duckdb_replacement_scan_add_parameter(info, val);
+	duckdb_destroy_value(&val);
+}
+
+TEST_CASE("Test replacement scan of a qualified name", "[capi]") {
+	CAPITester tester;
+	REQUIRE(tester.OpenDatabase(nullptr));
+
+	string requested_name;
+	duckdb_add_replacement_scan(tester.database, orders_replacement_scan, &requested_name, NULL);
+
+	auto result = tester.Query("FROM orders");
+	REQUIRE_NO_FAIL(*result);
+	REQUIRE(result->row_count() == 3);
+	REQUIRE(requested_name == "orders");
+
+	for (const string name : {"main.orders", "memory.main.orders", "missing.main.orders", "directory.myext"}) {
+		REQUIRE_FAIL(tester.Query("FROM " + name));
+		REQUIRE(requested_name == name);
+	}
+}
+
 void decline_replacement_scan(duckdb_replacement_scan_info info, const char *table_name, void *data) {
 }
 
