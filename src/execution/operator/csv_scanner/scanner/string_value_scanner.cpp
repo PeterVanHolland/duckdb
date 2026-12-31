@@ -2353,7 +2353,8 @@ bool StringValueScanner::CanDirectlyCast(const LogicalType &type, bool icu_loade
 	}
 }
 
-bool StringValueScanner::IsRowValid(CSVIterator &current_iterator) const {
+bool StringValueScanner::IsRowValid(CSVIterator &current_iterator, bool &has_row) const {
+	has_row = false;
 	if (iterator.pos.buffer_pos == cur_buffer_handle->actual_size) {
 		return false;
 	}
@@ -2371,8 +2372,11 @@ bool StringValueScanner::IsRowValid(CSVIterator &current_iterator) const {
 				has_error = true;
 			}
 		}
-		return (tuples.number_of_rows == 1 || tuples.first_line_is_comment) && !has_error && tuples.borked_rows.empty();
+		const bool is_broken = has_error || !tuples.borked_rows.empty();
+		has_row = tuples.number_of_rows == 1 || is_broken;
+		return (tuples.number_of_rows == 1 || tuples.first_line_is_comment) && !is_broken;
 	} catch (const Exception &e) {
+		has_row = true;
 		return false;
 	}
 	return true;
@@ -2387,12 +2391,16 @@ ValidRowInfo StringValueScanner::TryRow(CSVState state, idx_t start_pos, idx_t e
 		auto iterator_start = current_iterator;
 		idx_t current_pos = current_iterator.pos.buffer_pos;
 		current_iterator.SetEnd(iterator.GetEndPos());
-		if (IsRowValid(current_iterator)) {
-			if (!quoted) {
-				quoted = FirstValueEndsOnQuote(iterator_start);
-			}
-			return {true, current_pos, current_iterator.pos.buffer_idx, current_iterator.pos.buffer_pos, quoted};
+		bool has_row;
+		const bool is_valid = IsRowValid(current_iterator, has_row);
+		if (is_valid && !quoted) {
+			quoted = FirstValueEndsOnQuote(iterator_start);
 		}
+		ValidRowInfo row {is_valid, is_valid ? current_pos : current_iterator.pos.buffer_pos,
+		                  current_iterator.pos.buffer_idx, current_iterator.pos.buffer_pos, quoted};
+		row.row_start = current_pos;
+		row.has_row = has_row;
+		return row;
 	}
 	return {false, current_iterator.pos.buffer_pos, current_iterator.pos.buffer_idx, current_iterator.pos.buffer_pos,
 	        quoted};
@@ -2507,6 +2515,43 @@ CSVState StringValueScanner::StartStateBehind(const CSVBufferEnd &before_start) 
 	}
 }
 
+bool StringValueScanner::MayStartInComment() const {
+	// a scan that ignores errors has no reading that is an error
+	return state_machine->dialect_options.state_machine_options.comment.GetValue() != '\0' &&
+	       !state_machine->options.ignore_errors.GetValue();
+}
+
+bool StringValueScanner::StartsInComment(CSVState unquoted_start) const {
+	const auto &options = state_machine->dialect_options.state_machine_options;
+	const bool ends_file = cur_buffer_handle->is_last_buffer && iterator.GetEndPos() >= cur_buffer_handle->actual_size;
+	// a line is no longer than a full range
+	const bool holds_line = !ends_file && iterator.GetEndPos() - iterator.pos.buffer_pos >=
+	                                          CSVIterator::BytesPerThread(state_machine->options);
+	// a reading is an error when it turns invalid, holds a line without a row end or ends the file in quotes
+	auto is_error = [&](CSVState state) {
+		auto range = iterator;
+		bool quoted = false;
+		if (SkipUntilState(state, CSVState::RECORD_SEPARATOR, range, quoted)) {
+			return false;
+		}
+		if (range.pos.buffer_pos < range.GetEndPos() || holds_line) {
+			return true;
+		}
+		if (!ends_file || options.unterminated_quote.GetValue() != CSVUnterminatedQuote::THROW) {
+			return false;
+		}
+		const auto range_end = CSVBufferManager::ReadBufferEnd(buffer_handle_ptr, iterator.pos.buffer_pos,
+		                                                       iterator.GetEndPos(), state, *state_machine_strict);
+		CSVStates states;
+		states.Initialize(range_end.state);
+		return result.EndsInsideQuotes(states);
+	};
+	if (!is_error(unquoted_start)) {
+		return false;
+	}
+	return options.quote.GetValue() == '\0' || (is_error(CSVState::QUOTED) && is_error(CSVState::ESCAPE));
+}
+
 void StringValueScanner::SetStart() {
 	start_pos = iterator.GetGlobalCurrentPos();
 	if (iterator.first_one) {
@@ -2559,13 +2604,33 @@ void StringValueScanner::SetStart() {
 	if (!best_row.is_valid) {
 		bool is_this_the_end =
 		    best_row.start_pos >= cur_buffer_handle->actual_size && cur_buffer_handle->is_last_buffer;
-		if (is_this_the_end) {
-			iterator.pos.buffer_pos = best_row.start_pos;
-			iterator.done = true;
+		bool mock;
+		auto row_end = iterator;
+		const bool has_row_end =
+		    !is_this_the_end && SkipUntilState(unquoted_start, CSVState::RECORD_SEPARATOR, row_end, mock, exact_start);
+		// 4. We are in a comment, which only its line break ends
+		ValidRowInfo comment_row;
+		if (!has_row_end && !exact_start && MayStartInComment()) {
+			comment_row = TryRow(CSVState::COMMENT, iterator.pos.buffer_pos, iterator.GetEndPos());
+		}
+		if (comment_row.row_start.IsValid() && StartsInComment(unquoted_start)) {
+			// the scanner raises the error of a row that is not valid
+			iterator.pos.buffer_pos = comment_row.row_start.GetIndex();
 		} else {
-			bool mock;
-			if (!SkipUntilState(unquoted_start, CSVState::RECORD_SEPARATOR, iterator, mock, exact_start)) {
-				iterator.CheckIfDone();
+			if (comment_row.row_start.IsValid() && comment_row.has_row) {
+				// another reading is left, it holds when the scanner before reads on past the row
+				auto row = iterator;
+				row.pos.buffer_pos = comment_row.row_start.GetIndex();
+				row_behind_comment = row.GetGlobalCurrentPos();
+			}
+			if (is_this_the_end) {
+				iterator.pos.buffer_pos = best_row.start_pos;
+				iterator.done = true;
+			} else {
+				iterator = row_end;
+				if (!has_row_end) {
+					iterator.CheckIfDone();
+				}
 			}
 		}
 	} else {
@@ -2577,7 +2642,7 @@ void StringValueScanner::SetStart() {
 		}
 	}
 
-	// 4. We have an error, if we have an error, we let life go on, the scanner will either ignore it
+	// 5. We have an error, if we have an error, we let life go on, the scanner will either ignore it
 	// or throw.
 	result.last_position = {iterator.pos.buffer_idx, iterator.pos.buffer_pos, result.buffer_size};
 	start_pos = iterator.GetGlobalCurrentPos();
@@ -2682,7 +2747,7 @@ void StringValueScanner::ProcessRemainingBuffers() {
 }
 
 ValidatorLine StringValueScanner::GetValidationLine() {
-	return {start_pos, result.iterator.GetGlobalCurrentPos()};
+	return {start_pos, result.iterator.GetGlobalCurrentPos(), row_behind_comment};
 }
 
 } // namespace duckdb

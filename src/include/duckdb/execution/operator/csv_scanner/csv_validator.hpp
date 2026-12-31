@@ -9,6 +9,7 @@
 #pragma once
 
 #include "duckdb/common/map.hpp"
+#include "duckdb/common/optional_idx.hpp"
 #include "duckdb/common/typedefs.hpp"
 #include "duckdb/common/string.hpp"
 #include "duckdb/common/vector.hpp"
@@ -17,10 +18,13 @@ namespace duckdb {
 
 //! Information used to validate
 struct ValidatorLine {
-	ValidatorLine(idx_t start_pos_p, idx_t end_pos_p) : start_pos(start_pos_p), end_pos(end_pos_p) {
+	ValidatorLine(idx_t start_pos_p, idx_t end_pos_p, optional_idx row_behind_comment_p = optional_idx())
+	    : start_pos(start_pos_p), end_pos(end_pos_p), row_behind_comment(row_behind_comment_p) {
 	}
 	const idx_t start_pos;
 	const idx_t end_pos;
+	//! The row that the scanner before has to read past, set when the range may start inside a comment
+	const optional_idx row_behind_comment;
 };
 
 struct ThreadLines {
