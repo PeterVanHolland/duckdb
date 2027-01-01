@@ -142,7 +142,8 @@ foreach options parallel=false parallel=true ignore_errors=true
 query II
 SELECT count(*), count(*) FILTER (a = '5' AND b = '6')
 FROM read_csv('{TEST_DIR}/line_feed_comment_line_feed.csv', auto_detect=false, delim=';', quote='', escape='',
-    comment='#', new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, strict_mode=false,
+    comment='#', new_line=['\n', '\r', '\r\n'], header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'},
+    escape_mode='anywhere', column_count_mismatch='truncate', unescaped_quote='ignore', unterminated_quote='value',
     buffer_size=4096, {options})
 ----
 514	1

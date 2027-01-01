@@ -77,7 +77,11 @@ bool ColumnCountResult::AddRow(ColumnCountResult &result, idx_t buffer_pos) {
 }
 
 void ColumnCountResult::SetComment(ColumnCountResult &result, idx_t buffer_pos) {
-	if (!result.states.WasStandard() && !result.states.WasState(CSVState::DELIMITER)) {
+	if (!result.states.WasStandard() && !result.states.WasState(CSVState::DELIMITER) &&
+	    !result.states.IsDelimiterBytes()) {
+		if (!result.comment) {
+			result.comment_starts_line = true;
+		}
 		result.cur_line_starts_as_comment = true;
 	}
 	result.comment = true;
@@ -92,8 +96,10 @@ bool ColumnCountResult::UnsetComment(ColumnCountResult &result, idx_t buffer_pos
 	} else {
 		result.column_counts[result.result_position - 1].is_mid_comment = true;
 	}
+	result.column_counts[result.result_position - 1].comment_starts_line = result.comment_starts_line;
 	result.comment = false;
 	result.cur_line_starts_as_comment = false;
+	result.comment_starts_line = false;
 	return done;
 }
 
@@ -173,8 +179,12 @@ void ColumnCountScanner::FinalizeChunkProcess() {
 
 			if (!cur_buffer_handle) {
 				buffer_handle_ptr = nullptr;
-				if (states.IsQuotedCurrent() && !states.IsUnquoted()) {
-					// We are finishing our file on a quoted value that is never unquoted, straight to jail.
+				const auto &user_options = state_machine->options.dialect_options.state_machine_options;
+				// a quote the user set and reads as a value when it never closes is no sign of a wrong dialect
+				const bool open_quote_is_value = user_options.UnterminatedAsValue() && user_options.quote.IsSetByUser();
+				if (states.IsQuotedCurrent() && !states.IsUnquoted() &&
+				    !state_machine->state_machine_options.LineRecords() && !open_quote_is_value) {
+					// the file ended inside a quote that never closed, which only line records accept as a NULL field
 					result.error = true;
 					return;
 				}
