@@ -24,6 +24,7 @@ class CatalogEntryRetriever;
 class CatalogSet;
 class ClientContext;
 class DatabaseInstance;
+class MetaTransaction;
 class ResourceDeleter;
 class TaskScheduler;
 struct AttachOptions;
@@ -49,12 +50,12 @@ public:
 	void InitializeSystemCatalog();
 	//! Finalize starting up the system
 	void FinalizeStartup();
-	//! Get an attached database by its name
-	optional_ptr<AttachedDatabase> GetDatabase(ClientContext &context, const Identifier &name);
+	//! Get an attached database by its name, which the transaction keeps for it unless `keep_name` is false
+	optional_ptr<AttachedDatabase> GetDatabase(ClientContext &context, const Identifier &name, bool keep_name = true);
 	//! The same for a cached plan that recorded plan_oid under the name, if it is valid: the attached database with
 	//! that oid comes before a renamed database of the transaction, and bind_again tells that only such a one is left
 	optional_ptr<AttachedDatabase> GetDatabaseOfPlan(ClientContext &context, const Identifier &name,
-	                                                 optional_idx plan_oid, bool &bind_again);
+	                                                 optional_idx plan_oid, bool &bind_again, bool keep_name = true);
 	shared_ptr<AttachedDatabase> GetDatabase(const Identifier &name);
 	//! Use the databases of a catalog listing in the transaction, see MetaTransaction::UseListedDatabases
 	void UseListedDatabases(ClientContext &context, vector<shared_ptr<AttachedDatabase>> &databases);
@@ -131,6 +132,10 @@ public:
 	idx_t NextOid() {
 		return next_oid++;
 	}
+	//! How often a database got another name since the instance started
+	idx_t GetRenameCount() const {
+		return rename_count;
+	}
 	bool HasAttachedDatabase() {
 		lock_guard<mutex> guard(databases_lock);
 		return !databases.empty();
@@ -145,6 +150,8 @@ public:
 private:
 	optional_ptr<AttachedDatabase> FinalizeAttach(ClientContext &context, AttachInfo &info,
 	                                              shared_ptr<AttachedDatabase> database);
+	//! Throws if the current name of a database, which the transaction knows as `name`, refers to another one
+	void VerifyRenamedDatabase(MetaTransaction &meta_transaction, const Identifier &name, AttachedDatabase &database);
 
 private:
 	DatabaseInstance &db;
@@ -158,6 +165,8 @@ private:
 	Identifier default_database;
 	//! The next object id handed out by the NextOid method
 	atomic<idx_t> next_oid;
+	//! How often a database was renamed (changed under databases_lock)
+	atomic<idx_t> rename_count {0};
 	//! The current query number
 	atomic<transaction_t> current_query_number;
 	//! The current transaction number

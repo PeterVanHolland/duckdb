@@ -18,6 +18,12 @@
       ]
     },
     {
+      "reason": "A deserialized plan looks a table up by the current name of its database, which the transaction then keeps",
+      "paths": [
+        "test/sql/attach/attach_alias_later_name.test"
+      ]
+    },
+    {
       "reason": "Deserialized plans lose the join filters that late materialization pushes into its scan, see https://github.com/duckdblabs/bot-issue-tracker/issues/715",
       "paths": [
         "test/sql/optimizer/test_rowid_vector_pruning.test",

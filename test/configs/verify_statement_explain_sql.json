@@ -24,6 +24,12 @@
       ]
     },
     {
+      "reason": "The generated SQL has the current name of a renamed database, which the transaction then keeps",
+      "paths": [
+        "test/sql/attach/attach_alias_later_name.test"
+      ]
+    },
+    {
       "reason": "The generated SQL is planned differently, which changes how often the volatile expressions the fixture counts are evaluated",
       "paths": [
         "test/optimizer/join_to_semi_join_volatile.test",

@@ -945,7 +945,8 @@ CatalogException Catalog::CreateMissingEntryException(CatalogEntryRetriever &ret
 		if (unseen_schemas.size() >= max_schema_count) {
 			break;
 		}
-		if (database->GetVisibility() == AttachVisibility::HIDDEN) {
+		if (database->GetVisibility() == AttachVisibility::HIDDEN ||
+		    !MetaTransaction::Get(context).CanUseDatabase(*database)) {
 			continue;
 		}
 		auto &catalog = database->GetCatalog();
@@ -1464,6 +1465,14 @@ optional_ptr<CatalogEntry> Catalog::GetEntryInCatalog(CatalogEntryRetriever &ret
 	}
 
 	return result.entry.get();
+}
+
+TableCatalogEntry &Catalog::GetTableInCatalog(ClientContext &context, const vector<Identifier> &schema_path,
+                                              const Identifier &table_name) {
+	CatalogEntryRetriever retriever(context);
+	EntryLookupInfo lookup_info(CatalogType::TABLE_ENTRY,
+	                            QualifiedName::FromCatalogSchema(GetName(), schema_path, table_name));
+	return LookupEntry(retriever, lookup_info, OnEntryNotFound::THROW_EXCEPTION).entry->Cast<TableCatalogEntry>();
 }
 
 optional_ptr<CatalogEntry> Catalog::GetEntry(ClientContext &context, const Identifier &schema_name,

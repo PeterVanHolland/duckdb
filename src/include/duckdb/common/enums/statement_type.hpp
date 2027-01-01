@@ -79,7 +79,8 @@ struct StatementProperties {
 	}
 
 	struct CatalogIdentity {
-		idx_t catalog_oid;
+		//! Invalid when an extension names a database without its identity
+		idx_t catalog_oid = DConstants::INVALID_INDEX;
 		optional_idx catalog_version;
 
 		bool operator==(const CatalogIdentity &rhs) const {
@@ -89,6 +90,9 @@ struct StatementProperties {
 		bool operator!=(const CatalogIdentity &rhs) const {
 			return !operator==(rhs);
 		}
+
+		//! Throws if the name was recorded for another database, a rename by another connection can move the name
+		void VerifyDatabase(const Identifier &name, Catalog &catalog) const;
 	};
 
 	struct ModificationInfo {

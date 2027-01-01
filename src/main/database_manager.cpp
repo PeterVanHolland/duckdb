@@ -54,19 +54,32 @@ void DatabaseManager::FinalizeStartup() {
 	}
 }
 
-optional_ptr<AttachedDatabase> DatabaseManager::GetDatabase(ClientContext &context, const Identifier &name) {
+//! The number of the running query, 0 if none runs
+static transaction_t GetQueryNumber(ClientContext &context) {
+	auto query = context.transaction.GetActiveQuery();
+	return query == MAXIMUM_QUERY_ID ? 0 : query;
+}
+
+optional_ptr<AttachedDatabase> DatabaseManager::GetDatabase(ClientContext &context, const Identifier &name,
+                                                            bool keep_name) {
 	bool bind_again;
-	return GetDatabaseOfPlan(context, name, optional_idx(), bind_again);
+	return GetDatabaseOfPlan(context, name, optional_idx(), bind_again, keep_name);
 }
 
 optional_ptr<AttachedDatabase> DatabaseManager::GetDatabaseOfPlan(ClientContext &context, const Identifier &name,
-                                                                  optional_idx plan_oid, bool &bind_again) {
+                                                                  optional_idx plan_oid, bool &bind_again,
+                                                                  bool keep_name) {
 	bind_again = false;
 	auto &meta_transaction = MetaTransaction::Get(context);
+	// the check of a cached plan is no use of the database by the query
+	auto query = plan_oid.IsValid() ? 0 : GetQueryNumber(context);
 	// first check if we have a local reference to this database already
-	auto database = meta_transaction.GetReferencedDatabase(name);
+	auto database = meta_transaction.GetReferencedDatabase(name, query);
 	if (database) {
 		// we do! return it
+		if (meta_transaction.start_rename_count != rename_count) {
+			VerifyRenamedDatabase(meta_transaction, name, *database);
+		}
 		return database;
 	}
 	lock_guard<mutex> guard(databases_lock);
@@ -80,19 +93,51 @@ optional_ptr<AttachedDatabase> DatabaseManager::GetDatabaseOfPlan(ClientContext 
 		auto renamed = meta_transaction.GetRenamedDatabase(name, db.get());
 		if (renamed) {
 			if (!plan_oid.IsValid()) {
-				return renamed;
-			}
-			// a cached plan is compared with the attached database it was made for, otherwise it is bound again
-			if (!db || db->oid != plan_oid.GetIndex()) {
+				db = renamed->shared_from_this();
+			} else if (!db || db->oid != plan_oid.GetIndex()) {
+				// a cached plan is compared with the attached database it was made for, otherwise it is bound again
 				bind_again = true;
 				return nullptr;
 			}
 		}
 	}
+	// without a rename no database of the transaction has a second name
+	if (keep_name && meta_transaction.start_rename_count != rename_count &&
+	    !meta_transaction.KeepDatabaseName(name, db.get(), query)) {
+		if (plan_oid.IsValid()) {
+			bind_again = true;
+			return nullptr;
+		}
+		throw TransactionException(
+		    "Database name %s was already used by a different database in this transaction - commit or roll back the "
+		    "transaction before using the name for another database",
+		    name);
+	}
 	if (!db) {
 		return nullptr;
 	}
-	return meta_transaction.UseDatabase(db);
+	return meta_transaction.UseDatabase(db, query);
+}
+
+void DatabaseManager::VerifyRenamedDatabase(MetaTransaction &meta_transaction, const Identifier &name,
+                                            AttachedDatabase &database) {
+	lock_guard<mutex> guard(databases_lock);
+	// a statement looks the database up again under its current name
+	auto &current_name = database.GetName();
+	auto named = meta_transaction.GetReferencedDatabase(current_name);
+	if (!named) {
+		auto attached = GetDatabaseInternal(guard, current_name);
+		named = meta_transaction.GetRenamedDatabase(current_name, attached.get());
+		if (!named) {
+			named = attached.get();
+		}
+	}
+	if (named && !RefersToSameObject(*named, database)) {
+		throw TransactionException(
+		    "Database %s was renamed to %s, but that name refers to a different database in this "
+		    "transaction - commit or roll back the transaction before using the database again",
+		    name, current_name);
+	}
 }
 
 shared_ptr<AttachedDatabase> DatabaseManager::GetDatabase(const Identifier &name) {
@@ -421,9 +466,12 @@ void DatabaseManager::RenameDatabase(ClientContext &context, const Identifier &o
 		}
 
 		attached_db = old_entry->second;
+		// counted first, a transaction that finds the new name has to find the new count as well
+		rename_count++;
 		databases.erase(old_entry);
 		attached_db->SetName(new_name);
 		databases[new_name] = attached_db;
+		MetaTransaction::Get(context).RenameDatabase(attached_db, old_name);
 		if (default_database == old_name) {
 			default_database = new_name;
 		}
@@ -621,7 +669,9 @@ vector<shared_ptr<AttachedDatabase>> DatabaseManager::GetDatabases(ClientContext
 	}
 	if (!max_db_count.IsValid() || max_db_count.GetIndex() >= 2) {
 		if (context.transaction.HasActiveTransaction()) {
-			result.push_back(context.transaction.ActiveTransaction().GetTemporaryObjectsPtr());
+			auto &meta_transaction = context.transaction.ActiveTransaction();
+			meta_transaction.ReachAllDatabases(GetQueryNumber(context));
+			result.push_back(meta_transaction.GetTemporaryObjectsPtr());
 		} else {
 			result.push_back(context.client_data->temporary_objects);
 		}

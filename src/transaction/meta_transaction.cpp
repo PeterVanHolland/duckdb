@@ -7,6 +7,7 @@
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/client_data.hpp"
 #include "duckdb/main/database.hpp"
+#include "duckdb/main/database_manager.hpp"
 #include "duckdb/transaction/transaction_manager.hpp"
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/main/secret/secret_storage.hpp"
@@ -16,8 +17,8 @@ namespace duckdb {
 MetaTransaction::MetaTransaction(DatabaseInstance &db, shared_ptr<AttachedDatabase> temporary_objects_p,
                                  timestamp_t start_timestamp_p, transaction_t transaction_id_p)
     : start_timestamp(start_timestamp_p), global_transaction_id(transaction_id_p), transaction_validity(db),
-      modified_database(nullptr), is_read_only(false), temporary_objects(std::move(temporary_objects_p)),
-      finished(false) {
+      start_rename_count(db.GetDatabaseManager().GetRenameCount()), modified_database(nullptr), is_read_only(false),
+      temporary_objects(std::move(temporary_objects_p)), finished(false) {
 }
 
 MetaTransaction::~MetaTransaction() = default;
@@ -67,7 +68,17 @@ Transaction &MetaTransaction::GetTransaction(ClientContext &context, AttachedDat
 	lock_guard<mutex> guard(lock);
 	auto entry = transactions.find(db);
 	if (entry == transactions.end()) {
+		auto shared_db = db.shared_from_this();
+		// another connection can rename the database while it starts
+		const auto name = db.GetName();
+		unique_lock<mutex> database_guard(referenced_database_lock);
+		// a refused database gets no transaction
+		VerifyDatabaseName(db, name);
+		database_guard.unlock();
 		auto &new_transaction = db.GetTransactionManager().StartTransaction(context.GetContext(), *this);
+		// a database that could not start is not used
+		database_guard.lock();
+		AddDatabase(shared_db, name);
 #ifdef DEBUG
 		VerifyAllTransactionsUnique(db, all_transactions);
 #endif
@@ -77,8 +88,6 @@ Transaction &MetaTransaction::GetTransaction(ClientContext &context, AttachedDat
 		all_transactions.reserve(all_transactions.size() + 1);
 		transactions.insert(make_pair(reference<AttachedDatabase>(db), TransactionReference(new_transaction)));
 		all_transactions.push_back(db);
-		auto shared_db = db.shared_from_this();
-		UseDatabase(shared_db);
 
 		return new_transaction;
 	} else {
@@ -257,13 +266,41 @@ void MetaTransaction::Finalize(ClientContext &context) {
 	}
 }
 
-optional_ptr<AttachedDatabase> MetaTransaction::GetReferencedDatabase(const Identifier &name) {
+optional_ptr<AttachedDatabase> MetaTransaction::GetReferencedDatabase(const Identifier &name, transaction_t query) {
 	lock_guard<mutex> guard(referenced_database_lock);
 	auto entry = used_databases.find(name);
-	if (entry != used_databases.end()) {
+	if (entry != used_databases.end() && entry->second.use != DatabaseNameUse::RESERVED) {
+		entry->second.last_query = MaxValue(entry->second.last_query, query);
 		return entry->second.get();
 	}
 	return nullptr;
+}
+
+bool MetaTransaction::KeepDatabaseName(const Identifier &name, optional_ptr<AttachedDatabase> database,
+                                       transaction_t query) {
+	lock_guard<mutex> guard(referenced_database_lock);
+	auto entry = used_databases.find(name);
+	if (entry != used_databases.end()) {
+		entry->second.last_query = MaxValue(entry->second.last_query, query);
+		return database && RefersToSameObject(entry->second.get(), *database);
+	}
+	if (database && referenced_databases.find(*database) != referenced_databases.end()) {
+		auto last_query = last_listing;
+		for (auto &used : used_databases) {
+			if (RefersToSameObject(used.second.get(), *database)) {
+				last_query = MaxValue(last_query, used.second.last_query);
+			}
+		}
+		// once a query has reached the database it can be DuckDB that looks it up by its current name
+		auto use = last_query < query ? DatabaseNameUse::LATER : DatabaseNameUse::RESERVED;
+		used_databases.emplace(name, NamedDatabase(*database, use, query));
+	}
+	return true;
+}
+
+void MetaTransaction::ReachAllDatabases(transaction_t query) {
+	lock_guard<mutex> guard(referenced_database_lock);
+	last_listing = MaxValue(last_listing, query);
 }
 
 shared_ptr<AttachedDatabase> MetaTransaction::GetReferencedDatabaseOwning(const Identifier &name) {
@@ -279,12 +316,43 @@ shared_ptr<AttachedDatabase> MetaTransaction::GetReferencedDatabaseOwning(const 
 void MetaTransaction::DetachDatabase(AttachedDatabase &database) {
 	lock_guard<mutex> guard(referenced_database_lock);
 	used_databases.erase(database.GetName());
+	for (auto &entry : used_databases) {
+		if (entry.second.use == DatabaseNameUse::LATER && RefersToSameObject(entry.second.get(), database)) {
+			// a name that the database had in between does not lead to it any more
+			entry.second.use = DatabaseNameUse::RESERVED;
+		}
+	}
 	detached_databases.insert(database.oid);
 }
 
-AttachedDatabase &MetaTransaction::UseDatabase(shared_ptr<AttachedDatabase> &database) {
+void MetaTransaction::RenameDatabase(shared_ptr<AttachedDatabase> &database, const Identifier &old_name) {
 	lock_guard<mutex> guard(referenced_database_lock);
-	return UseDatabaseInternal(database);
+	auto &new_name = database->GetName();
+	// the transaction can have used the name for another database before
+	used_databases.erase(new_name);
+	// a name that the database had in between is free again
+	auto old_entry = used_databases.find(old_name);
+	if (old_entry != used_databases.end() && old_entry->second.use != DatabaseNameUse::FIRST &&
+	    RefersToSameObject(old_entry->second.get(), *database)) {
+		used_databases.erase(old_entry);
+	}
+	if (referenced_databases.find(*database) != referenced_databases.end()) {
+		used_databases.emplace(new_name, NamedDatabase(*database, DatabaseNameUse::LATER, 0));
+	} else if (!GetRenamedDatabases(new_name).empty()) {
+		// a database of the transaction can have kept the name when another connection detached it
+		UseDatabaseInternal(database);
+	}
+}
+
+AttachedDatabase &MetaTransaction::UseDatabase(shared_ptr<AttachedDatabase> &database, transaction_t query) {
+	lock_guard<mutex> guard(referenced_database_lock);
+	return UseDatabaseInternal(database, query);
+}
+
+bool MetaTransaction::CanUseDatabase(AttachedDatabase &database) {
+	lock_guard<mutex> guard(referenced_database_lock);
+	auto entry = used_databases.find(database.GetName());
+	return entry == used_databases.end() || RefersToSameObject(entry->second.get(), database);
 }
 
 void MetaTransaction::UseListedDatabases(vector<shared_ptr<AttachedDatabase>> &databases) {
@@ -318,21 +386,28 @@ void MetaTransaction::UseListedDatabases(vector<shared_ptr<AttachedDatabase>> &d
 	}
 }
 
-AttachedDatabase &MetaTransaction::UseDatabaseInternal(shared_ptr<AttachedDatabase> &database) {
+AttachedDatabase &MetaTransaction::UseDatabaseInternal(shared_ptr<AttachedDatabase> &database, transaction_t query) {
 	auto &db_ref = *database;
-	auto entry = referenced_databases.find(db_ref);
-	if (entry == referenced_databases.end()) {
-		auto used_entry = used_databases.emplace(db_ref.GetName(), db_ref);
-		if (!used_entry.second) {
-			// e.g. a database was detached and another one attached under the same name in this transaction
-			throw TransactionException(
-			    "Database name %s was already used by a different database in this transaction - commit or roll back "
-			    "the transaction before using the name for another database",
-			    db_ref.GetName());
-		}
-		referenced_databases.emplace(reference<AttachedDatabase>(db_ref), database);
-	}
+	VerifyDatabaseName(db_ref, db_ref.GetName());
+	AddDatabase(database, db_ref.GetName(), query);
 	return db_ref;
+}
+
+void MetaTransaction::VerifyDatabaseName(AttachedDatabase &database, const Identifier &name) {
+	if (referenced_databases.find(database) == referenced_databases.end() &&
+	    used_databases.find(name) != used_databases.end()) {
+		// e.g. a database was detached and another one attached under the same name in this transaction
+		throw TransactionException(
+		    "Database name %s was already used by a different database in this transaction - commit or roll back "
+		    "the transaction before using the name for another database",
+		    name);
+	}
+}
+
+void MetaTransaction::AddDatabase(shared_ptr<AttachedDatabase> &database, const Identifier &name, transaction_t query) {
+	if (referenced_databases.emplace(reference<AttachedDatabase>(*database), database).second) {
+		used_databases.emplace(name, NamedDatabase(*database, DatabaseNameUse::FIRST, query));
+	}
 }
 
 identifier_map_t<optional_ptr<AttachedDatabase>>

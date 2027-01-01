@@ -196,6 +196,59 @@ TEST_CASE("Test collation lookup in the C API catalog interface", "[capi]") {
 	REQUIRE(result->Fetch<bool>(1, 0) == false);
 }
 
+static void LookupDuringRename(duckdb_function_info info, duckdb_data_chunk input, duckdb_vector output) {
+	auto tester = (CAPITester *)duckdb_scalar_function_get_extra_info(info);
+	duckdb_client_context context;
+	duckdb_connection_get_client_context(tester->connection, &context);
+	auto catalog = duckdb_client_context_get_catalog(context, "b");
+
+	// another connection exchanges the names of the two databases
+	duckdb_connection other;
+	bool renamed = duckdb_connect(tester->database, &other) == DuckDBSuccess;
+	for (auto &query :
+	     {"ALTER DATABASE a SET ALIAS TO x", "ALTER DATABASE b SET ALIAS TO a", "ALTER DATABASE x SET ALIAS TO b"}) {
+		renamed = renamed && duckdb_query(other, query, nullptr) == DuckDBSuccess;
+	}
+	duckdb_disconnect(&other);
+
+	auto entry = duckdb_catalog_get_entry(catalog, context, DUCKDB_CATALOG_ENTRY_TYPE_TABLE, "main", "t");
+	auto catalog_after_rename = duckdb_client_context_get_catalog(context, "b");
+	auto result_data = (bool *)duckdb_vector_get_data(output);
+	result_data[0] = renamed && catalog != nullptr && entry == nullptr && catalog_after_rename == nullptr;
+	duckdb_destroy_catalog(&catalog_after_rename);
+	duckdb_destroy_catalog_entry(&entry);
+	duckdb_destroy_catalog(&catalog);
+	duckdb_destroy_client_context(&context);
+}
+
+TEST_CASE("Test C API catalog lookups of a database that the transaction refuses", "[capi]") {
+	CAPITester tester;
+	duckdb::unique_ptr<CAPIResult> result;
+	REQUIRE(tester.OpenDatabase(nullptr));
+
+	auto func = duckdb_create_scalar_function();
+	duckdb_scalar_function_set_name(func, "test_lookup_during_rename");
+	auto ret_type = duckdb_create_logical_type(DUCKDB_TYPE_BOOLEAN);
+	duckdb_scalar_function_set_return_type(func, ret_type);
+	duckdb_scalar_function_set_function(func, LookupDuringRename);
+	duckdb_scalar_function_set_extra_info(func, &tester, nullptr);
+	duckdb_scalar_function_set_volatile(func);
+	REQUIRE(duckdb_register_scalar_function(tester.connection, func) == DuckDBSuccess);
+	duckdb_destroy_scalar_function(&func);
+	duckdb_destroy_logical_type(&ret_type);
+
+	for (auto &query : {"ATTACH ':memory:' AS a", "ATTACH ':memory:' AS b", "CREATE TABLE a.t(i INTEGER)",
+	                    "CREATE TABLE b.t(i INTEGER)", "BEGIN", "SELECT * FROM a.t, b.t"}) {
+		REQUIRE_NO_FAIL(tester.Query(query));
+	}
+
+	// the lookups report a missing entry, an exception would end a caller that is written in C
+	result = tester.Query("SELECT test_lookup_during_rename()");
+	REQUIRE_NO_FAIL(*result);
+	REQUIRE(result->Fetch<bool>(0, 0) == true);
+	REQUIRE_NO_FAIL(tester.Query("COMMIT"));
+}
+
 static void IntegerIdentity(duckdb_function_info info, duckdb_data_chunk input, duckdb_vector output) {
 	auto count = duckdb_data_chunk_get_size(input);
 	auto input_data = (int32_t *)duckdb_vector_get_data(duckdb_data_chunk_get_vector(input, 0));

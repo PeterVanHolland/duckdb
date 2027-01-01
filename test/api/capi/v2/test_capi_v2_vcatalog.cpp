@@ -1,8 +1,10 @@
 #include "test_capi_v2.hpp"
 
 #include <cctype>
+#include <functional>
 #include <mutex>
 #include <string>
+#include <utility>
 #include <vector>
 
 // ---------------------------------------------------------------------------
@@ -53,6 +55,8 @@ struct VCatRecorder {
 
 	bool fail_attach = false;
 	bool fail_begin = false;
+	//! Run by the next begin callback only
+	std::function<void()> on_begin;
 	bool fail_commit = false;
 	bool fail_rollback = false;
 	bool fail_schema_find = false;
@@ -211,8 +215,9 @@ void DestroyTransactionState(void *ptr) {
 	delete state;
 }
 
-void VCatalogFail(duckdb_v2_error_info_handle *err, std::string_view text) {
-	duckdb_v2_error_info_set_code(*err, DUCKDB_V2_ERROR_INPUT_INVALID);
+void VCatalogFail(duckdb_v2_error_info_handle *err, std::string_view text,
+                  DUCKDB_V2_ERROR code = DUCKDB_V2_ERROR_INPUT_INVALID) {
+	duckdb_v2_error_info_set_code(*err, code);
 	duckdb_v2_error_info_set_text(*err, text.data(), text.size());
 }
 
@@ -328,8 +333,11 @@ void Begin(duckdb_v2_vcatalog_transaction_begin_info_handle info, duckdb_v2_vcat
 		DestroyTransactionState(state.ptr);
 		return;
 	}
+	if (auto on_begin = std::exchange(recorder.on_begin, nullptr)) {
+		on_begin();
+	}
 	if (recorder.fail_begin) {
-		VCatalogFail(err, "begin refused");
+		VCatalogFail(err, "begin refused", DUCKDB_V2_ERROR_RESOURCE_CONNECTION);
 	}
 }
 
@@ -1730,6 +1738,65 @@ TEST_CASE("V2 vcatalog: a failed begin neither commits nor rolls back", "[capi_v
 	REQUIRE(recorder.commits == 0);
 	REQUIRE(recorder.rollbacks == 0);
 	REQUIRE(recorder.transaction_states_destroyed == 1);
+}
+
+TEST_CASE("V2 vcatalog: a failed begin leaves the name of the database free", "[capi_v2][vcatalog]") {
+	VCatalogFixture vfx;
+	auto &recorder = vfx.recorder;
+	auto conn = vfx.fx.conn;
+	duckdb_v2_connection_handle other = nullptr;
+	REQUIRE(duckdb_v2_connection_create(vfx.fx.instance, &other, nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(RunSql(conn, "ATTACH 'p' AS v (TYPE vtest)") == DUCKDB_V2_ERROR_NONE);
+	// The transaction goes on after a connection error
+	REQUIRE(RunSql(conn, "SET default_transaction_invalidation_policy = 'SYNTACTIC_ERRORS_DO_NOT_INVALIDATE'") ==
+	        DUCKDB_V2_ERROR_NONE);
+
+	recorder.fail_begin = true;
+	REQUIRE(Contains(ErrorText(conn, "BEGIN"), "begin refused"));
+	REQUIRE(RunSql(other, "DETACH v") == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(ErrorText(conn, "ATTACH OR REPLACE ':memory:' AS v").empty());
+	REQUIRE(RunSql(conn, "CREATE TABLE v.t AS SELECT 42 AS i") == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(CountRows(conn, "SELECT * FROM v.t WHERE i = 42") == 1);
+	REQUIRE(RunSql(conn, "COMMIT") == DUCKDB_V2_ERROR_NONE);
+	duckdb_v2_connection_destroy(&other);
+}
+
+TEST_CASE("V2 vcatalog: a database gets a name that the transaction uses for another one", "[capi_v2][vcatalog]") {
+	VCatalogFixture vfx;
+	auto &recorder = vfx.recorder;
+	auto conn = vfx.fx.conn;
+	duckdb_v2_connection_handle other = nullptr;
+	REQUIRE(duckdb_v2_connection_create(vfx.fx.instance, &other, nullptr) == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(RunSql(conn, "SET immediate_transaction_mode = false") == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(RunSql(conn, "SET default_transaction_invalidation_policy = 'SYNTACTIC_ERRORS_DO_NOT_INVALIDATE'") ==
+	        DUCKDB_V2_ERROR_NONE);
+	REQUIRE(RunSql(conn, "ATTACH ':memory:' AS a") == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(RunSql(conn, "CREATE TABLE a.t AS SELECT 42 AS i") == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(RunSql(conn, "ATTACH 'p' AS v (TYPE vtest)") == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(RunSql(conn, "BEGIN") == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(CountRows(conn, "SELECT * FROM a.t") == 1);
+	vfx.ResetCounts();
+	auto move_name = [&]() {
+		RunSql(other, "ALTER DATABASE a SET ALIAS TO b");
+		RunSql(other, "ALTER DATABASE v SET ALIAS TO a");
+	};
+
+	SECTION("before it begins") {
+		move_name();
+		REQUIRE(Contains(ErrorText(conn, "SHOW ALL TABLES"), "already used by a different database"));
+		REQUIRE(recorder.begins == 0);
+	}
+	SECTION("while it begins") {
+		recorder.on_begin = move_name;
+		// The error suggests names from all databases
+		REQUIRE(Contains(ErrorText(conn, "SELECT * FROM missing"), "does not exist"));
+		REQUIRE(recorder.begins == 1);
+		REQUIRE(Contains(ErrorText(conn, "SELECT * FROM v.main.t1"), "\"v\" was renamed to \"a\""));
+	}
+	REQUIRE(RunSql(other, "DETACH a") == DUCKDB_V2_ERROR_NONE);
+	REQUIRE(ErrorText(conn, "ROLLBACK").empty());
+	REQUIRE(recorder.rollbacks == recorder.begins);
+	duckdb_v2_connection_destroy(&other);
 }
 
 TEST_CASE("V2 vcatalog: registration validates the vcatalog", "[capi_v2][vcatalog]") {

@@ -90,7 +90,12 @@ duckdb_catalog duckdb_client_context_get_catalog(duckdb_client_context context, 
 		return nullptr;
 	}
 
-	auto catalog_ptr = duckdb::Catalog::GetCatalogEntry(context_ref.context, duckdb::Identifier(name));
+	duckdb::optional_ptr<duckdb::Catalog> catalog_ptr;
+	try {
+		catalog_ptr = duckdb::Catalog::GetCatalogEntry(context_ref.context, duckdb::Identifier(name));
+	} catch (...) {
+		return nullptr;
+	}
 
 	if (!catalog_ptr) {
 		return nullptr;
@@ -135,8 +140,13 @@ duckdb_catalog_entry duckdb_catalog_get_entry(duckdb_catalog catalog, duckdb_cli
 		type = duckdb::CatalogType::SCALAR_FUNCTION_ENTRY;
 		schema = duckdb::CollationFunctions::GetSchema();
 	}
-	auto entry = catalog_ref.catalog.GetEntry(context_ref.context, type, schema, duckdb::Identifier(entry_name),
-	                                          duckdb::OnEntryNotFound::RETURN_NULL);
+	duckdb::optional_ptr<duckdb::CatalogEntry> entry;
+	try {
+		entry = catalog_ref.catalog.GetEntry(context_ref.context, type, schema, duckdb::Identifier(entry_name),
+		                                     duckdb::OnEntryNotFound::RETURN_NULL);
+	} catch (...) {
+		return nullptr;
+	}
 
 	if (!entry) {
 		return nullptr;
