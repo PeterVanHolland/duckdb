@@ -155,6 +155,39 @@ TEST_CASE("Every VALUES cell and select list entry is checked by the remote cata
 	REQUIRE(pushed_nodes.empty());
 }
 
+TEST_CASE("The arguments of a set returning table function are offered to the remote catalog once", "[api]") {
+	DBConfig config;
+	StorageExtension::Register(config, "test_pushdown", make_shared_ptr<TestPushdownStorageExtension>());
+	DuckDB db(nullptr, &config);
+	Connection con(db);
+
+	REQUIRE_NO_FAIL(con.Query("ATTACH 'test' AS s (TYPE test_pushdown)"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE s.tbl AS SELECT range AS i FROM range(5)"));
+
+	// every expression that is offered for a query that is pushed as a whole
+	auto offered = [&](const string &sql) {
+		checked_expressions.clear();
+		PushedNode(con, sql);
+		std::sort(checked_expressions.begin(), checked_expressions.end());
+		return StringUtil::Join(checked_expressions, " | ");
+	};
+	const string count_from = "SELECT count(*) FROM ";
+
+	// literal arguments, and an argument that is folded to a literal
+	REQUIRE(offered(count_from + "s.tbl, generate_series(1, 2)") == "1 | 2 | count_star()");
+	REQUIRE(offered(count_from + "s.tbl, generate_series(1, 1 + 1)") == "1 | 2 | count_star()");
+
+	// folded values that are not written as a literal
+	REQUIRE(offered(count_from + "s.tbl, generate_series(1, CAST(2 AS BIGINT))") ==
+	        "1 | CAST(2 AS BIGINT) | count_star()");
+	REQUIRE(offered(count_from + "s.tbl, range(length('ab'))") == "CAST(2 AS BIGINT) | count_star()");
+	REQUIRE(offered(count_from + "s.tbl, unnest([1, 2])") == "\"system\".main.list_value(1, 2) | count_star()");
+
+	// a folded part of an argument that reads a column
+	REQUIRE(offered(count_from + "s.tbl, generate_series(1, i + CAST(1 AS BIGINT))") ==
+	        "(i + CAST(1 AS BIGINT)) | 1 | CAST(1 AS BIGINT) | count_star() | i");
+}
+
 TEST_CASE("LIMIT BY is kept in the query node that is pushed into a remote catalog", "[api]") {
 	DBConfig config;
 	StorageExtension::Register(config, "test_pushdown", make_shared_ptr<TestPushdownStorageExtension>());

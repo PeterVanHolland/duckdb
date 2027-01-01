@@ -950,13 +950,9 @@ CatalogPushdownResult RemoteBindAnalyzer::RewriteTableFunctionOnly(TableFunction
 				TrackLocalTable(ref);
 				return CatalogPushdownResult::Unknown();
 			}
-			// SET_RETURNING_FUNCTION: neutral, recurse into args
+			// a set returning function is neutral, the caller rewrites its arguments
 			// the generic TableRef dispatch records the function so a remote catalog can veto it
-			auto result = CatalogPushdownResult::NoCatalogReference();
-			for (auto &arg : func_expr.GetArgumentsMutable()) {
-				result = Merge(std::move(result), RewriteTableFunctionArgument(arg.GetExpressionMutable()));
-			}
-			return result;
+			return CatalogPushdownResult::NoCatalogReference();
 		}
 	}
 	// we did not find the table function in a local catalog
