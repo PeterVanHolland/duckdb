@@ -20,6 +20,15 @@ inline void ColumnCountResult::InternalAddRow() {
 	current_column_count = 0;
 }
 
+bool ColumnCountResult::StartsWithRows(const idx_t row_count, const idx_t num_cols) const {
+	for (idx_t row = 0; row < MinValue(row_count, result_position); row++) {
+		if (!column_counts[row].is_comment && column_counts[row].number_of_columns != num_cols) {
+			return false;
+		}
+	}
+	return true;
+}
+
 idx_t ColumnCountResult::GetMostFrequentColumnCount() const {
 	if (rows_per_column_count.empty()) {
 		return 1;
@@ -117,9 +126,10 @@ void ColumnCountResult::QuotedNewLine(ColumnCountResult &result) {
 ColumnCountScanner::ColumnCountScanner(shared_ptr<CSVBufferManager> buffer_manager,
                                        const shared_ptr<CSVStateMachine> &state_machine,
                                        shared_ptr<CSVErrorHandler> error_handler_p, idx_t result_size_p,
-                                       CSVIterator iterator)
+                                       CSVIterator iterator, const SkippedLines &skipped_lines_p)
     : BaseScanner(std::move(buffer_manager), state_machine, std::move(error_handler_p), true, nullptr, iterator),
-      result(states, *state_machine, result_size_p, *error_handler), column_count(1), result_size(result_size_p) {
+      skipped_lines(skipped_lines_p), result(states, *state_machine, result_size_p, *error_handler), column_count(1),
+      result_size(result_size_p) {
 	sniffing = true;
 	idx_t actual_size = 0;
 	if (cur_buffer_handle) {
@@ -129,6 +139,21 @@ ColumnCountScanner::ColumnCountScanner(shared_ptr<CSVBufferManager> buffer_manag
 	result.last_position = {iterator.pos.buffer_idx, iterator.pos.buffer_pos, actual_size};
 	result.current_buffer_size = actual_size;
 	result.cur_buffer_idx = iterator.pos.buffer_idx;
+}
+
+bool ColumnCountScanner::ChunkHoldsQuote() const {
+	const auto quote = state_machine->state_machine_options.quote.GetValue();
+	for (auto pos = skipped_lines.end; pos.buffer_idx <= iterator.pos.buffer_idx; pos = {pos.buffer_idx + 1, 0}) {
+		const auto buffer = buffer_manager->GetBuffer(pos.buffer_idx);
+		if (!buffer) {
+			break;
+		}
+		const auto end = pos.buffer_idx == iterator.pos.buffer_idx ? iterator.pos.buffer_pos : buffer->actual_size;
+		if (memchr(buffer->Ptr() + pos.buffer_pos, quote, end - pos.buffer_pos) != nullptr) {
+			return true;
+		}
+	}
+	return false;
 }
 
 unique_ptr<StringValueScanner> ColumnCountScanner::UpgradeToStringValueScanner() {

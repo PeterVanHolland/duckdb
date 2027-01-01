@@ -487,13 +487,26 @@ void CSVSniffer::DetectTypes() {
 
 		// Count the number of varchar columns
 		idx_t varchar_cols = 0;
+		// Whether the first row can be a header, so no value of it has the type of the rows below it
+		bool has_header = start_idx_detection == 1;
 		for (idx_t col = 0; col < info_sql_types_candidates.size(); col++) {
 			auto &col_type_candidates = info_sql_types_candidates[col];
 			// check the number of varchar columns
 			const auto &col_type = col_type_candidates.back();
 			if (col_type == LogicalType::VARCHAR) {
 				varchar_cols++;
+			} else if (has_header && col < data_chunk.ColumnCount()) {
+				const auto &first_value = FlatVector::GetData<string_t>(data_chunk.data[col])[0];
+				// A value such as 12' is a number with a mark and no name
+				has_header =
+				    !CanYouCastIt(buffer_manager->context, first_value, col_type,
+				                  sniffing_state_machine.dialect_options, FlatVector::IsNull(data_chunk.data[col], 0),
+				                  options.decimal_separator[0], options.thousands_separator) &&
+				    first_value.GetString().find_first_of("'\"") == string::npos;
 			}
+		}
+		if (best_candidate && candidate_cc->needs_header && !has_header) {
+			continue;
 		}
 
 		// it's good if the dialect creates more non-varchar columns

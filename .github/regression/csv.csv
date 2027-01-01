@@ -1,6 +1,7 @@
 benchmark/csv/sniffer.benchmark
 benchmark/csv/read.benchmark
 benchmark/csv/small_csv.benchmark
+benchmark/csv/skip_rows.benchmark
 benchmark/csv/null_padding.benchmark
 benchmark/csv/projection_pushdown.benchmark
 benchmark/csv/1_byte_values.benchmark
