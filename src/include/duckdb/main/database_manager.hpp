@@ -17,6 +17,8 @@
 #include "duckdb/common/checked_integer.hpp"
 #include "duckdb/common/enums/on_entry_not_found.hpp"
 
+#include <functional>
+
 namespace duckdb {
 class AttachedDatabase;
 class Catalog;
@@ -28,6 +30,28 @@ class ResourceDeleter;
 class TaskScheduler;
 struct AttachOptions;
 struct AlterInfo;
+
+//! A database with the name captured for a catalog listing
+struct ListedDatabase {
+	shared_ptr<AttachedDatabase> database;
+	Identifier name;
+};
+
+//! Database names captured for one catalog listing
+class ListedDatabaseNames {
+public:
+	//! Takes the captured databases and orders them by name
+	DUCKDB_API void SetDatabases(vector<ListedDatabase> unordered_databases);
+	const vector<ListedDatabase> &GetDatabases() const {
+		return databases;
+	}
+	//! The captured name of a catalog. Entries arrive in database order, so the search starts at the last match
+	DUCKDB_API const Identifier &GetName(const Catalog &catalog);
+
+private:
+	vector<ListedDatabase> databases;
+	idx_t position = 0;
+};
 
 //! The DatabaseManager is a class that sits at the root of all attached databases
 class DatabaseManager {
@@ -56,8 +80,10 @@ public:
 	optional_ptr<AttachedDatabase> GetDatabaseOfPlan(ClientContext &context, const Identifier &name,
 	                                                 optional_idx plan_oid, bool &bind_again);
 	shared_ptr<AttachedDatabase> GetDatabase(const Identifier &name);
-	//! Use the databases of a catalog listing in the transaction, see MetaTransaction::UseListedDatabases
-	void UseListedDatabases(ClientContext &context, vector<shared_ptr<AttachedDatabase>> &databases);
+	//! Captures the visible databases and their names for a catalog listing and uses them in the transaction, see
+	//! MetaTransaction::UseListedDatabases. `filter` runs without the lock. A rename of a kept database restarts
+	vector<ListedDatabase> UseListedDatabases(ClientContext &context,
+	                                          const std::function<void(vector<ListedDatabase> &)> &filter = nullptr);
 	//! Attach a new database
 	shared_ptr<AttachedDatabase> AttachDatabase(ClientContext &context, AttachInfo &info, AttachOptions &options);
 
@@ -141,8 +167,11 @@ public:
 	bool IsAttachedDatabaseFile(ClientContext &context, const string &path);
 
 	shared_ptr<AttachedDatabase> GetDatabaseInternal(const lock_guard<mutex> &, const Identifier &name);
+	vector<shared_ptr<AttachedDatabase>> GetDatabasesInternal(const lock_guard<mutex> &, ClientContext &context,
+	                                                          const optional_idx max_db_count);
 
 private:
+	vector<ListedDatabase> GetListedDatabases(ClientContext &context);
 	optional_ptr<AttachedDatabase> FinalizeAttach(ClientContext &context, AttachInfo &info,
 	                                              shared_ptr<AttachedDatabase> database);
 

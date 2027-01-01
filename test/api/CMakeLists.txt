@@ -36,6 +36,7 @@ set(TEST_API_OBJECTS
     test_inherit_transaction.cpp
     test_shared_transaction_chaos.cpp
     test_shared_transaction_concurrency.cpp
+    test_listing_database_names.cpp
     test_connect_prepare.cpp
     test_nested_schema_capability.cpp
     test_nested_schema_plan_serialization.cpp

@@ -15,6 +15,7 @@
 #include "duckdb/catalog/entry_scan_filters.hpp"
 #include "duckdb/function/function.hpp"
 #include "duckdb/function/table_function_decl.hpp"
+#include "duckdb/main/database_manager.hpp"
 
 namespace duckdb {
 
@@ -68,9 +69,11 @@ public:
 	CreateBindData(const vector<Identifier> &names, const vector<LogicalType> &return_types,
 	               const SystemCatalogIdentityColumns &columns = SystemCatalogIdentityColumns());
 	//! Init helper: the schemas that satisfy the pushed-down catalog and schema filters, in Catalog::GetAllSchemas
-	//! order. Without such filters this is exactly Catalog::GetAllSchemas(context).
+	//! order, with the captured database names. Without such filters this is exactly
+	//! Catalog::GetAllSchemas(context, database_names).
 	static vector<reference<SchemaCatalogEntry>> GetSchemas(ClientContext &context, TableFunctionInitInput &input,
-	                                                        SystemCatalogScannerStats &stats);
+	                                                        SystemCatalogScannerStats &stats,
+	                                                        ListedDatabaseNames &database_names);
 	//! Init helper: the pushed-down entry filters of this scan; empty without scanner bind data or filters.
 	static EntryScanFilters GetEntryFilters(TableFunctionInitInput &input);
 	//! Init helper: the entries of `type` in one schema that satisfy `filters`, in the order the schema returns them.
@@ -82,7 +85,8 @@ public:
 	//! is exactly Scan(type) over those schemas. A function calls either GetSchemas or GetEntries, not both: the
 	//! catalog and schema counters are incremented by the schema enumeration.
 	static vector<reference<CatalogEntry>> GetEntries(ClientContext &context, TableFunctionInitInput &input,
-	                                                  CatalogType type, SystemCatalogScannerStats &stats);
+	                                                  CatalogType type, SystemCatalogScannerStats &stats,
+	                                                  ListedDatabaseNames &database_names);
 	//! get_metrics helper: writes the counters into input.operator_metrics via AddExtraInfo.
 	static void ReportMetrics(TableFunctionGetMetricsInput &input, const SystemCatalogScannerStats &stats);
 	//! Enables filter pushdown on the identity columns only, for filters that cannot throw. get_metrics is per

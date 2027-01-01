@@ -32,6 +32,17 @@ SELECT * FROM hidden_db.main.tbl
 ----
 42
 
+# the listings skip its table and its schema
+query I
+SELECT count(*) FROM duckdb_tables() WHERE table_name = 'tbl'
+----
+0
+
+query I
+SELECT count(*) FROM duckdb_schemas() WHERE database_name = 'hidden_db'
+----
+0
+
 # a missing table is not suggested from the hidden database
 statement error
 SELECT * FROM tbl

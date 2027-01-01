@@ -150,32 +150,37 @@ ScanFilters CollectFilters(TableFunctionInitInput &input, const SystemCatalogSca
 }
 
 vector<reference<SchemaCatalogEntry>> GetSchemasWithFilters(ClientContext &context, const ScanFilters &filters,
-                                                            SystemCatalogScannerStats &stats) {
+                                                            SystemCatalogScannerStats &stats,
+                                                            ListedDatabaseNames &database_names) {
 	if (!filters.HasSchemaLevelFilters()) {
-		return Catalog::GetAllSchemas(context);
+		return Catalog::GetAllSchemas(context, database_names);
 	}
 
 	vector<reference<SchemaCatalogEntry>> result;
 	auto &db_manager = DatabaseManager::Get(context);
-	vector<shared_ptr<AttachedDatabase>> databases;
-	for (auto &database : db_manager.GetDatabases(context)) {
-		if (database->GetVisibility() == AttachVisibility::HIDDEN) {
-			continue; // same skip as Catalog::GetAllSchemas
-		}
-		auto &catalog = database->GetCatalog();
-		stats.catalogs_total++;
-		if (!SchemaScanFilters::Satisfies(context, filters.database_name, Value(catalog.GetName())) ||
-		    !SchemaScanFilters::Satisfies(context, filters.database_oid,
-		                                  Value::BIGINT(NumericCast<int64_t>(catalog.GetOid())))) {
-			continue;
-		}
-		stats.catalogs_scanned++;
-		databases.push_back(std::move(database));
-	}
+	idx_t catalogs_total = 0;
 	// keep the databases alive until the end of the transaction, the returned schemas reference them
-	db_manager.UseListedDatabases(context, databases);
-	for (auto &database : databases) {
-		auto &catalog = database->GetCatalog();
+	auto databases = db_manager.UseListedDatabases(context, [&](vector<ListedDatabase> &listed_databases) {
+		catalogs_total = listed_databases.size();
+		vector<ListedDatabase> accepted_databases;
+		for (auto &database : listed_databases) {
+			auto &catalog = database.database->GetCatalog();
+			if (SchemaScanFilters::Satisfies(context, filters.database_name, Value(database.name)) &&
+			    SchemaScanFilters::Satisfies(context, filters.database_oid,
+			                                 Value::BIGINT(NumericCast<int64_t>(catalog.GetOid())))) {
+				accepted_databases.push_back(std::move(database));
+			}
+		}
+		listed_databases = std::move(accepted_databases);
+	});
+	stats.catalogs_total += catalogs_total;
+	stats.catalogs_scanned += databases.size();
+
+	// same order as Catalog::GetAllSchemas
+	database_names.SetDatabases(std::move(databases));
+	for (auto &database : database_names.GetDatabases()) {
+		auto &catalog = database.database->GetCatalog();
+		auto schema_count = result.size();
 		for (auto &schema : catalog.GetSchemasForScan(context, filters.schema)) {
 			stats.schemas_total++;
 			// the catalog may return schemas the filters reject
@@ -185,20 +190,11 @@ vector<reference<SchemaCatalogEntry>> GetSchemasWithFilters(ClientContext &conte
 			stats.schemas_scanned++;
 			result.push_back(schema);
 		}
+		std::sort(result.begin() + NumericCast<int64_t>(schema_count), result.end(),
+		          [](reference<SchemaCatalogEntry> left, reference<SchemaCatalogEntry> right) {
+			          return left.get().name < right.get().name;
+		          });
 	}
-
-	// same order as Catalog::GetAllSchemas
-	std::sort(result.begin(), result.end(), [](reference<SchemaCatalogEntry> l, reference<SchemaCatalogEntry> r) {
-		auto &left = l.get();
-		auto &right = r.get();
-		if (left.catalog.GetName() < right.catalog.GetName()) {
-			return true;
-		}
-		if (left.catalog.GetName() == right.catalog.GetName()) {
-			return left.name < right.name;
-		}
-		return false;
-	});
 	return result;
 }
 
@@ -206,12 +202,13 @@ vector<reference<SchemaCatalogEntry>> GetSchemasWithFilters(ClientContext &conte
 
 vector<reference<SchemaCatalogEntry>> SystemCatalogScanner::GetSchemas(ClientContext &context,
                                                                        TableFunctionInitInput &input,
-                                                                       SystemCatalogScannerStats &stats) {
+                                                                       SystemCatalogScannerStats &stats,
+                                                                       ListedDatabaseNames &database_names) {
 	if (!input.bind_data) {
-		return Catalog::GetAllSchemas(context);
+		return Catalog::GetAllSchemas(context, database_names);
 	}
 	auto &data = input.bind_data->Cast<SystemCatalogScannerData>();
-	return GetSchemasWithFilters(context, CollectFilters(input, data), stats);
+	return GetSchemasWithFilters(context, CollectFilters(input, data), stats, database_names);
 }
 
 EntryScanFilters SystemCatalogScanner::GetEntryFilters(TableFunctionInitInput &input) {
@@ -241,17 +238,18 @@ vector<reference<CatalogEntry>> SystemCatalogScanner::GetSchemaEntries(ClientCon
 }
 
 vector<reference<CatalogEntry>> SystemCatalogScanner::GetEntries(ClientContext &context, TableFunctionInitInput &input,
-                                                                 CatalogType type, SystemCatalogScannerStats &stats) {
+                                                                 CatalogType type, SystemCatalogScannerStats &stats,
+                                                                 ListedDatabaseNames &database_names) {
 	vector<reference<CatalogEntry>> result;
 	if (!input.bind_data) {
-		for (auto &schema : Catalog::GetAllSchemas(context)) {
+		for (auto &schema : Catalog::GetAllSchemas(context, database_names)) {
 			schema.get().Scan(context, type, [&](CatalogEntry &entry) { result.push_back(entry); });
 		}
 		return result;
 	}
 	auto &data = input.bind_data->Cast<SystemCatalogScannerData>();
 	auto filters = CollectFilters(input, data);
-	for (auto &schema : GetSchemasWithFilters(context, filters, stats)) {
+	for (auto &schema : GetSchemasWithFilters(context, filters, stats, database_names)) {
 		auto entries = GetSchemaEntries(context, schema.get(), type, filters.entry, stats);
 		result.insert(result.end(), entries.begin(), entries.end());
 	}

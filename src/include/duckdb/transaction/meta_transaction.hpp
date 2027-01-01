@@ -23,6 +23,7 @@ namespace duckdb {
 class AttachedDatabase;
 class ClientContext;
 class DatabaseInstance;
+struct ListedDatabase;
 class SecretManager;
 class SecretStorage;
 struct DatabaseModificationType;
@@ -125,7 +126,7 @@ public:
 	AttachedDatabase &UseDatabase(shared_ptr<AttachedDatabase> &database);
 	//! Use the databases of a catalog listing, throws if a listed name refers to another database of the transaction.
 	//! The caller holds the lock of the database manager
-	void UseListedDatabases(vector<shared_ptr<AttachedDatabase>> &databases);
+	void UseListedDatabases(vector<ListedDatabase> &databases);
 	void DetachDatabase(AttachedDatabase &database);
 
 private:

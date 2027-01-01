@@ -23,6 +23,7 @@ struct DuckDBTablesData : public GlobalTableFunctionState {
 	vector<reference<CatalogEntry>> entries;
 	idx_t offset;
 	SystemCatalogScannerStats stats;
+	ListedDatabaseNames database_names;
 };
 
 static unique_ptr<FunctionData> DuckDBTablesBind(ClientContext &context, TableFunctionBindInput &input,
@@ -85,7 +86,8 @@ unique_ptr<GlobalTableFunctionState> DuckDBTablesInit(ClientContext &context, Ta
 	auto result = make_uniq<DuckDBTablesData>();
 
 	// collect the tables that survive the pushed-down filters
-	result->entries = SystemCatalogScanner::GetEntries(context, input, CatalogType::TABLE_ENTRY, result->stats);
+	result->entries = SystemCatalogScanner::GetEntries(context, input, CatalogType::TABLE_ENTRY, result->stats,
+	                                                   result->database_names);
 	return std::move(result);
 }
 
@@ -151,7 +153,7 @@ void DuckDBTablesFunction(ClientContext &context, TableFunctionInput &data_p, Da
 		auto &table = entry.Cast<TableCatalogEntry>();
 		auto storage_info = table.GetStorageInfo(context);
 
-		database_name.Append(Value(table.catalog.GetName()));
+		database_name.Append(Value(data.database_names.GetName(table.catalog)));
 		database_oid.Append(Value::BIGINT(NumericCast<int64_t>(table.catalog.GetOid())));
 		schema_name.Append(Value(table.schema.name));
 		schema_oid.Append(Value::BIGINT(NumericCast<int64_t>(table.schema.oid)));

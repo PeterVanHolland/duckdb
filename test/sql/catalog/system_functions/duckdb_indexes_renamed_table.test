@@ -1,0 +1,65 @@
+# name: test/sql/catalog/system_functions/duckdb_indexes_renamed_table.test
+# description: The index listing of a transaction whose table another connection renamed behind a dropped index
+# group: [system_functions]
+
+statement ok
+CREATE TABLE t AS SELECT 1 AS i
+
+statement ok
+CREATE INDEX idx ON t(i)
+
+statement ok con1
+BEGIN
+
+query I con1
+SELECT i FROM t
+----
+1
+
+statement ok con2
+DROP INDEX idx
+
+statement ok con2
+ALTER TABLE t RENAME TO t2
+
+# the transaction still has the index, whose table it does not find under the new name
+statement error con1
+SELECT index_name, table_name FROM duckdb_indexes()
+----
+Table with name t2 does not exist
+
+statement ok con1
+ROLLBACK
+
+# a view of the transaction has the new name of the table
+
+statement ok
+CREATE INDEX idx ON t2(i)
+
+statement ok
+CREATE VIEW t3 AS SELECT 1 AS i
+
+statement ok con1
+BEGIN
+
+query I con1
+SELECT i FROM t2
+----
+1
+
+statement ok con2
+DROP VIEW t3
+
+statement ok con2
+DROP INDEX idx
+
+statement ok con2
+ALTER TABLE t2 RENAME TO t3
+
+statement error con1
+SELECT index_name, table_name FROM duckdb_indexes()
+----
+t3 is not an table
+
+statement ok con1
+ROLLBACK

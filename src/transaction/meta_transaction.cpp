@@ -7,6 +7,7 @@
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/client_data.hpp"
 #include "duckdb/main/database.hpp"
+#include "duckdb/main/database_manager.hpp"
 #include "duckdb/transaction/transaction_manager.hpp"
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/main/secret/secret_storage.hpp"
@@ -287,12 +288,13 @@ AttachedDatabase &MetaTransaction::UseDatabase(shared_ptr<AttachedDatabase> &dat
 	return UseDatabaseInternal(database);
 }
 
-void MetaTransaction::UseListedDatabases(vector<shared_ptr<AttachedDatabase>> &databases) {
+void MetaTransaction::UseListedDatabases(vector<ListedDatabase> &databases) {
 	lock_guard<mutex> guard(referenced_database_lock);
 	identifier_map_t<optional_ptr<AttachedDatabase>> renamed_databases;
 	bool has_renamed_databases = false;
-	for (auto &database : databases) {
-		auto &name = database->GetName();
+	for (auto &listed : databases) {
+		auto &database = listed.database;
+		auto &name = listed.name;
 		optional_ptr<AttachedDatabase> named;
 		auto used_entry = used_databases.find(name);
 		if (used_entry != used_databases.end()) {

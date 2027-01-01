@@ -9,6 +9,7 @@
 #include "duckdb/common/exception.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/client_data.hpp"
+#include "duckdb/main/database_manager.hpp"
 #include "duckdb/function/table_function_input.hpp"
 
 namespace duckdb {
@@ -20,6 +21,7 @@ struct DuckDBCoordinateSystemsData : public GlobalTableFunctionState {
 	vector<reference<CoordinateSystemCatalogEntry>> entries;
 	idx_t offset;
 	unordered_set<int64_t> oids;
+	ListedDatabaseNames database_names;
 };
 
 static unique_ptr<FunctionData> DuckDBCoordinateSystemsBind(ClientContext &context, TableFunctionBindInput &input,
@@ -61,7 +63,7 @@ static unique_ptr<FunctionData> DuckDBCoordinateSystemsBind(ClientContext &conte
 static unique_ptr<GlobalTableFunctionState> DuckDBCoordinateSystemsInit(ClientContext &context,
                                                                         TableFunctionInitInput &input) {
 	auto result = make_uniq<DuckDBCoordinateSystemsData>();
-	auto schemas = Catalog::GetAllSchemas(context);
+	auto schemas = Catalog::GetAllSchemas(context, result->database_names);
 	for (auto &schema : schemas) {
 		schema.get().Scan(context, CatalogType::COORDINATE_SYSTEM_ENTRY, [&](CatalogEntry &entry) {
 			result->entries.push_back(entry.Cast<CoordinateSystemCatalogEntry>());
@@ -104,7 +106,7 @@ static void DuckDBCoordinateSystemsFunction(ClientContext &context, TableFunctio
 	while (data.offset < data.entries.size() && count < STANDARD_VECTOR_SIZE) {
 		auto &crs_entry = data.entries[data.offset++].get();
 
-		database_name.Append(Value(crs_entry.catalog.GetName()));
+		database_name.Append(Value(data.database_names.GetName(crs_entry.catalog)));
 		database_oid.Append(Value::BIGINT(NumericCast<int64_t>(crs_entry.catalog.GetOid())));
 		schema_name.Append(Value(crs_entry.schema.name));
 		schema_oid.Append(Value::BIGINT(NumericCast<int64_t>(crs_entry.schema.oid)));

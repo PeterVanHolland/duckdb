@@ -1623,34 +1623,27 @@ vector<reference<SchemaCatalogEntry>> Catalog::GetSchemas(ClientContext &context
 }
 
 vector<reference<SchemaCatalogEntry>> Catalog::GetAllSchemas(ClientContext &context) {
+	ListedDatabaseNames database_names;
+	return GetAllSchemas(context, database_names);
+}
+
+vector<reference<SchemaCatalogEntry>> Catalog::GetAllSchemas(ClientContext &context,
+                                                             ListedDatabaseNames &database_names) {
 	vector<reference<SchemaCatalogEntry>> result;
 
 	auto &db_manager = DatabaseManager::Get(context);
-	vector<shared_ptr<AttachedDatabase>> databases;
-	for (auto &database : db_manager.GetDatabases(context)) {
-		if (database->GetVisibility() != AttachVisibility::HIDDEN) {
-			databases.push_back(std::move(database));
-		}
-	}
 	// keep the databases alive until the end of the transaction, the returned schemas reference them
-	db_manager.UseListedDatabases(context, databases);
-	for (auto &database : databases) {
-		auto &catalog = database->GetCatalog();
+	database_names.SetDatabases(db_manager.UseListedDatabases(context));
+	// the schemas are ordered by the name of their database and then by their own
+	for (auto &database : database_names.GetDatabases()) {
+		auto &catalog = database.database->GetCatalog();
 		auto new_schemas = catalog.GetSchemas(context);
+		sort(new_schemas.begin(), new_schemas.end(),
+		     [](reference<SchemaCatalogEntry> left, reference<SchemaCatalogEntry> right) {
+			     return left.get().name < right.get().name;
+		     });
 		result.insert(result.end(), new_schemas.begin(), new_schemas.end());
 	}
-	sort(result.begin(), result.end(),
-	     [&](reference<SchemaCatalogEntry> left_p, reference<SchemaCatalogEntry> right_p) {
-		     auto &left = left_p.get();
-		     auto &right = right_p.get();
-		     if (left.catalog.GetName() < right.catalog.GetName()) {
-			     return true;
-		     }
-		     if (left.catalog.GetName() == right.catalog.GetName()) {
-			     return left.name < right.name;
-		     }
-		     return false;
-	     });
 
 	return result;
 }

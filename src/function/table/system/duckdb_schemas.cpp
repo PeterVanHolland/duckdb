@@ -18,6 +18,7 @@ struct DuckDBSchemasData : public GlobalTableFunctionState {
 	vector<reference<SchemaCatalogEntry>> entries;
 	idx_t offset;
 	SystemCatalogScannerStats stats;
+	ListedDatabaseNames database_names;
 };
 
 static unique_ptr<FunctionData> DuckDBSchemasBind(ClientContext &context, TableFunctionBindInput &input,
@@ -62,7 +63,7 @@ unique_ptr<GlobalTableFunctionState> DuckDBSchemasInit(ClientContext &context, T
 	auto result = make_uniq<DuckDBSchemasData>();
 
 	// collect the schemas that survive the pushed-down filters
-	result->entries = SystemCatalogScanner::GetSchemas(context, input, result->stats);
+	result->entries = SystemCatalogScanner::GetSchemas(context, input, result->stats, result->database_names);
 
 	return std::move(result);
 }
@@ -102,7 +103,7 @@ void DuckDBSchemasFunction(ClientContext &context, TableFunctionInput &data_p, D
 		auto &entry = data.entries[data.offset].get();
 
 		oid.Append(Value::BIGINT(NumericCast<int64_t>(entry.oid)));
-		database_name.Append(Value(entry.catalog.GetName()));
+		database_name.Append(Value(data.database_names.GetName(entry.catalog)));
 		database_oid.Append(Value::BIGINT(NumericCast<int64_t>(entry.catalog.GetOid())));
 		schema_name.Append(Value(entry.name));
 		comment.Append(Value(entry.comment));

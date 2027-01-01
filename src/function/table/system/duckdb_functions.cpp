@@ -36,6 +36,7 @@ struct DuckDBFunctionsData : public GlobalTableFunctionState {
 	//! The offset, published once per chunk (for progress)
 	atomic<idx_t> progress_offset {0};
 	SystemCatalogScannerStats stats;
+	ListedDatabaseNames database_names;
 };
 
 static unique_ptr<FunctionData> DuckDBFunctionsBind(ClientContext &context, TableFunctionBindInput &input,
@@ -118,7 +119,7 @@ unique_ptr<GlobalTableFunctionState> DuckDBFunctionsInit(ClientContext &context,
 
 	// collect the functions of the schemas that survive the pushed-down filters; the schemas are enumerated once and
 	// each is scanned for the four function entry types
-	auto schemas = SystemCatalogScanner::GetSchemas(context, input, result->stats);
+	auto schemas = SystemCatalogScanner::GetSchemas(context, input, result->stats, result->database_names);
 	auto filters = SystemCatalogScanner::GetEntryFilters(input);
 	for (auto &schema : schemas) {
 		for (auto type : {CatalogType::SCALAR_FUNCTION_ENTRY, CatalogType::TABLE_FUNCTION_ENTRY,
@@ -764,8 +765,9 @@ static Value GetAliasOf(StandardEntry &entry) {
 }
 
 template <class T, class OP>
-bool ExtractFunctionData(CatalogEntry &entry, idx_t function_idx, DataChunk &output) {
+bool ExtractFunctionData(CatalogEntry &entry, DuckDBFunctionsData &data, DataChunk &output) {
 	auto &function = entry.Cast<T>();
+	auto function_idx = data.offset_in_entry;
 	vector<LogicalType> parameter_types_vector = OP::GetParameterLogicalTypes(function, function_idx);
 	Value parameter_types_value = OP::GetParameterTypes(function, function_idx);
 	FunctionDescription function_description = GetDescription(function, parameter_types_vector);
@@ -773,7 +775,7 @@ bool ExtractFunctionData(CatalogEntry &entry, idx_t function_idx, DataChunk &out
 	idx_t col = 0;
 
 	// database_name, LogicalType::VARCHAR
-	output.data[col++].Append(Value(function.schema.catalog.GetName()));
+	output.data[col++].Append(Value(data.database_names.GetName(function.schema.catalog)));
 
 	// database_oid, BIGINT
 	output.data[col++].Append(Value::BIGINT(NumericCast<int64_t>(function.schema.catalog.GetOid())));
@@ -865,36 +867,29 @@ void DuckDBFunctionsFunction(ClientContext &context, TableFunctionInput &data_p,
 
 		switch (entry.type) {
 		case CatalogType::SCALAR_FUNCTION_ENTRY:
-			finished = ExtractFunctionData<ScalarFunctionCatalogEntry, ScalarFunctionExtractor>(
-			    entry, data.offset_in_entry, output);
+			finished = ExtractFunctionData<ScalarFunctionCatalogEntry, ScalarFunctionExtractor>(entry, data, output);
 			break;
 		case CatalogType::AGGREGATE_FUNCTION_ENTRY:
-			finished = ExtractFunctionData<AggregateFunctionCatalogEntry, AggregateFunctionExtractor>(
-			    entry, data.offset_in_entry, output);
+			finished =
+			    ExtractFunctionData<AggregateFunctionCatalogEntry, AggregateFunctionExtractor>(entry, data, output);
 			break;
 		case CatalogType::TABLE_MACRO_ENTRY:
-			finished =
-			    ExtractFunctionData<TableMacroCatalogEntry, TableMacroExtractor>(entry, data.offset_in_entry, output);
+			finished = ExtractFunctionData<TableMacroCatalogEntry, TableMacroExtractor>(entry, data, output);
 			break;
 		case CatalogType::MACRO_ENTRY:
-			finished =
-			    ExtractFunctionData<ScalarMacroCatalogEntry, MacroExtractor>(entry, data.offset_in_entry, output);
+			finished = ExtractFunctionData<ScalarMacroCatalogEntry, MacroExtractor>(entry, data, output);
 			break;
 		case CatalogType::TABLE_FUNCTION_ENTRY:
-			finished = ExtractFunctionData<TableFunctionCatalogEntry, TableFunctionExtractor>(
-			    entry, data.offset_in_entry, output);
+			finished = ExtractFunctionData<TableFunctionCatalogEntry, TableFunctionExtractor>(entry, data, output);
 			break;
 		case CatalogType::PRAGMA_FUNCTION_ENTRY:
-			finished = ExtractFunctionData<PragmaFunctionCatalogEntry, PragmaFunctionExtractor>(
-			    entry, data.offset_in_entry, output);
+			finished = ExtractFunctionData<PragmaFunctionCatalogEntry, PragmaFunctionExtractor>(entry, data, output);
 			break;
 		case CatalogType::WINDOW_FUNCTION_ENTRY:
-			finished = ExtractFunctionData<WindowFunctionCatalogEntry, WindowFunctionExtractor>(
-			    entry, data.offset_in_entry, output);
+			finished = ExtractFunctionData<WindowFunctionCatalogEntry, WindowFunctionExtractor>(entry, data, output);
 			break;
 		case CatalogType::COPY_FUNCTION_ENTRY:
-			finished = ExtractFunctionData<CopyFunctionCatalogEntry, CopyFunctionExtractor>(entry, data.offset_in_entry,
-			                                                                                output);
+			finished = ExtractFunctionData<CopyFunctionCatalogEntry, CopyFunctionExtractor>(entry, data, output);
 			break;
 		default:
 			throw InternalException("FIXME: unrecognized function type in duckdb_functions");
