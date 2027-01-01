@@ -138,6 +138,19 @@ AdaptiveSnifferResult CSVSniffer::MinimalSniff() {
 	auto names = DetectHeaderInternal(buffer_manager->context, potential_header, *state_machine, set_columns,
 	                                  best_sql_types_candidates_per_column_idx, options, file_options, *error_handler);
 
+	// The rows were read from the first line on, so only the lines in front of them can be skipped
+	idx_t first_row = 0;
+	while (first_row + 1 < sniffed_column_counts.result_position && sniffed_column_counts[first_row].is_comment) {
+		first_row++;
+	}
+	auto &dialect_options = options.dialect_options;
+	idx_t lines_to_skip = sniffed_column_counts[first_row].empty_lines;
+	if (state_machine->dialect_options.header.GetValue() && !dialect_options.header.GetValue()) {
+		// The scan skips a header only when the first file has one
+		lines_to_skip++;
+	}
+	dialect_options.skip_rows.Set(MinValue(dialect_options.skip_rows.GetValue(), lines_to_skip), false);
+
 	for (idx_t column_idx = 0; column_idx < best_sql_types_candidates_per_column_idx.size(); column_idx++) {
 		LogicalType d_type = best_sql_types_candidates_per_column_idx[column_idx].back();
 		if (best_sql_types_candidates_per_column_idx[column_idx].size() == options.auto_type_candidates.size()) {
