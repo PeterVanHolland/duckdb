@@ -150,6 +150,9 @@ public:
 	vector<OrderByNode> orders;
 
 public:
+	//! Whether this is ORDER BY ALL, which orders by the columns of the result
+	bool IsOrderByAll() const;
+
 	bool Equals(const ResultModifier &other) const override;
 	unique_ptr<ResultModifier> Copy() const override;
 

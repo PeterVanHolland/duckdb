@@ -58,6 +58,13 @@ public:
 	static void
 	EnumerateQueryNodeModifiers(QueryNode &node,
 	                            const std::function<void(unique_ptr<ParsedExpression> &child)> &expr_callback);
+	//! Visit the entries of ORDER BY, LIMIT BY and DISTINCT ON, but not ORDER BY ALL
+	static void EnumerateOrderTargets(const QueryNode &node,
+	                                  const std::function<void(const ParsedExpression &target)> &callback);
+	//! Visit the expressions of a SELECT itself, without those of its FROM clause and its modifiers
+	static void
+	EnumerateSelectNodeExpressions(SelectNode &node,
+	                               const std::function<void(unique_ptr<ParsedExpression> &child)> &expr_callback);
 
 	static void VisitExpressionClass(const ParsedExpression &expr, ExpressionClass expr_class,
 	                                 const std::function<void(const ParsedExpression &child)> &callback);

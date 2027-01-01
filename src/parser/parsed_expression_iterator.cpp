@@ -84,6 +84,48 @@ void ParsedExpressionIterator::EnumerateQueryNodeModifiers(
 	}
 }
 
+void ParsedExpressionIterator::EnumerateOrderTargets(
+    const QueryNode &node, const std::function<void(const ParsedExpression &target)> &callback) {
+	for (auto &modifier : node.modifiers) {
+		if (modifier->type == ResultModifierType::ORDER_MODIFIER) {
+			auto &order_modifier = modifier->Cast<OrderModifier>();
+			if (order_modifier.IsOrderByAll()) {
+				continue;
+			}
+			for (auto &order : order_modifier.orders) {
+				callback(*order.expression);
+			}
+		} else if (modifier->type == ResultModifierType::LIMIT_BY_MODIFIER) {
+			for (auto &target : modifier->Cast<LimitByModifier>().targets) {
+				callback(*target);
+			}
+		} else if (modifier->type == ResultModifierType::DISTINCT_MODIFIER) {
+			for (auto &target : modifier->Cast<DistinctModifier>().distinct_on_targets) {
+				callback(*target);
+			}
+		}
+	}
+}
+
+void ParsedExpressionIterator::EnumerateSelectNodeExpressions(
+    SelectNode &node, const std::function<void(unique_ptr<ParsedExpression> &child)> &expr_callback) {
+	for (idx_t i = 0; i < node.select_list.size(); i++) {
+		expr_callback(node.select_list[i]);
+	}
+	for (idx_t i = 0; i < node.groups.group_expressions.size(); i++) {
+		expr_callback(node.groups.group_expressions[i]);
+	}
+	if (node.where_clause) {
+		expr_callback(node.where_clause);
+	}
+	if (node.having) {
+		expr_callback(node.having);
+	}
+	if (node.qualify) {
+		expr_callback(node.qualify);
+	}
+}
+
 namespace {
 
 struct QueryExpressionIterator {
@@ -220,22 +262,7 @@ void QueryExpressionIterator::Visit(QueryNode &node) {
 	}
 	case QueryNodeType::SELECT_NODE: {
 		auto &sel_node = node.Cast<SelectNode>();
-		for (idx_t i = 0; i < sel_node.select_list.size(); i++) {
-			expr_callback(sel_node.select_list[i]);
-		}
-		for (idx_t i = 0; i < sel_node.groups.group_expressions.size(); i++) {
-			expr_callback(sel_node.groups.group_expressions[i]);
-		}
-		if (sel_node.where_clause) {
-			expr_callback(sel_node.where_clause);
-		}
-		if (sel_node.having) {
-			expr_callback(sel_node.having);
-		}
-		if (sel_node.qualify) {
-			expr_callback(sel_node.qualify);
-		}
-
+		ParsedExpressionIterator::EnumerateSelectNodeExpressions(sel_node, expr_callback);
 		if (sel_node.from_table) {
 			Visit(*sel_node.from_table);
 		}

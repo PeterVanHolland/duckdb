@@ -1,0 +1,275 @@
+# name: test/sql/catalog/view/view_catalog_alias_names.test
+# description: Test that the columns of a view are named like those of its query when the query names the catalog of the view
+# group: [view]
+
+statement ok
+ATTACH '{TEST_DIR}/view_catalog_alias_names.db' AS db1;
+
+statement ok
+CREATE TABLE db1.t AS FROM (VALUES (1, 10), (2, 20), (3, 30)) t(id, v);
+
+statement ok
+CREATE MACRO db1.plus(a) AS a + 1;
+
+statement ok
+CREATE VIEW db1.names AS
+SELECT db1.t.id, db1.t.v + 1, v + 1, db1.plus(v), sum(db1.t.v) OVER (), (SELECT max(db1.t.v) FROM db1.t)
+FROM db1.t;
+
+query I
+SELECT column_name FROM (DESCRIBE FROM db1.names);
+----
+id
+(db1.t.v + 1)
+(v + 1)
+db1.plus(v)
+sum(db1.t.v) OVER ()
+(SELECT max(db1.t.v) FROM db1.t)
+
+# joins by name find the column
+statement ok
+CREATE VIEW db1.present AS SELECT db1.t.id, db1.t.v + 1 FROM db1.t;
+
+statement ok
+CREATE TABLE db1.snapshot AS SELECT db1.t.id, db1.t.v + 1 FROM db1.t;
+
+statement ok
+UPDATE db1.t SET v = 99 WHERE id = 2;
+
+query III
+SELECT * FROM db1.present NATURAL JOIN (SELECT *, true AS same FROM db1.snapshot) ORDER BY id;
+----
+1	11	true
+3	31	true
+
+statement ok
+DELETE FROM db1.snapshot WHERE id IN (SELECT id FROM db1.present NATURAL JOIN db1.snapshot);
+
+query II
+FROM db1.snapshot;
+----
+2	21
+
+# the query of a view uses the names of its own subqueries
+statement ok
+CREATE VIEW db1.nested AS
+WITH c AS (SELECT db1.t.v + 1 FROM db1.t)
+SELECT max("(db1.t.v + 1)") AS cte, (SELECT min(q."(db1.t.v + 1)") FROM (SELECT db1.t.v + 1 FROM db1.t) q) AS subquery,
+       (SELECT q::VARCHAR FROM (SELECT db1.t.v + 1 FROM db1.t WHERE id = 1) q) AS whole_row
+FROM c;
+
+query III
+FROM db1.nested;
+----
+100	11	{'(db1.t.v + 1)': 11}
+
+statement ok
+CREATE VIEW db1.by_name AS SELECT db1.t.v + 1 FROM db1.t UNION ALL BY NAME SELECT 7 AS "(db1.t.v + 1)";
+
+query I
+SELECT "(db1.t.v + 1)" FROM db1.by_name ORDER BY 1;
+----
+7
+11
+31
+100
+
+statement ok
+CREATE VIEW db1.described AS SELECT column_name FROM (DESCRIBE SELECT db1.t.v + 1 FROM db1.t);
+
+query I
+FROM db1.described;
+----
+(db1.t.v + 1)
+
+statement ok
+CREATE VIEW db1.pivoted AS
+FROM (PIVOT db1.t ON id IN (1) USING sum(db1.plus(v)), max(db1.plus(COLUMNS('v'))), min(v) FILTER (db1.plus(COLUMNS('v')) > 0), max(v));
+
+query I
+SELECT column_name FROM (DESCRIBE FROM db1.pivoted);
+----
+1_sum(db1.plus(v))
+1_max(db1.plus(COLUMNS('v')))
+1_min(v) FILTER (WHERE (db1.plus(COLUMNS('v')) > 0))
+1_max(v)
+
+statement ok
+CREATE VIEW db1.pivoted_once AS FROM (PIVOT db1.t ON id IN (1, 3) USING sum(db1.plus(v)));
+
+query I
+SELECT column_name FROM (DESCRIBE FROM db1.pivoted_once);
+----
+1
+3
+
+# the expression is still the one of the GROUP BY, HAVING and ORDER BY clause
+statement ok
+CREATE VIEW db1.grouped AS
+SELECT DISTINCT db1.t.v + 1 FROM db1.t GROUP BY db1.t.v + 1 HAVING db1.t.v + 1 > 11 ORDER BY db1.t.v + 1 DESC;
+
+query I
+SELECT "(db1.t.v + 1)" FROM db1.grouped;
+----
+100
+31
+
+# names that do not come from the expression
+statement ok
+CREATE VIEW db1.named (a) AS
+SELECT db1.t.id + 1, db1.t.v + 1 AS b, COLUMNS('v') + db1.t.id, db1.regexp_full_match(*, 'id') FROM db1.t;
+
+query I
+SELECT column_name FROM (DESCRIBE FROM db1.named);
+----
+a
+b
+v
+id
+
+statement ok
+CREATE VIEW db1.star_as_name AS SELECT db1.t.v + 1, "*" FROM db1.t JOIN (VALUES (1, 2)) o(id, "*") USING (id);
+
+query I
+SELECT column_name FROM (DESCRIBE FROM db1.star_as_name);
+----
+(db1.t.v + 1)
+*
+
+statement ok
+CREATE VIEW db1.text_of_alias AS SELECT alias(db1.t.v + 1), alias(db1.t.v + 1)::VARCHAR FROM db1.t WHERE id = 1;
+
+query II
+FROM db1.text_of_alias;
+----
+(v + 1)	(v + 1)
+
+# the query means another column with that name
+statement ok
+CREATE VIEW db1.ordered AS
+SELECT db1.t.v + 1 FROM db1.t JOIN (VALUES (1, 2), (2, 3), (3, 1)) o(id, "(db1.t.v + 1)") USING (id) ORDER BY "(db1.t.v + 1)";
+
+query I
+SELECT column_name FROM (DESCRIBE FROM db1.ordered);
+----
+(t.v + 1)
+
+query I
+FROM db1.ordered;
+----
+31
+11
+100
+
+statement ok
+CREATE VIEW db1.ordered_by_alias AS
+SELECT db1.t.v + 1 FROM db1.t JOIN (VALUES (1, 2), (2, 3), (3, 1)) alias(id, "(db1.t.v + 1)") USING (id)
+ORDER BY alias."(db1.t.v + 1)";
+
+query I
+FROM db1.ordered_by_alias;
+----
+31
+11
+100
+
+statement ok
+CREATE VIEW db1.ordered_by_columns AS
+SELECT db1.t.v + 1 FROM db1.t JOIN (VALUES (1, 2), (2, 3), (3, 1)) alias(id, "(db1.t.v + 1)") USING (id)
+ORDER BY COLUMNS(['(db1.t.v + 1)']);
+
+query I
+FROM db1.ordered_by_columns;
+----
+31
+11
+100
+
+statement ok
+CREATE VIEW db1.lateral_call AS
+SELECT l.* FROM (SELECT v AS "(db1.t.v + 1)" FROM db1.t), LATERAL (SELECT db1.t.v + 1 FROM db1.t WHERE "(db1.t.v + 1)".abs() = 10) l;
+
+query I rowsort
+FROM db1.lateral_call;
+----
+100
+11
+31
+
+statement ok
+CREATE VIEW db1.lateral_columns AS
+SELECT l.* FROM (SELECT v AS "(db1.t.v + 1)" FROM db1.t) AS alias, LATERAL (SELECT db1.t.v + 1 FROM db1.t WHERE COLUMNS(alias.*) = 10) l;
+
+query I rowsort
+FROM db1.lateral_columns;
+----
+100
+11
+31
+
+statement ok
+CREATE VIEW db1.lateral_list AS
+SELECT l.* FROM (SELECT v AS "(db1.t.v + 1)" FROM db1.t) AS alias, LATERAL (SELECT db1.t.v + 1 FROM db1.t WHERE COLUMNS([name FOR name IN alias.*]) = 10) l;
+
+query I rowsort
+FROM db1.lateral_list;
+----
+100
+11
+31
+
+statement ok
+CREATE VIEW db1.lateral_distinct AS
+SELECT l.* FROM (SELECT 1 AS "(db1.t.v + 1)") AS alias, LATERAL (SELECT DISTINCT ON (COLUMNS(alias.*)) db1.t.v + 1 FROM db1.t ORDER BY ALL) l;
+
+query I
+FROM db1.lateral_distinct;
+----
+11
+
+statement ok
+CREATE VIEW db1.lateral_text AS
+SELECT l.* FROM (SELECT v AS "(db1.t.v + 1)" FROM db1.t), LATERAL (SELECT db1.t.v + 1 FROM db1.t WHERE EXISTS (FROM query('SELECT 1 WHERE "(db1.t.v + 1)" = 10'))) l;
+
+query I rowsort
+FROM db1.lateral_text;
+----
+100
+11
+31
+
+# the second query cannot name its column, so the first one does not do it either
+statement ok
+CREATE VIEW db1.joined AS
+SELECT a.k FROM (SELECT 1 AS k, db1.t.v + 1 FROM db1.t WHERE id = 1) a
+NATURAL JOIN (SELECT 1 AS k, db1.t.v + 1 FROM db1.t JOIN (VALUES (3, 3)) o(id, "(db1.t.v + 1)") USING (id) WHERE "(db1.t.v + 1)" = 3) b;
+
+query I
+SELECT count(*) FROM db1.joined;
+----
+0
+
+statement ok
+DETACH db1;
+
+statement ok
+ATTACH '{TEST_DIR}/view_catalog_alias_names.db' AS db2;
+
+query II
+SELECT id, "(db1.t.v + 1)" FROM db2.present ORDER BY id;
+----
+1	11
+2	100
+3	31
+
+query III
+FROM db2.nested;
+----
+100	11	{'(db1.t.v + 1)': 11}
+
+query I
+FROM db2.ordered;
+----
+31
+11
+100

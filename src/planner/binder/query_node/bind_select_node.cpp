@@ -200,18 +200,14 @@ void Binder::PrepareModifiers(OrderBinder &order_binder, QueryNode &statement, B
 			auto &config = DBConfig::GetConfig(context);
 			D_ASSERT(!order.orders.empty());
 			auto &order_binders = order_binder.GetBinders();
-			if (order.orders.size() == 1 && order.orders[0].expression->GetExpressionType() == ExpressionType::STAR) {
-				auto &star = order.orders[0].expression->Cast<StarExpression>();
-				if (star.ExcludeList().empty() && star.ReplaceList().empty() && !star.Expression()) {
-					// ORDER BY ALL
-					// replace the order list with the all elements in the SELECT list
-					auto order_type = config.ResolveOrder(context, order.orders[0].type);
-					auto null_order = config.ResolveNullOrder(context, order_type, order.orders[0].null_order);
-					auto constant_expr = make_uniq<BoundConstantExpression>(Value("ALL"));
-					bound_order->orders.emplace_back(order_type, null_order, std::move(constant_expr));
-					bound_modifier = std::move(bound_order);
-					break;
-				}
+			if (order.IsOrderByAll()) {
+				// replace the order list with the all elements in the SELECT list
+				auto order_type = config.ResolveOrder(context, order.orders[0].type);
+				auto null_order = config.ResolveNullOrder(context, order_type, order.orders[0].null_order);
+				auto constant_expr = make_uniq<BoundConstantExpression>(Value("ALL"));
+				bound_order->orders.emplace_back(order_type, null_order, std::move(constant_expr));
+				bound_modifier = std::move(bound_order);
+				break;
 			}
 			// Spark Compatibility Mode: when ALL is not reserved, ORDER BY ALL is parsed as a column reference.
 			// If no column named "all" exists, treat as ORDER BY ALL.

@@ -95,10 +95,12 @@ struct RemotePushdownState {
 	bool search_path_initialized = false;
 	vector<reference<Catalog>> remote_catalogs_in_search_path;
 	vector<CatalogSearchEntry> local_catalogs_in_search_path;
-	//! The expressions that were constant-folded
+	//! The expressions that were constant-folded, and the columns that got an alias because a part of them was folded
 	vector<ReplacedPart<ParsedExpression>> folded_expressions;
 	//! The queries that were pushed down on their own, folded expressions can be a part of them
 	vector<ReplacedPart<QueryNode>> replaced_queries;
+	//! The local columns around such queries and the names that they get as an alias when everything is analyzed
+	vector<pair<reference<ParsedExpression>, Identifier>> named_columns;
 };
 
 class RemoteBindAnalyzer {
@@ -199,6 +201,12 @@ private:
 	ExpressionPushdownResult AnalyzeExpression(const ColumnRefExpression &expr);
 	//! Bind and evaluate an expression locally, replacing it with the resulting constant
 	ConstantFoldResult TryConstantFold(unique_ptr<ParsedExpression> &expr);
+	//! Put the expressions back that were folded since there were "fold_start" of them, until RedoFolding is called
+	void UndoFolding(idx_t fold_start);
+	void RedoFolding(idx_t fold_start);
+	//! Rewrite the select list of a query and merge it into the result of its other parts. The columns keep their names
+	//! when a part of them is replaced
+	CatalogPushdownResult RewriteSelectList(SelectNode &node, CatalogPushdownResult result);
 	//! Rewrite a table function argument, keeping it positional if it was not written as name => value
 	CatalogPushdownResult RewriteTableFunctionArgument(unique_ptr<ParsedExpression> &arg);
 
@@ -211,6 +219,7 @@ private:
 	void TrackLocalTable(const TableFunctionRef &ref);
 	void TrackLocalTable(const SubqueryRef &ref);
 
+	//! Empties "statement" if it cannot be pushed down because a column would lose its name
 	void FinishPushdown(unique_ptr<SQLStatement> &statement, CatalogPushdownResult result);
 	void FinishPushdown(unique_ptr<QueryNode> &node, CatalogPushdownResult result);
 	unique_ptr<TableRef> CreateRemoteFunctionRef(CatalogPushdownResult &result, unique_ptr<QueryNode> node);
@@ -225,6 +234,8 @@ private:
 	RemotePushdownState &pushdown_state;
 	//! The query cannot be pushed down because of its tables, so its constants are not folded
 	bool stays_local = false;
+	//! Unset for a subquery in an expression, nobody sees the names of its columns
+	bool returns_names = true;
 	//! Names/aliases of non-remote tables seen in the current FROM scope, used to detect correlated subqueries
 	identifier_set_t local_table_names;
 	//! CTE name to catalog pushdown result, populated as CTEs are analyzed (inner scopes restore on exit)
