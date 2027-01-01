@@ -1,6 +1,7 @@
 #include "catch.hpp"
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/function/table/simple_table_function.hpp"
+#include "duckdb/main/appender.hpp"
 #include "duckdb/main/extension/extension_loader.hpp"
 #include "duckdb/main/extension_manager.hpp"
 #include "duckdb/parser/parser_extension.hpp"
@@ -202,4 +203,30 @@ TEST_CASE("The databases that a statement of an extension modifies are verified 
 	result = RunInTransaction(con, "TOUCH b");
 	REQUIRE_FAIL(result);
 	REQUIRE(StringUtil::Contains(result->GetError(), "refers to a different database in this transaction"));
+}
+
+TEST_CASE("An appender does not write to the database that gets the name of its database", "[api]") {
+	DuckDB db(nullptr);
+	Connection con(db), other(db);
+	AttachDatabases(con);
+	REQUIRE_NO_FAIL(con.Query("BEGIN"));
+	REQUIRE_NO_FAIL(con.Query("SELECT i FROM a.t"));
+	REQUIRE_NO_FAIL(other.Query("ALTER DATABASE a SET ALIAS TO shared"));
+	Appender appender(con, Identifier("a"), Identifier("main"), Identifier("t"));
+	appender.AppendRow(100);
+
+	// a statement behind the appender keeps its name
+	REQUIRE_NO_FAIL(other.Query("ALTER DATABASE shared SET ALIAS TO moved"));
+	REQUIRE_NO_FAIL(con.Query("SELECT i FROM moved.t"));
+	REQUIRE_NO_FAIL(other.Query("ALTER DATABASE moved SET ALIAS TO a_now"));
+	REQUIRE_NO_FAIL(other.Query("ALTER DATABASE b SET ALIAS TO moved"));
+	auto result = con.Query("SELECT i FROM moved.t");
+	REQUIRE(CHECK_COLUMN(result, 0, {1}));
+
+	REQUIRE_NO_FAIL(other.Query("ALTER DATABASE moved SET ALIAS TO shared"));
+	REQUIRE_THROWS_WITH(appender.Close(), Catch::Matchers::Contains("was already used by a different database"));
+	REQUIRE_NO_FAIL(con.Query("ROLLBACK"));
+
+	result = con.Query("SELECT count(*) FROM shared.t");
+	REQUIRE(CHECK_COLUMN(result, 0, {1}));
 }

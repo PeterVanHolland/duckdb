@@ -210,6 +210,8 @@ void CatalogSearchPath::Set(vector<CatalogSearchEntry> new_paths, CatalogSetPath
 				if (!resolved_catalog.IsSystemCatalog() &&
 				    (!catalog_name.empty() || resolved_catalog.GetName() != default_catalog)) {
 					catalog_name = resolved_catalog.GetName();
+					// no statement wrote this name, so the transaction only reserves it
+					Catalog::GetCatalogEntry(context, catalog_name);
 				}
 			}
 			path = CatalogSearchEntry::FromSchemaPath(std::move(catalog_name), std::move(schema_path),

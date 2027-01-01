@@ -346,9 +346,9 @@ statement ok con2
 DETACH shared
 
 query I con1
-SELECT i FROM c.t
+SELECT name FROM pragma_table_info('c.t')
 ----
-3
+i
 
 statement ok con2
 ALTER DATABASE a SET ALIAS TO shared

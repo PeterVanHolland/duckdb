@@ -521,9 +521,10 @@ void ClientContext::CheckIfPreparedStatementIsExecutable(PreparedStatementData &
 
 	auto &meta_transaction = MetaTransaction::Get(*this);
 	auto &manager = DatabaseManager::Get(*this);
+	// the statement recorded the current names of its databases, which are not always the names it used
 	for (auto &it : statement.properties.modified_databases) {
 		auto &modified_database = it.first;
-		auto entry = manager.GetDatabase(*this, modified_database);
+		auto entry = manager.GetDatabase(*this, modified_database, false);
 		if (!entry) {
 			// database has been detached
 			throw InvalidInputException("Database %s not found", modified_database);
@@ -538,7 +539,7 @@ void ClientContext::CheckIfPreparedStatementIsExecutable(PreparedStatementData &
 	}
 	// the body of a view was bound in another database if the database of the view was renamed meanwhile
 	for (auto &it : statement.properties.read_databases) {
-		auto entry = manager.GetDatabase(*this, it.first);
+		auto entry = manager.GetDatabase(*this, it.first, false);
 		if (entry) {
 			it.second.VerifyDatabase(it.first, entry->GetCatalog());
 		}
@@ -1471,6 +1472,8 @@ unique_ptr<TableDescription> ClientContext::TableInfo(const Identifier &database
 		auto &table = entry->Cast<TableCatalogEntry>();
 		// Describe the table at its resolved location, not the input identifiers.
 		auto &catalog = table.ParentCatalog();
+		// the caller did not give this name, so the transaction only reserves it
+		Catalog::GetCatalogEntry(*this, catalog.GetName());
 		result = make_uniq<TableDescription>(QualifiedName(catalog.GetName(), table.ParentSchema().name, table.name));
 		result->readonly = catalog.GetAttached().IsReadOnly();
 		for (auto &column : table.GetColumns().Logical()) {

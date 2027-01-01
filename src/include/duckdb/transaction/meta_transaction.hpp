@@ -39,6 +39,26 @@ struct TransactionReference {
 	Transaction &transaction;
 };
 
+//! How a transaction uses a name of one of its databases
+enum class DatabaseNameUse {
+	//! The database had the name when the transaction used it first
+	FIRST,
+	//! A statement used the name for the database later
+	LATER,
+	//! The name can mean no other database: DuckDB itself looked it up first, or the transaction detached the database
+	RESERVED
+};
+
+struct NamedDatabase : public reference<AttachedDatabase> {
+	NamedDatabase(AttachedDatabase &database, DatabaseNameUse use_p, transaction_t last_query_p)
+	    : reference<AttachedDatabase>(database), use(use_p), last_query(last_query_p) {
+	}
+
+	DatabaseNameUse use;
+	//! The last query that looked the database up by this name
+	transaction_t last_query;
+};
+
 //! The MetaTransaction manages multiple transactions for different attached databases
 class MetaTransaction {
 public:
@@ -119,23 +139,31 @@ public:
 	const vector<reference<AttachedDatabase>> &OpenedTransactions() const {
 		return all_transactions;
 	}
-	optional_ptr<AttachedDatabase> GetReferencedDatabase(const Identifier &name);
+	//! The database that the name means in statements of the transaction. `query` is the one that asks, 0 is none
+	optional_ptr<AttachedDatabase> GetReferencedDatabase(const Identifier &name, transaction_t query = 0);
+	//! Keep the name that led `query` to a database of the transaction until the transaction ends.
+	//! Returns false if the name was looked up for another database before
+	bool KeepDatabaseName(const Identifier &name, optional_ptr<AttachedDatabase> database, transaction_t query);
+	//! `query` goes over all databases, from now on it can look each of them up by its current name
+	void ReachAllDatabases(transaction_t query);
 	//! The one database with an entry here whose current name is `name`, unless the transaction detached it or uses
 	//! `attached`. The caller holds the lock of the database manager, which protects the names
 	optional_ptr<AttachedDatabase> GetRenamedDatabase(const Identifier &name, optional_ptr<AttachedDatabase> attached);
 	shared_ptr<AttachedDatabase> GetReferencedDatabaseOwning(const Identifier &name);
-	AttachedDatabase &UseDatabase(shared_ptr<AttachedDatabase> &database);
+	AttachedDatabase &UseDatabase(shared_ptr<AttachedDatabase> &database, transaction_t query = 0);
+	//! Whether the current name of the database means no other database in the transaction
+	bool CanUseDatabase(AttachedDatabase &database);
 	//! Use the databases of a catalog listing, throws if a listed name refers to another database of the transaction.
 	//! The caller holds the lock of the database manager
 	void UseListedDatabases(vector<shared_ptr<AttachedDatabase>> &databases);
 	void DetachDatabase(AttachedDatabase &database);
 	//! The transaction gave the database its current name itself, the name has to lead to this database.
 	//! The caller holds the lock of the database manager
-	void RenameDatabase(shared_ptr<AttachedDatabase> &database);
+	void RenameDatabase(shared_ptr<AttachedDatabase> &database, const Identifier &old_name);
 
 private:
 	//! UseDatabase for a caller that holds referenced_database_lock
-	AttachedDatabase &UseDatabaseInternal(shared_ptr<AttachedDatabase> &database);
+	AttachedDatabase &UseDatabaseInternal(shared_ptr<AttachedDatabase> &database, transaction_t query = 0);
 	//! The databases in use that the transaction did not detach by current name, only those named `name` if given
 	identifier_map_t<optional_ptr<AttachedDatabase>> GetRenamedDatabases(optional_ptr<const Identifier> name);
 	friend class SecretManager;
@@ -157,7 +185,9 @@ private:
 	//! The set of used (referenced) databases.
 	reference_map_t<AttachedDatabase, shared_ptr<AttachedDatabase>> referenced_databases;
 	//! Map of name -> database for databases that are in-use by this transaction.
-	identifier_map_t<reference<AttachedDatabase>> used_databases;
+	identifier_map_t<NamedDatabase> used_databases;
+	//! The last query that went over all databases
+	transaction_t last_listing = 0;
 	//! The temporary objects of the connection that created the transaction
 	shared_ptr<AttachedDatabase> temporary_objects;
 	//! Whether the transaction ended (committed or rolled back)

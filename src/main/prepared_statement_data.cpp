@@ -60,7 +60,9 @@ static bool CatalogsUnchanged(ClientContext &context, const StatementProperties 
 		if (!identity.catalog_version.IsValid()) {
 			return false;
 		}
-		auto database = DatabaseManager::Get(context).GetDatabase(context, catalog_name);
+		bool bind_again;
+		auto database =
+		    DatabaseManager::Get(context).GetDatabaseOfPlan(context, catalog_name, identity.catalog_oid, bind_again);
 		return database && HasCatalogIdentity(context, *database, identity);
 	};
 	for (auto &it : properties.read_databases) {

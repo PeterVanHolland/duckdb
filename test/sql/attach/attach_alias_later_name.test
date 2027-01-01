@@ -1,0 +1,343 @@
+# name: test/sql/attach/attach_alias_later_name.test
+# description: A name that a transaction used for its database keeps meaning it when another database gets the name
+# group: [attach]
+
+foreach name first second
+
+statement ok
+ATTACH ':memory:' AS {name}
+
+statement ok
+CREATE TABLE {name}.t AS SELECT '{name}' AS i
+
+statement ok
+CREATE VIEW {name}.v AS SELECT i FROM t
+
+statement ok
+CREATE VIEW {name}.one AS SELECT 1 AS i
+
+endloop
+
+# a name that the transaction did not use means the database that has it now
+foreach between,later shared.t,first shared.v,first first.t,second
+
+statement ok con1
+BEGIN
+
+query I con1
+SELECT i FROM first.t
+----
+first
+
+statement ok con2
+ALTER DATABASE first SET ALIAS TO shared
+
+query I con1
+SELECT i FROM {between}
+----
+first
+
+statement ok con1
+DELETE FROM first.t WHERE i IS NULL
+
+statement ok con2
+ALTER DATABASE shared SET ALIAS TO moved
+
+statement ok con2
+ALTER DATABASE second SET ALIAS TO shared
+
+query I con1
+SELECT i = '{later}' FROM shared.t
+----
+true
+
+query II con1
+SELECT (SELECT i = '{later}' FROM SHARED.v), (SELECT i FROM first.v)
+----
+true	first
+
+statement ok con1
+COMMIT
+
+statement ok
+ALTER DATABASE shared SET ALIAS TO second
+
+statement ok
+ALTER DATABASE moved SET ALIAS TO first
+
+endloop
+
+statement ok
+CREATE INDEX first_index ON first.t(i)
+
+# DuckDB looks up the database of a view, cached plan or index by its current name, and a listing has both databases
+foreach between,after,other first.v,shared.t,shared first.v,shared.t,free first.one,shared.t,shared duckdb_indexes(),shared.t,shared shared.t,duckdb_tables(),shared
+
+statement ok con1
+BEGIN
+
+query I con1
+SELECT i FROM first.t
+----
+first
+
+statement ok con2
+ALTER DATABASE first SET ALIAS TO shared
+
+statement ok con1
+PREPARE p AS SELECT count(*) FROM {between}
+
+query I con1
+EXECUTE p
+----
+1
+
+statement ok con2
+ALTER DATABASE shared SET ALIAS TO moved
+
+statement ok con2
+ALTER DATABASE second SET ALIAS TO {other}
+
+statement error con1
+SELECT count(*) FROM {after}
+----
+Database name "shared" was already used by a different database in this transaction
+
+statement ok con1
+ROLLBACK
+
+query I con1
+SELECT i FROM {other}.t
+----
+second
+
+statement ok
+ALTER DATABASE {other} SET ALIAS TO second
+
+statement ok
+ALTER DATABASE moved SET ALIAS TO first
+
+endloop
+
+# USE with a schema stores the current name of the database, which no statement wrote
+statement ok con3
+BEGIN
+
+statement ok con3
+USE first
+
+statement ok con2
+ALTER DATABASE first SET ALIAS TO shared
+
+statement ok con3
+USE main
+
+query I con3
+SELECT i FROM t
+----
+first
+
+statement ok con2
+ALTER DATABASE shared SET ALIAS TO moved
+
+statement ok con2
+ALTER DATABASE second SET ALIAS TO shared
+
+statement error con3
+SELECT i FROM t
+----
+Database name "shared" was already used by a different database in this transaction
+
+statement ok con3
+ROLLBACK
+
+statement ok
+ALTER DATABASE shared SET ALIAS TO second
+
+statement ok
+ALTER DATABASE moved SET ALIAS TO first
+
+# a write and a prepared statement
+statement ok con1
+BEGIN
+
+query I con1
+SELECT i FROM first.t
+----
+first
+
+statement ok con2
+ALTER DATABASE first SET ALIAS TO shared
+
+statement ok con1
+PREPARE p AS SELECT count(*) FROM shared.v
+
+statement ok con2
+ALTER DATABASE shared SET ALIAS TO moved
+
+statement ok con2
+ALTER DATABASE second SET ALIAS TO shared
+
+statement ok con1
+INSERT INTO shared.t VALUES ('written')
+
+query I con1
+EXECUTE p
+----
+2
+
+# ALTER DATABASE renames the database that has the name now
+statement ok con1
+ALTER DATABASE shared SET ALIAS TO second
+
+query I con1
+SELECT count(*) FROM shared.t
+----
+2
+
+statement ok con1
+COMMIT
+
+query II con1
+SELECT (SELECT string_agg(i, ' ' ORDER BY i) FROM moved.t), (SELECT string_agg(i, ' ' ORDER BY i) FROM second.t)
+----
+first written	second
+
+# a cached plan is bound again when its recorded name leads to the other database, which is no candidate for a table
+statement ok con4
+BEGIN
+
+query I con4
+SELECT i FROM second.t
+----
+second
+
+statement ok con2
+ALTER DATABASE second SET ALIAS TO shared
+
+statement ok con4
+PREPARE p AS SELECT i FROM second.one
+
+query I con4
+EXECUTE p
+----
+1
+
+statement ok con2
+ALTER DATABASE shared SET ALIAS TO second
+
+statement ok con2
+ALTER DATABASE moved SET ALIAS TO shared
+
+query I con4
+EXECUTE p
+----
+1
+
+statement ok con4
+USE information_schema
+
+query I con4
+EXECUTE p
+----
+1
+
+statement error con4
+SELECT i FROM t
+----
+Did you mean "second.t"?
+
+statement ok con4
+ROLLBACK
+
+# the transaction renames its database itself
+statement ok con1
+BEGIN
+
+query I con1
+SELECT i FROM second.t
+----
+second
+
+statement ok con1
+ALTER DATABASE second SET ALIAS TO passing
+
+statement ok con1
+ALTER DATABASE passing SET ALIAS TO own
+
+statement ok con2
+ALTER DATABASE own SET ALIAS TO moved
+
+statement ok con2
+ALTER DATABASE shared SET ALIAS TO own
+
+statement ok con1
+ATTACH ':memory:' AS passing
+
+statement ok con1
+DETACH passing
+
+query I con1
+SELECT i FROM own.t
+----
+second
+
+# and detaches it: the name that it has now is free, the one that it had in between leads to no other database
+statement ok con1
+DETACH moved
+
+statement ok con1
+ATTACH ':memory:' AS moved
+
+statement ok con1
+CREATE TABLE moved.t AS SELECT 'new' AS i
+
+query I con1
+SELECT i FROM moved.t
+----
+new
+
+statement error con1
+SELECT i FROM own.t
+----
+Database name "own" was already used by a different database in this transaction
+
+statement ok con1
+ROLLBACK
+
+# a database that another connection renames and detaches keeps the name, too
+statement ok
+ATTACH ':memory:' AS second
+
+statement ok
+CREATE TABLE second.t AS SELECT 'second' AS i
+
+statement ok con1
+BEGIN
+
+query II con1
+SELECT (SELECT i FROM second.t), (SELECT count(*) FROM own.t)
+----
+second	2
+
+statement ok con2
+ALTER DATABASE second SET ALIAS TO shared
+
+statement ok con2
+DETACH shared
+
+query II con1
+SELECT (SELECT count(*) FROM own.t), (SELECT i FROM shared.t)
+----
+2	second
+
+statement ok con2
+ALTER DATABASE own SET ALIAS TO shared
+
+query I con1
+SELECT i FROM shared.t
+----
+second
+
+statement ok con1
+COMMIT

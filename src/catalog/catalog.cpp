@@ -945,7 +945,8 @@ CatalogException Catalog::CreateMissingEntryException(CatalogEntryRetriever &ret
 		if (unseen_schemas.size() >= max_schema_count) {
 			break;
 		}
-		if (database->GetVisibility() == AttachVisibility::HIDDEN) {
+		if (database->GetVisibility() == AttachVisibility::HIDDEN ||
+		    !MetaTransaction::Get(context).CanUseDatabase(*database)) {
 			continue;
 		}
 		auto &catalog = database->GetCatalog();

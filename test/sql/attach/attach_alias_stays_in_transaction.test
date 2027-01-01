@@ -199,7 +199,7 @@ SELECT i FROM own2.t
 statement ok con1
 COMMIT
 
-# an alias that moves on to another database of the transaction means that database
+# an alias that the transaction used stays with its database, the other one that gets it is refused
 statement ok
 ATTACH ':memory:' AS a
 
@@ -243,21 +243,22 @@ statement ok con2
 ALTER DATABASE b SET ALIAS TO mid
 
 query I con1
+SELECT i FROM mid.t
+----
+1
+
+statement error con1
 SELECT i FROM b.v
 ----
-7
+Database "b" was renamed to "mid", but that name refers to a different database in this transaction
 
 statement ok con1
-INSERT INTO b.t VALUES (70)
-
-statement ok con1
-COMMIT
+ROLLBACK
 
 query I con1
-SELECT i FROM mid.t ORDER BY i
+SELECT i FROM mid.v
 ----
 7
-70
 
 # two databases of the transaction with the same name: the one that is attached under it
 statement ok
@@ -305,10 +306,11 @@ ATTACH OR REPLACE '{TEST_DIR}/alias_stays_seventh.db' AS shared
 statement ok con2
 CREATE TABLE shared.t AS SELECT 9 AS i
 
+# the name stays with the database that the transaction read under it
 query I con1
 SELECT i FROM shared.t
 ----
-9
+4
 
 statement ok con1
 COMMIT
