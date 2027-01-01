@@ -1,0 +1,134 @@
+# name: test/sql/copy/csv/csv_empty_line_before_header.test
+# description: The header of a CSV file is the first line behind the skipped ones that is not empty
+# group: [csv]
+
+foreach line_break chr(10) chr(13)||chr(10) chr(13)
+
+statement ok
+COPY (SELECT encode(array_to_string(['', '', 'name,color', 'pen,red', '', 'cup,blue'], {line_break})))
+TO '{TEST_DIR}/empty_lines.csv' (FORMAT BLOB);
+
+foreach options null_padding=true null_padding=true,header=true null_padding=true,skip=1 skip=0 skip=1 skip=2
+
+query II
+SELECT name, color FROM read_csv('{TEST_DIR}/empty_lines.csv', {options});
+----
+pen	red
+cup	blue
+
+endloop
+
+query II
+FROM read_csv('{TEST_DIR}/empty_lines.csv', header = false, skip = 2);
+----
+name	color
+pen	red
+cup	blue
+
+statement ok
+CREATE OR REPLACE TABLE items (name VARCHAR, color VARCHAR);
+
+statement ok
+COPY items FROM '{TEST_DIR}/empty_lines.csv' (HEADER, AUTO_DETECT false);
+
+query II
+FROM items;
+----
+pen	red
+cup	blue
+
+# a later file of a list
+statement ok
+COPY (SELECT encode(array_to_string(['name,color', 'mug,white'], {line_break})))
+TO '{TEST_DIR}/no_empty_lines.csv' (FORMAT BLOB);
+
+query II
+SELECT name, color FROM read_csv(['{TEST_DIR}/no_empty_lines.csv', '{TEST_DIR}/empty_lines.csv']);
+----
+mug	white
+pen	red
+cup	blue
+
+endloop
+
+# empty lines behind a title
+statement ok
+COPY (SELECT encode(array_to_string(['Stock', '', '', 'name,color', 'pen,red', 'cup,blue'], chr(10))))
+TO '{TEST_DIR}/title.csv' (FORMAT BLOB);
+
+foreach options skip=1 skip=2 skip=3 skip=1,null_padding=true skip=1,ignore_errors=true
+
+query II
+SELECT name, color FROM read_csv('{TEST_DIR}/title.csv', {options});
+----
+pen	red
+cup	blue
+
+endloop
+
+# more empty lines than a buffer holds
+statement ok
+COPY (SELECT encode(repeat(chr(10), 100) || array_to_string(['id,name', '1,pen', 'x,cup'], chr(10))))
+TO '{TEST_DIR}/many_empty_lines.csv' (FORMAT BLOB);
+
+query II
+SELECT id, name FROM read_csv('{TEST_DIR}/many_empty_lines.csv', null_padding = true, buffer_size = 40,
+	max_line_size = 20);
+----
+1	pen
+x	cup
+
+# the line of an error counts them
+statement error
+FROM read_csv('{TEST_DIR}/many_empty_lines.csv', auto_detect = false, header = true,
+	columns = {'id': 'BIGINT', 'name': 'VARCHAR'});
+----
+CSV Error on Line: 103
+
+# a comment between empty lines
+statement ok
+COPY (SELECT encode(array_to_string(['', '# note', '', 'name,color', 'pen,red'], chr(10))))
+TO '{TEST_DIR}/empty_lines_comment.csv' (FORMAT BLOB);
+
+query II
+SELECT name, color FROM read_csv('{TEST_DIR}/empty_lines_comment.csv', comment = '#', null_padding = true);
+----
+pen	red
+
+# a byte order mark in front of an empty line or a comment
+foreach first_line '' '#note'
+
+statement ok
+COPY (SELECT '\xEF\xBB\xBF'::BLOB || encode(array_to_string([{first_line}, 'name,color', 'pen,red', 'cup,blue'],
+	chr(10)))) TO '{TEST_DIR}/byte_order_mark.csv' (FORMAT BLOB);
+
+foreach null_padding true false
+
+query II
+SELECT name, color FROM read_csv('{TEST_DIR}/byte_order_mark.csv', comment = '#', null_padding = {null_padding});
+----
+pen	red
+cup	blue
+
+endloop
+
+endloop
+
+# an empty line is a row of a file with one column, so it can be the header
+statement ok
+COPY (SELECT encode(array_to_string(['', 'pen', 'cup'], chr(10)))) TO '{TEST_DIR}/one_column.csv' (FORMAT BLOB);
+
+query I
+FROM read_csv('{TEST_DIR}/one_column.csv', auto_detect = false, header = true, columns = {'name': 'VARCHAR'});
+----
+pen
+cup
+
+# no header behind the empty lines
+statement ok
+COPY (SELECT encode(repeat(chr(10), 3))) TO '{TEST_DIR}/only_empty_lines.csv' (FORMAT BLOB);
+
+query II
+FROM read_csv('{TEST_DIR}/only_empty_lines.csv', auto_detect = false, header = true,
+	columns = {'name': 'VARCHAR', 'color': 'VARCHAR'});
+----
