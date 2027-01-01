@@ -7,6 +7,7 @@
 #include "duckdb/execution/executor.hpp"
 #include "duckdb/common/enums/set_scope.hpp"
 #include "duckdb/common/virtual_file_system.hpp"
+#include "duckdb/function/cast/cast_function_set.hpp"
 #include "duckdb/main/settings/execution.hpp"
 #include "duckdb/storage/storage_info.hpp"
 
@@ -238,6 +239,87 @@ TEST_CASE("Test async threads", "[api]") {
 
 	con.Query("SET async_threads=2");
 	REQUIRE(scheduler.NumberOfAsyncThreads() == 2);
+}
+
+static atomic<idx_t> skipped_rules {0};
+
+static bool MatchesNoTypes(const LogicalType &, const LogicalType &) {
+	skipped_rules++;
+	return false;
+}
+
+static bool MatchesStructs(const LogicalType &left, const LogicalType &right) {
+	return left.id() == LogicalTypeId::STRUCT && right.id() == LogicalTypeId::STRUCT;
+}
+
+static bool CombineToDate(LogicalTypeResolver &, const LogicalType &, const LogicalType &, LogicalType &result) {
+	result = LogicalType::DATE;
+	return true;
+}
+
+TEST_CASE("Test registering casts in two threads while another thread looks casts up", "[api]") {
+	DuckDB db(nullptr);
+	auto &casts = CastFunctionSet::Get(*db.instance);
+	const auto &integer = LogicalType::INTEGER;
+	const int64_t registered_cost = 7;
+	duckdb::vector<LogicalType> types;
+	for (idx_t i = 0; i < 200; i++) {
+		types.push_back(LogicalType::STRUCT({{Identifier("c" + to_string(i)), LogicalType::INTEGER}}));
+	}
+	casts.RegisterCombineTypesRule(CombineTypesRule {MatchesStructs, CombineToDate});
+
+	atomic<idx_t> registered[2] {{0}, {0}};
+	atomic<bool> started {false};
+	atomic<bool> done {false};
+	idx_t wrong_results = 0;
+	std::thread reader([&]() {
+		Connection con(db);
+		auto input = GetCastFunctionInput::Default();
+		while (!done) {
+			for (idx_t i = 0; i < types.size(); i++) {
+				// a cast that is registered has to be found, there is no implicit cast before
+				const bool is_registered = registered[i % 2] > i / 2;
+				const auto from_struct = casts.ImplicitCastCost(nullptr, types[i], integer);
+				wrong_results += from_struct != registered_cost && (is_registered || from_struct != -1);
+				const auto to_struct = casts.ImplicitCastCost(nullptr, integer, types[i]);
+				wrong_results += to_struct != registered_cost && (is_registered || to_struct != -1);
+				wrong_results += !casts.GetCastFunction(types[i], integer, input).HasFunction();
+				LogicalType combined;
+				LogicalType::TryGetMaxLogicalType(*con.context, types[0], types[i], combined);
+				wrong_results += combined != LogicalType::DATE;
+			}
+			started = true;
+		}
+	});
+	while (!started) {
+		std::this_thread::yield();
+	}
+	auto register_casts = [&](idx_t writer) {
+		for (idx_t i = writer; i < types.size(); i += 2) {
+			casts.RegisterCastFunction(types[i], integer, DefaultCasts::TryVectorNullCast, registered_cost);
+			casts.RegisterCastFunction(integer, types[i], DefaultCasts::TryVectorNullCast, registered_cost);
+			casts.RegisterCombineTypesRule(CombineTypesRule {MatchesNoTypes, nullptr});
+			registered[writer]++;
+		}
+	};
+	std::thread writer(register_casts, 0);
+	register_casts(1);
+	writer.join();
+	done = true;
+	reader.join();
+
+	REQUIRE(wrong_results == 0);
+	for (auto &type : types) {
+		REQUIRE(casts.ImplicitCastCost(nullptr, type, integer) == registered_cost);
+		REQUIRE(casts.ImplicitCastCost(nullptr, integer, type) == registered_cost);
+	}
+	// the newest rules are asked first and none is lost
+	Connection con(db);
+	LogicalType combined;
+	skipped_rules = 0;
+	REQUIRE(LogicalType::TryGetMaxLogicalType(*con.context, types[0], types[1], combined));
+	REQUIRE(combined == LogicalType::DATE);
+	REQUIRE(skipped_rules == types.size());
 }
 
 static idx_t ColumnDataScanMaxThreads(Connection &con, QueryResult &result,

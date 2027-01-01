@@ -3,6 +3,7 @@
 
 #include "duckdb/main/settings/sql.hpp"
 
+#include "duckdb/common/array.hpp"
 #include "duckdb/common/pair.hpp"
 #include "duckdb/common/types/type_map.hpp"
 #include "duckdb/function/cast_rules.hpp"
@@ -76,7 +77,9 @@ BindCastFunction::BindCastFunction(bind_cast_function_t function_p, unique_ptr<B
     : function(function_p), info(std::move(info_p)) {
 }
 
-CastFunctionSet::CastFunctionSet() : default_bind_function(DefaultCasts::GetDefaultCastFunction), map_info(nullptr) {
+CastFunctionSet::CastFunctionSet()
+    : default_bind_function(DefaultCasts::GetDefaultCastFunction), registered_bind_function(nullptr),
+      combine_rules(nullptr) {
 }
 
 CastFunctionSet::CastFunctionSet(DBConfig &config_p) : CastFunctionSet() {
@@ -130,22 +133,22 @@ BoundCastInfo CastFunctionSet::GetCastFunction(const LogicalType &source, const 
 		registered_cast_found |=
 		    source.id() == LogicalTypeId::VARIANT || registration_probe->HasRegisteredCast(source, target);
 	}
+	optional_ptr<BindCastFunction> registered_casts = registered_bind_function.load();
 	auto bind_cast = [&](BindCastFunction &bind_function) {
 		BindCastInput input(*this, bind_function.info.get(), get_input);
 		input.query_location = get_input.query_location;
 		auto result = bind_function.function(input, source, target);
 		result.SetStability(LeastStable(result.GetStability(), input.stability));
 		// a cast from VARIANT selects the cast of each value when it runs, which can be a registered one
-		if (input.fallible || (source.id() == LogicalTypeId::VARIANT && !registered_bind_functions.empty())) {
+		if (input.fallible || (source.id() == LogicalTypeId::VARIANT && registered_casts)) {
 			result.SetFallible();
 		}
 		return result;
 	};
 
 	// Registered casts can have different semantics, so only their own statistics callbacks are valid.
-	for (auto bind_function = registered_bind_functions.rbegin(); bind_function != registered_bind_functions.rend();
-	     bind_function++) {
-		auto result = bind_cast(*bind_function);
+	if (registered_casts) {
+		auto result = bind_cast(*registered_casts);
 		if (result.HasFunction()) {
 			return result;
 		}
@@ -192,7 +195,10 @@ static auto RelaxedTypeMatch(MAP &map, const LogicalType &type) -> decltype(map.
 		return map.find(LogicalType::STRUCT({{"any", LogicalType::ANY}}));
 	case LogicalTypeId::TUPLE:
 		return map.find(LogicalType::TUPLE({LogicalType::ANY}));
-	case LogicalTypeId::MAP:
+	case LogicalTypeId::MAP: {
+		// the entries have no defined order, so the most specific match is used
+		auto result = map.end();
+		idx_t result_wildcards = 0;
 		for (auto it = map.begin(); it != map.end(); it++) {
 			const auto &entry_type = it->first;
 			if (entry_type.id() != LogicalTypeId::MAP) {
@@ -202,10 +208,16 @@ static auto RelaxedTypeMatch(MAP &map, const LogicalType &type) -> decltype(map.
 			auto &entry_val_type = MapType::ValueType(entry_type);
 			if ((entry_key_type == LogicalType::ANY || entry_key_type == MapType::KeyType(type)) &&
 			    (entry_val_type == LogicalType::ANY || entry_val_type == MapType::ValueType(type))) {
-				return it;
+				const idx_t wildcards =
+				    (entry_key_type == LogicalType::ANY ? 2 : 0) + (entry_val_type == LogicalType::ANY ? 1 : 0);
+				if (result == map.end() || wildcards < result_wildcards) {
+					result = it;
+					result_wildcards = wildcards;
+				}
 			}
 		}
-		return map.end();
+		return result;
+	}
 	case LogicalTypeId::UNION:
 		return map.find(LogicalType::UNION({{"any", LogicalType::ANY}}));
 	case LogicalTypeId::ARRAY:
@@ -237,16 +249,22 @@ static auto RelaxedTypeMatch(MAP &map, const LogicalType &type) -> decltype(map.
 
 struct MapCastInfo : public BindCastInfo {
 public:
+	MapCastInfo() {
+		for (auto &source_types : casts) {
+			source_types = nullptr;
+		}
+	}
+
 	optional_ptr<const MapCastNode> GetEntry(const LogicalType &source, const LogicalType &target) const {
-		auto source_type_id_entry = casts.find(source.id());
-		if (source_type_id_entry == casts.end()) {
-			source_type_id_entry = casts.find(LogicalTypeId::ANY);
-			if (source_type_id_entry == casts.end()) {
+		auto source_types = casts[static_cast<uint8_t>(source.id())].load();
+		if (!source_types) {
+			source_types = casts[static_cast<uint8_t>(LogicalTypeId::ANY)].load();
+			if (!source_types) {
 				return nullptr;
 			}
 		}
 
-		auto &source_type_entries = source_type_id_entry->second;
+		auto &source_type_entries = *source_types;
 		auto source_type_entry = source_type_entries.find(source);
 		if (source_type_entry == source_type_entries.end()) {
 			source_type_entry = RelaxedTypeMatch(source_type_entries, source);
@@ -255,7 +273,7 @@ public:
 			}
 		}
 
-		auto &target_type_id_entries = source_type_entry->second;
+		auto &target_type_id_entries = *source_type_entry->second;
 		auto target_type_id_entry = target_type_id_entries.find(target.id());
 		if (target_type_id_entry == target_type_id_entries.end()) {
 			target_type_id_entry = target_type_id_entries.find(LogicalTypeId::ANY);
@@ -264,7 +282,7 @@ public:
 			}
 		}
 
-		auto &target_type_entries = target_type_id_entry->second;
+		auto &target_type_entries = *target_type_id_entry->second;
 		auto target_type_entry = target_type_entries.find(target);
 		if (target_type_entry == target_type_entries.end()) {
 			target_type_entry = RelaxedTypeMatch(target_type_entries, target);
@@ -273,13 +291,17 @@ public:
 			}
 		}
 
-		return &target_type_entry->second;
+		return target_type_entry->second.get();
 	}
 
 	vector<LogicalType> GetSourceTypes(const LogicalType &target) const {
 		vector<LogicalType> result;
 		for (auto &source_id : casts) {
-			for (auto &source_type : source_id.second) {
+			auto source_types = source_id.load();
+			if (!source_types) {
+				continue;
+			}
+			for (auto &source_type : *source_types) {
 				if (GetEntry(source_type.first, target)) {
 					result.push_back(source_type.first);
 				}
@@ -289,23 +311,53 @@ public:
 	}
 
 	void AddEntry(const LogicalType &source, const LogicalType &target, MapCastNode node) {
-		casts[source.id()][source][target.id()].insert(make_pair(target, std::move(node)));
+		// lookups can still use the maps that hold the casts now, so the maps that change are copied
+		auto &current_source_types = casts[static_cast<uint8_t>(source.id())];
+		auto source_types = CopyMap(current_source_types.load());
+		auto &current_target_ids = (*source_types)[source];
+		auto target_ids = CopyMap(current_target_ids.get());
+		auto &current_target_types = (*target_ids)[target.id()];
+		auto target_types = CopyMap(current_target_types.get());
+		target_types->insert(make_pair(target, make_shared_ptr<const MapCastNode>(std::move(node))));
+		current_target_types = std::move(target_types);
+		current_target_ids = std::move(target_ids);
+		versions.push_back(std::move(source_types));
+		current_source_types = versions.back().get();
 	}
 
 private:
-	type_id_map_t<type_map_t<type_id_map_t<type_map_t<MapCastNode>>>> casts;
+	using target_types_t = type_map_t<shared_ptr<const MapCastNode>>;
+	using target_ids_t = type_id_map_t<shared_ptr<const target_types_t>>;
+	using source_types_t = type_map_t<shared_ptr<const target_ids_t>>;
+
+	template <class MAP>
+	static shared_ptr<MAP> CopyMap(const MAP *map) {
+		return map ? make_shared_ptr<MAP>(*map) : make_shared_ptr<MAP>();
+	}
+
+	//! The current casts per source type id, read without locking or reference counting
+	array<atomic<const source_types_t *>, 256> casts;
+	//! Every published map, kept alive so that readers of an older one stay valid
+	vector<shared_ptr<const source_types_t>> versions;
 };
 
+optional_ptr<const MapCastInfo> CastFunctionSet::GetMapInfo() const {
+	auto bind_function = registered_bind_function.load();
+	return bind_function ? &bind_function->info->Cast<MapCastInfo>() : nullptr;
+}
+
 bool CastFunctionSet::HasRegisteredCast(const LogicalType &source, const LogicalType &target) const {
+	auto map_info = GetMapInfo();
 	return map_info && map_info->GetEntry(source, target);
 }
 
 vector<LogicalType> CastFunctionSet::GetRegisteredCastSourceTypes(const LogicalType &target) const {
+	auto map_info = GetMapInfo();
 	return map_info ? map_info->GetSourceTypes(target) : vector<LogicalType>();
 }
 
 bool CastFunctionSet::CanOverrideDefaultCast(const LogicalType &source, const LogicalType &target) const {
-	if (!map_info || source == target) {
+	if (!GetMapInfo() || source == target) {
 		return false;
 	}
 	if (HasRegisteredCast(source, target)) {
@@ -324,6 +376,7 @@ int64_t CastFunctionSet::ImplicitCastCost(optional_ptr<ClientContext> context, c
 		registered_cast_found = true;
 	}
 	// check if a cast has been registered
+	auto map_info = GetMapInfo();
 	if (map_info) {
 		auto entry = map_info->GetEntry(source, target);
 		if (entry) {
@@ -400,17 +453,22 @@ void CastFunctionSet::RegisterCastFunction(const LogicalType &source, const Logi
 }
 
 void CastFunctionSet::RegisterCastFunction(const LogicalType &source, const LogicalType &target, MapCastNode node) {
-	if (!map_info) {
+	lock_guard<mutex> guard(registration_lock);
+	if (!registered_bind_function_owner) {
 		// create the cast map and the cast map function
-		auto info = make_uniq<MapCastInfo>();
-		map_info = info.get();
-		registered_bind_functions.emplace_back(MapCastFunction, std::move(info));
+		registered_bind_function_owner = make_uniq<BindCastFunction>(MapCastFunction, make_uniq<MapCastInfo>());
+		registered_bind_function = registered_bind_function_owner.get();
 	}
-	map_info->AddEntry(source, target, std::move(node));
+	registered_bind_function_owner->info->Cast<MapCastInfo>().AddEntry(source, target, std::move(node));
 }
 
 void CastFunctionSet::RegisterCombineTypesRule(CombineTypesRule rule) {
-	combine_rules.insert(combine_rules.begin(), rule); // newest extension first
+	lock_guard<mutex> guard(registration_lock);
+	auto current = combine_rules.load();
+	auto new_rules = current ? make_uniq<vector<CombineTypesRule>>(*current) : make_uniq<vector<CombineTypesRule>>();
+	new_rules->insert(new_rules->begin(), rule); // newest extension first
+	combine_rule_versions.push_back(std::move(new_rules));
+	combine_rules = combine_rule_versions.back().get();
 }
 
 bool CastFunctionSet::TryCombineTypes(array_ptr<const CombineTypesRule> rules, LogicalTypeResolver &resolver,
@@ -428,8 +486,9 @@ bool CastFunctionSet::TryCombineTypes(array_ptr<const CombineTypesRule> rules, L
 
 bool CastFunctionSet::TryCombineTypes(LogicalTypeResolver &resolver, const LogicalType &left, const LogicalType &right,
                                       LogicalType &result, bool &success) {
-	if (!combine_rules.empty()) {
-		array_ptr<const CombineTypesRule> registered(combine_rules.data(), combine_rules.size());
+	auto registered_rules = combine_rules.load();
+	if (registered_rules) {
+		array_ptr<const CombineTypesRule> registered(registered_rules->data(), registered_rules->size());
 		if (TryCombineTypes(registered, resolver, left, right, result, success)) {
 			return true;
 		}

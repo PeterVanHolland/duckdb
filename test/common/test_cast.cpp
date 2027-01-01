@@ -11,7 +11,9 @@
 #include "duckdb/common/types/uhugeint.hpp"
 #include "duckdb/common/types/vector.hpp"
 #include "duckdb/common/vector.hpp"
+#include "duckdb/function/cast/cast_function_set.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <limits>
 
@@ -371,6 +373,52 @@ TEST_CASE("Test converting long double to HUGEINT and UHUGEINT", "[cast]") {
 	REQUIRE(uhugeint_result == uhugeint_t(0, NumericLimits<uint64_t>::Maximum()));
 	REQUIRE(Uhugeint::TryConvert(above_uint64, uhugeint_result));
 	REQUIRE(uhugeint_result == uhugeint_t(4, 8));
+}
+
+TEST_CASE("Test registered casts of overlapping MAP types", "[cast]") {
+	const auto &any = LogicalType::ANY;
+	const auto &integer = LogicalType::INTEGER;
+	const auto &varchar = LogicalType::VARCHAR;
+	const auto &date = LogicalType::DATE;
+	const duckdb::vector<LogicalType> types {LogicalType::MAP(integer, any), LogicalType::MAP(any, integer),
+	                                         LogicalType::MAP(any, any)};
+
+	duckdb::vector<int64_t> order {0, 1, 2};
+	do {
+		// the cost of a cast tells which type it was registered for
+		CastFunctionSet casts;
+		for (auto &i : order) {
+			casts.RegisterCastFunction(types[i], date, DefaultCasts::TryVectorNullCast, i);
+			casts.RegisterCastFunction(date, types[i], DefaultCasts::TryVectorNullCast, i);
+		}
+		auto check_cost = [&](const LogicalType &type, int64_t expected_cost) {
+			INFO(type.ToString() << " with the order " << order[0] << order[1] << order[2]);
+			REQUIRE(casts.ImplicitCastCost(nullptr, type, date) == expected_cost);
+			REQUIRE(casts.ImplicitCastCost(nullptr, date, type) == expected_cost);
+		};
+		check_cost(LogicalType::MAP(integer, integer), 0);
+		check_cost(LogicalType::MAP(integer, varchar), 0);
+		check_cost(LogicalType::MAP(varchar, integer), 1);
+		check_cost(LogicalType::MAP(varchar, varchar), 2);
+	} while (std::next_permutation(order.begin(), order.end()));
+}
+
+TEST_CASE("Test registered casts from ANY and from VARIANT", "[cast]") {
+	CastFunctionSet casts;
+	auto input = GetCastFunctionInput::Default();
+	const auto &blob = LogicalType::BLOB;
+	const auto &date = LogicalType::DATE;
+	REQUIRE_FALSE(casts.GetCastFunction(LogicalType::VARIANT(), date, input).IsFallible());
+
+	// a VARIANT can hold a value of any type, so its cast can use a registered one that fails
+	casts.RegisterCastFunction(LogicalType::TIME, blob, DefaultCasts::TryVectorNullCast, 1);
+	REQUIRE(casts.GetCastFunction(LogicalType::VARIANT(), date, input).IsFallible());
+
+	// the casts from ANY are used for the types without casts of their own
+	REQUIRE(casts.ImplicitCastCost(nullptr, blob, date) == -1);
+	casts.RegisterCastFunction(LogicalType::ANY, date, DefaultCasts::TryVectorNullCast, 2);
+	REQUIRE(casts.ImplicitCastCost(nullptr, blob, date) == 2);
+	REQUIRE(casts.ImplicitCastCost(nullptr, LogicalType::TIME, date) == -1);
 }
 
 TEST_CASE("Test nanoseconds of strings without fractional seconds", "[cast]") {
