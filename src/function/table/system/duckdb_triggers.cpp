@@ -19,6 +19,7 @@ struct DuckDBTriggersData : public GlobalTableFunctionState {
 	vector<reference<TriggerCatalogEntry>> entries;
 	idx_t offset;
 	SystemCatalogScannerStats stats;
+	ListedDatabaseNames database_names;
 };
 
 static unique_ptr<FunctionData> DuckDBTriggersBind(ClientContext &context, TableFunctionBindInput &input,
@@ -76,7 +77,7 @@ unique_ptr<GlobalTableFunctionState> DuckDBTriggersInit(ClientContext &context, 
 	auto result = make_uniq<DuckDBTriggersData>();
 
 	// scan the tables of the schemas that survive the pushed-down filters
-	auto schemas = SystemCatalogScanner::GetSchemas(context, input, result->stats);
+	auto schemas = SystemCatalogScanner::GetSchemas(context, input, result->stats, result->database_names);
 	vector<reference<TableCatalogEntry>> tables;
 	for (auto &schema : schemas) {
 		schema.get().Scan(context, CatalogType::TABLE_ENTRY, [&](CatalogEntry &entry) {
@@ -123,7 +124,7 @@ void DuckDBTriggersFunction(ClientContext &context, TableFunctionInput &data_p, 
 	while (data.offset < data.entries.size() && count < STANDARD_VECTOR_SIZE) {
 		auto &trigger = data.entries[data.offset++].get();
 
-		database_name.Append(Value(trigger.catalog.GetName()));
+		database_name.Append(Value(data.database_names.GetName(trigger.catalog)));
 		database_oid.Append(Value::BIGINT(NumericCast<int64_t>(trigger.catalog.GetOid())));
 		schema_name.Append(Value(trigger.schema.name));
 		schema_oid.Append(Value::BIGINT(NumericCast<int64_t>(trigger.schema.oid)));

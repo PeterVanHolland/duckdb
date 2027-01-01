@@ -8,6 +8,7 @@
 #include "duckdb/common/exception.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/client_data.hpp"
+#include "duckdb/main/database_manager.hpp"
 #include "duckdb/common/vector/flat_vector.hpp"
 #include "duckdb/function/table_function_input.hpp"
 
@@ -22,6 +23,7 @@ struct DuckDBTypesData : public GlobalTableFunctionState {
 	//! Every type emits one row per constructor overload, like duckdb_functions() does for functions
 	idx_t constructor_offset;
 	unordered_set<int64_t> oids;
+	ListedDatabaseNames database_names;
 };
 
 static unique_ptr<FunctionData> DuckDBTypesBind(ClientContext &context, TableFunctionBindInput &input,
@@ -83,7 +85,7 @@ static unique_ptr<FunctionData> DuckDBTypesBind(ClientContext &context, TableFun
 
 unique_ptr<GlobalTableFunctionState> DuckDBTypesInit(ClientContext &context, TableFunctionInitInput &input) {
 	auto result = make_uniq<DuckDBTypesData>();
-	auto schemas = Catalog::GetAllSchemas(context);
+	auto schemas = Catalog::GetAllSchemas(context, result->database_names);
 	for (auto &schema : schemas) {
 		schema.get().Scan(context, CatalogType::TYPE_ENTRY,
 		                  [&](CatalogEntry &entry) { result->entries.push_back(entry.Cast<TypeCatalogEntry>()); });
@@ -145,7 +147,7 @@ void DuckDBTypesFunction(ClientContext &context, TableFunctionInput &data_p, Dat
 			data.constructor_offset = 0;
 		}
 
-		database_name.Append(Value(type_entry.catalog.GetName()));
+		database_name.Append(Value(data.database_names.GetName(type_entry.catalog)));
 		database_oid.Append(Value::BIGINT(NumericCast<int64_t>(type_entry.catalog.GetOid())));
 		schema_name.Append(Value(type_entry.schema.name));
 		schema_oid.Append(Value::BIGINT(NumericCast<int64_t>(type_entry.schema.oid)));

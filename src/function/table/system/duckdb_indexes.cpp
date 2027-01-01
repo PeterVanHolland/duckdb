@@ -18,6 +18,7 @@ struct DuckDBIndexesData : public GlobalTableFunctionState {
 	vector<reference<CatalogEntry>> entries;
 	idx_t offset;
 	SystemCatalogScannerStats stats;
+	ListedDatabaseNames database_names;
 };
 
 static unique_ptr<FunctionData> DuckDBIndexesBind(ClientContext &context, TableFunctionBindInput &input,
@@ -75,7 +76,8 @@ unique_ptr<GlobalTableFunctionState> DuckDBIndexesInit(ClientContext &context, T
 	auto result = make_uniq<DuckDBIndexesData>();
 
 	// collect the indexes that survive the pushed-down filters
-	result->entries = SystemCatalogScanner::GetEntries(context, input, CatalogType::INDEX_ENTRY, result->stats);
+	result->entries = SystemCatalogScanner::GetEntries(context, input, CatalogType::INDEX_ENTRY, result->stats,
+	                                                   result->database_names);
 	return std::move(result);
 }
 
@@ -137,18 +139,24 @@ void DuckDBIndexesFunction(ClientContext &context, TableFunctionInput &data_p, D
 
 		auto &index = entry.Cast<IndexCatalogEntry>();
 
-		database_name.Append(Value(index.catalog.GetName()));
+		database_name.Append(Value(data.database_names.GetName(index.catalog)));
 		database_oid.Append(Value::BIGINT(NumericCast<int64_t>(index.catalog.GetOid())));
 		schema_name.Append(Value(index.schema.name));
 		schema_oid.Append(Value::BIGINT(NumericCast<int64_t>(index.schema.oid)));
 		index_name.Append(Value(index.name));
 		index_oid.Append(Value::BIGINT(NumericCast<int64_t>(index.oid)));
-		// find the table in the catalog
 		// the index lives in the same (possibly nested) schema as its table
-		auto &table_entry = index.schema.catalog.GetEntry<TableCatalogEntry>(
-		    context, index.schema.GetQualifiedName(index.GetTableName()));
-		table_name.Append(Value(table_entry.name));
-		table_oid.Append(Value::BIGINT(NumericCast<int64_t>(table_entry.oid)));
+		auto transaction = index.catalog.GetCatalogTransaction(context);
+		auto index_table_name = index.GetTableName();
+		auto table = index.schema.GetEntry(transaction, CatalogType::TABLE_ENTRY, index_table_name);
+		if (!table) {
+			throw CatalogException::MissingEntry(CatalogType::TABLE_ENTRY, index_table_name, string());
+		}
+		if (table->type != CatalogType::TABLE_ENTRY) {
+			throw CatalogException("%s is not an %s", index_table_name.GetIdentifierName(), TableCatalogEntry::Name);
+		}
+		table_name.Append(Value(table->name));
+		table_oid.Append(Value::BIGINT(NumericCast<int64_t>(table->oid)));
 		comment.Append(Value(index.comment));
 		tags.Append(Value::MAP(index.tags));
 		is_unique.Append(Value::BOOLEAN(index.IsUnique()));

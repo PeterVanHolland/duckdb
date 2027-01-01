@@ -100,10 +100,69 @@ shared_ptr<AttachedDatabase> DatabaseManager::GetDatabase(const Identifier &name
 	return GetDatabaseInternal(guard, name);
 }
 
-void DatabaseManager::UseListedDatabases(ClientContext &context, vector<shared_ptr<AttachedDatabase>> &databases) {
+void ListedDatabaseNames::SetDatabases(vector<ListedDatabase> unordered_databases) {
+	// a reference moves faster than a database with its name
+	vector<reference<ListedDatabase>> ordered_databases(unordered_databases.begin(), unordered_databases.end());
+	std::sort(ordered_databases.begin(), ordered_databases.end(),
+	          [](reference<ListedDatabase> left, reference<ListedDatabase> right) {
+		          return left.get().name < right.get().name;
+	          });
+	databases.clear();
+	databases.reserve(ordered_databases.size());
+	for (auto &database : ordered_databases) {
+		databases.push_back(std::move(database.get()));
+	}
+	position = 0;
+}
+
+const Identifier &ListedDatabaseNames::GetName(const Catalog &catalog) {
+	auto &database = catalog.GetAttached();
+	for (idx_t i = 0; i < databases.size(); i++) {
+		auto &listed = databases[position];
+		if (RefersToSameObject(*listed.database, database)) {
+			return listed.name;
+		}
+		position = position + 1 == databases.size() ? 0 : position + 1;
+	}
+	throw InternalException("Catalog listing without a name for the database of an entry");
+}
+
+vector<ListedDatabase> DatabaseManager::GetListedDatabases(ClientContext &context) {
+	vector<ListedDatabase> result;
 	// the lock protects the names of the databases
 	lock_guard<mutex> guard(databases_lock);
-	MetaTransaction::Get(context).UseListedDatabases(databases);
+	result.reserve(databases.size() + 2);
+	for (auto &database : GetDatabasesInternal(guard, context, optional_idx())) {
+		if (database->GetVisibility() == AttachVisibility::HIDDEN) {
+			continue;
+		}
+		ListedDatabase listed;
+		listed.name = database->GetName();
+		listed.database = std::move(database);
+		result.push_back(std::move(listed));
+	}
+	return result;
+}
+
+vector<ListedDatabase>
+DatabaseManager::UseListedDatabases(ClientContext &context,
+                                    const std::function<void(vector<ListedDatabase> &)> &filter) {
+	while (true) {
+		context.InterruptCheck();
+		auto listed_databases = GetListedDatabases(context);
+		if (filter) {
+			filter(listed_databases);
+		}
+		// the lock protects the names of the databases
+		lock_guard<mutex> guard(databases_lock);
+		auto renamed = std::any_of(listed_databases.begin(), listed_databases.end(), [](const ListedDatabase &listed) {
+			return listed.database->GetName().GetIdentifierName() != listed.name.GetIdentifierName();
+		});
+		if (!renamed) {
+			MetaTransaction::Get(context).UseListedDatabases(listed_databases);
+			return listed_databases;
+		}
+	}
 }
 
 shared_ptr<AttachedDatabase> DatabaseManager::GetDatabaseInternal(const lock_guard<mutex> &, const Identifier &name) {
@@ -605,9 +664,15 @@ void DatabaseManager::SetDefaultDatabase(const Identifier &name) {
 
 vector<shared_ptr<AttachedDatabase>> DatabaseManager::GetDatabases(ClientContext &context,
                                                                    const optional_idx max_db_count) {
+	lock_guard<mutex> guard(databases_lock);
+	return GetDatabasesInternal(guard, context, max_db_count);
+}
+
+vector<shared_ptr<AttachedDatabase>> DatabaseManager::GetDatabasesInternal(const lock_guard<mutex> &,
+                                                                           ClientContext &context,
+                                                                           const optional_idx max_db_count) {
 	vector<shared_ptr<AttachedDatabase>> result;
 
-	lock_guard<mutex> guard(databases_lock);
 	idx_t count = 2;
 	for (auto &entry : databases) {
 		if (max_db_count.IsValid() && count >= max_db_count.GetIndex()) {

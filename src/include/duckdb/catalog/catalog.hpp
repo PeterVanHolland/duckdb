@@ -64,6 +64,7 @@ class PragmaFunctionCatalogEntry;
 class CatalogSet;
 class DatabaseInstance;
 class DependencyManager;
+class ListedDatabaseNames;
 
 struct CatalogLookup;
 struct CatalogEntryLookup;
@@ -497,6 +498,9 @@ public:
 	DUCKDB_API static vector<reference<SchemaCatalogEntry>> GetSchemas(CatalogEntryRetriever &retriever,
 	                                                                   const string &catalog_name);
 	DUCKDB_API static vector<reference<SchemaCatalogEntry>> GetAllSchemas(ClientContext &context);
+	//! Also returns the captured database names, which a listing shows
+	DUCKDB_API static vector<reference<SchemaCatalogEntry>> GetAllSchemas(ClientContext &context,
+	                                                                      ListedDatabaseNames &database_names);
 
 	static vector<reference<CatalogEntry>> GetAllEntries(ClientContext &context, CatalogType catalog_type);
 

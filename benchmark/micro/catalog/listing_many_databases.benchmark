@@ -1,0 +1,121 @@
+# name: benchmark/micro/catalog/listing_many_databases.benchmark
+# description: Catalog listings of one statement over many attached databases
+# group: [catalog]
+
+name Listing Many Databases
+group catalog
+
+load
+ATTACH ':memory:' AS db000; ATTACH ':memory:' AS db001; ATTACH ':memory:' AS db002; ATTACH ':memory:' AS db003;
+ATTACH ':memory:' AS db004; ATTACH ':memory:' AS db005; ATTACH ':memory:' AS db006; ATTACH ':memory:' AS db007;
+ATTACH ':memory:' AS db008; ATTACH ':memory:' AS db009; ATTACH ':memory:' AS db010; ATTACH ':memory:' AS db011;
+ATTACH ':memory:' AS db012; ATTACH ':memory:' AS db013; ATTACH ':memory:' AS db014; ATTACH ':memory:' AS db015;
+ATTACH ':memory:' AS db016; ATTACH ':memory:' AS db017; ATTACH ':memory:' AS db018; ATTACH ':memory:' AS db019;
+ATTACH ':memory:' AS db020; ATTACH ':memory:' AS db021; ATTACH ':memory:' AS db022; ATTACH ':memory:' AS db023;
+ATTACH ':memory:' AS db024; ATTACH ':memory:' AS db025; ATTACH ':memory:' AS db026; ATTACH ':memory:' AS db027;
+ATTACH ':memory:' AS db028; ATTACH ':memory:' AS db029; ATTACH ':memory:' AS db030; ATTACH ':memory:' AS db031;
+ATTACH ':memory:' AS db032; ATTACH ':memory:' AS db033; ATTACH ':memory:' AS db034; ATTACH ':memory:' AS db035;
+ATTACH ':memory:' AS db036; ATTACH ':memory:' AS db037; ATTACH ':memory:' AS db038; ATTACH ':memory:' AS db039;
+ATTACH ':memory:' AS db040; ATTACH ':memory:' AS db041; ATTACH ':memory:' AS db042; ATTACH ':memory:' AS db043;
+ATTACH ':memory:' AS db044; ATTACH ':memory:' AS db045; ATTACH ':memory:' AS db046; ATTACH ':memory:' AS db047;
+ATTACH ':memory:' AS db048; ATTACH ':memory:' AS db049; ATTACH ':memory:' AS db050; ATTACH ':memory:' AS db051;
+ATTACH ':memory:' AS db052; ATTACH ':memory:' AS db053; ATTACH ':memory:' AS db054; ATTACH ':memory:' AS db055;
+ATTACH ':memory:' AS db056; ATTACH ':memory:' AS db057; ATTACH ':memory:' AS db058; ATTACH ':memory:' AS db059;
+ATTACH ':memory:' AS db060; ATTACH ':memory:' AS db061; ATTACH ':memory:' AS db062; ATTACH ':memory:' AS db063;
+ATTACH ':memory:' AS db064; ATTACH ':memory:' AS db065; ATTACH ':memory:' AS db066; ATTACH ':memory:' AS db067;
+ATTACH ':memory:' AS db068; ATTACH ':memory:' AS db069; ATTACH ':memory:' AS db070; ATTACH ':memory:' AS db071;
+ATTACH ':memory:' AS db072; ATTACH ':memory:' AS db073; ATTACH ':memory:' AS db074; ATTACH ':memory:' AS db075;
+ATTACH ':memory:' AS db076; ATTACH ':memory:' AS db077; ATTACH ':memory:' AS db078; ATTACH ':memory:' AS db079;
+ATTACH ':memory:' AS db080; ATTACH ':memory:' AS db081; ATTACH ':memory:' AS db082; ATTACH ':memory:' AS db083;
+ATTACH ':memory:' AS db084; ATTACH ':memory:' AS db085; ATTACH ':memory:' AS db086; ATTACH ':memory:' AS db087;
+ATTACH ':memory:' AS db088; ATTACH ':memory:' AS db089; ATTACH ':memory:' AS db090; ATTACH ':memory:' AS db091;
+ATTACH ':memory:' AS db092; ATTACH ':memory:' AS db093; ATTACH ':memory:' AS db094; ATTACH ':memory:' AS db095;
+ATTACH ':memory:' AS db096; ATTACH ':memory:' AS db097; ATTACH ':memory:' AS db098; ATTACH ':memory:' AS db099;
+ATTACH ':memory:' AS db100; ATTACH ':memory:' AS db101; ATTACH ':memory:' AS db102; ATTACH ':memory:' AS db103;
+ATTACH ':memory:' AS db104; ATTACH ':memory:' AS db105; ATTACH ':memory:' AS db106; ATTACH ':memory:' AS db107;
+ATTACH ':memory:' AS db108; ATTACH ':memory:' AS db109; ATTACH ':memory:' AS db110; ATTACH ':memory:' AS db111;
+ATTACH ':memory:' AS db112; ATTACH ':memory:' AS db113; ATTACH ':memory:' AS db114; ATTACH ':memory:' AS db115;
+ATTACH ':memory:' AS db116; ATTACH ':memory:' AS db117; ATTACH ':memory:' AS db118; ATTACH ':memory:' AS db119;
+ATTACH ':memory:' AS db120; ATTACH ':memory:' AS db121; ATTACH ':memory:' AS db122; ATTACH ':memory:' AS db123;
+ATTACH ':memory:' AS db124; ATTACH ':memory:' AS db125; ATTACH ':memory:' AS db126; ATTACH ':memory:' AS db127;
+ATTACH ':memory:' AS db128; ATTACH ':memory:' AS db129; ATTACH ':memory:' AS db130; ATTACH ':memory:' AS db131;
+ATTACH ':memory:' AS db132; ATTACH ':memory:' AS db133; ATTACH ':memory:' AS db134; ATTACH ':memory:' AS db135;
+ATTACH ':memory:' AS db136; ATTACH ':memory:' AS db137; ATTACH ':memory:' AS db138; ATTACH ':memory:' AS db139;
+ATTACH ':memory:' AS db140; ATTACH ':memory:' AS db141; ATTACH ':memory:' AS db142; ATTACH ':memory:' AS db143;
+ATTACH ':memory:' AS db144; ATTACH ':memory:' AS db145; ATTACH ':memory:' AS db146; ATTACH ':memory:' AS db147;
+ATTACH ':memory:' AS db148; ATTACH ':memory:' AS db149; ATTACH ':memory:' AS db150; ATTACH ':memory:' AS db151;
+ATTACH ':memory:' AS db152; ATTACH ':memory:' AS db153; ATTACH ':memory:' AS db154; ATTACH ':memory:' AS db155;
+ATTACH ':memory:' AS db156; ATTACH ':memory:' AS db157; ATTACH ':memory:' AS db158; ATTACH ':memory:' AS db159;
+ATTACH ':memory:' AS db160; ATTACH ':memory:' AS db161; ATTACH ':memory:' AS db162; ATTACH ':memory:' AS db163;
+ATTACH ':memory:' AS db164; ATTACH ':memory:' AS db165; ATTACH ':memory:' AS db166; ATTACH ':memory:' AS db167;
+ATTACH ':memory:' AS db168; ATTACH ':memory:' AS db169; ATTACH ':memory:' AS db170; ATTACH ':memory:' AS db171;
+ATTACH ':memory:' AS db172; ATTACH ':memory:' AS db173; ATTACH ':memory:' AS db174; ATTACH ':memory:' AS db175;
+ATTACH ':memory:' AS db176; ATTACH ':memory:' AS db177; ATTACH ':memory:' AS db178; ATTACH ':memory:' AS db179;
+ATTACH ':memory:' AS db180; ATTACH ':memory:' AS db181; ATTACH ':memory:' AS db182; ATTACH ':memory:' AS db183;
+ATTACH ':memory:' AS db184; ATTACH ':memory:' AS db185; ATTACH ':memory:' AS db186; ATTACH ':memory:' AS db187;
+ATTACH ':memory:' AS db188; ATTACH ':memory:' AS db189; ATTACH ':memory:' AS db190; ATTACH ':memory:' AS db191;
+ATTACH ':memory:' AS db192; ATTACH ':memory:' AS db193; ATTACH ':memory:' AS db194; ATTACH ':memory:' AS db195;
+ATTACH ':memory:' AS db196; ATTACH ':memory:' AS db197; ATTACH ':memory:' AS db198; ATTACH ':memory:' AS db199;
+ATTACH ':memory:' AS db200; ATTACH ':memory:' AS db201; ATTACH ':memory:' AS db202; ATTACH ':memory:' AS db203;
+ATTACH ':memory:' AS db204; ATTACH ':memory:' AS db205; ATTACH ':memory:' AS db206; ATTACH ':memory:' AS db207;
+ATTACH ':memory:' AS db208; ATTACH ':memory:' AS db209; ATTACH ':memory:' AS db210; ATTACH ':memory:' AS db211;
+ATTACH ':memory:' AS db212; ATTACH ':memory:' AS db213; ATTACH ':memory:' AS db214; ATTACH ':memory:' AS db215;
+ATTACH ':memory:' AS db216; ATTACH ':memory:' AS db217; ATTACH ':memory:' AS db218; ATTACH ':memory:' AS db219;
+ATTACH ':memory:' AS db220; ATTACH ':memory:' AS db221; ATTACH ':memory:' AS db222; ATTACH ':memory:' AS db223;
+ATTACH ':memory:' AS db224; ATTACH ':memory:' AS db225; ATTACH ':memory:' AS db226; ATTACH ':memory:' AS db227;
+ATTACH ':memory:' AS db228; ATTACH ':memory:' AS db229; ATTACH ':memory:' AS db230; ATTACH ':memory:' AS db231;
+ATTACH ':memory:' AS db232; ATTACH ':memory:' AS db233; ATTACH ':memory:' AS db234; ATTACH ':memory:' AS db235;
+ATTACH ':memory:' AS db236; ATTACH ':memory:' AS db237; ATTACH ':memory:' AS db238; ATTACH ':memory:' AS db239;
+ATTACH ':memory:' AS db240; ATTACH ':memory:' AS db241; ATTACH ':memory:' AS db242; ATTACH ':memory:' AS db243;
+ATTACH ':memory:' AS db244; ATTACH ':memory:' AS db245; ATTACH ':memory:' AS db246; ATTACH ':memory:' AS db247;
+ATTACH ':memory:' AS db248; ATTACH ':memory:' AS db249; ATTACH ':memory:' AS db250; ATTACH ':memory:' AS db251;
+ATTACH ':memory:' AS db252; ATTACH ':memory:' AS db253; ATTACH ':memory:' AS db254; ATTACH ':memory:' AS db255;
+ATTACH ':memory:' AS db256; ATTACH ':memory:' AS db257; ATTACH ':memory:' AS db258; ATTACH ':memory:' AS db259;
+ATTACH ':memory:' AS db260; ATTACH ':memory:' AS db261; ATTACH ':memory:' AS db262; ATTACH ':memory:' AS db263;
+ATTACH ':memory:' AS db264; ATTACH ':memory:' AS db265; ATTACH ':memory:' AS db266; ATTACH ':memory:' AS db267;
+ATTACH ':memory:' AS db268; ATTACH ':memory:' AS db269; ATTACH ':memory:' AS db270; ATTACH ':memory:' AS db271;
+ATTACH ':memory:' AS db272; ATTACH ':memory:' AS db273; ATTACH ':memory:' AS db274; ATTACH ':memory:' AS db275;
+ATTACH ':memory:' AS db276; ATTACH ':memory:' AS db277; ATTACH ':memory:' AS db278; ATTACH ':memory:' AS db279;
+ATTACH ':memory:' AS db280; ATTACH ':memory:' AS db281; ATTACH ':memory:' AS db282; ATTACH ':memory:' AS db283;
+ATTACH ':memory:' AS db284; ATTACH ':memory:' AS db285; ATTACH ':memory:' AS db286; ATTACH ':memory:' AS db287;
+ATTACH ':memory:' AS db288; ATTACH ':memory:' AS db289; ATTACH ':memory:' AS db290; ATTACH ':memory:' AS db291;
+ATTACH ':memory:' AS db292; ATTACH ':memory:' AS db293; ATTACH ':memory:' AS db294; ATTACH ':memory:' AS db295;
+ATTACH ':memory:' AS db296; ATTACH ':memory:' AS db297; ATTACH ':memory:' AS db298; ATTACH ':memory:' AS db299;
+ATTACH ':memory:' AS db300; ATTACH ':memory:' AS db301; ATTACH ':memory:' AS db302; ATTACH ':memory:' AS db303;
+ATTACH ':memory:' AS db304; ATTACH ':memory:' AS db305; ATTACH ':memory:' AS db306; ATTACH ':memory:' AS db307;
+ATTACH ':memory:' AS db308; ATTACH ':memory:' AS db309; ATTACH ':memory:' AS db310; ATTACH ':memory:' AS db311;
+ATTACH ':memory:' AS db312; ATTACH ':memory:' AS db313; ATTACH ':memory:' AS db314; ATTACH ':memory:' AS db315;
+ATTACH ':memory:' AS db316; ATTACH ':memory:' AS db317; ATTACH ':memory:' AS db318; ATTACH ':memory:' AS db319;
+ATTACH ':memory:' AS db320; ATTACH ':memory:' AS db321; ATTACH ':memory:' AS db322; ATTACH ':memory:' AS db323;
+ATTACH ':memory:' AS db324; ATTACH ':memory:' AS db325; ATTACH ':memory:' AS db326; ATTACH ':memory:' AS db327;
+ATTACH ':memory:' AS db328; ATTACH ':memory:' AS db329; ATTACH ':memory:' AS db330; ATTACH ':memory:' AS db331;
+ATTACH ':memory:' AS db332; ATTACH ':memory:' AS db333; ATTACH ':memory:' AS db334; ATTACH ':memory:' AS db335;
+ATTACH ':memory:' AS db336; ATTACH ':memory:' AS db337; ATTACH ':memory:' AS db338; ATTACH ':memory:' AS db339;
+ATTACH ':memory:' AS db340; ATTACH ':memory:' AS db341; ATTACH ':memory:' AS db342; ATTACH ':memory:' AS db343;
+ATTACH ':memory:' AS db344; ATTACH ':memory:' AS db345; ATTACH ':memory:' AS db346; ATTACH ':memory:' AS db347;
+ATTACH ':memory:' AS db348; ATTACH ':memory:' AS db349; ATTACH ':memory:' AS db350; ATTACH ':memory:' AS db351;
+ATTACH ':memory:' AS db352; ATTACH ':memory:' AS db353; ATTACH ':memory:' AS db354; ATTACH ':memory:' AS db355;
+ATTACH ':memory:' AS db356; ATTACH ':memory:' AS db357; ATTACH ':memory:' AS db358; ATTACH ':memory:' AS db359;
+ATTACH ':memory:' AS db360; ATTACH ':memory:' AS db361; ATTACH ':memory:' AS db362; ATTACH ':memory:' AS db363;
+ATTACH ':memory:' AS db364; ATTACH ':memory:' AS db365; ATTACH ':memory:' AS db366; ATTACH ':memory:' AS db367;
+ATTACH ':memory:' AS db368; ATTACH ':memory:' AS db369; ATTACH ':memory:' AS db370; ATTACH ':memory:' AS db371;
+ATTACH ':memory:' AS db372; ATTACH ':memory:' AS db373; ATTACH ':memory:' AS db374; ATTACH ':memory:' AS db375;
+ATTACH ':memory:' AS db376; ATTACH ':memory:' AS db377; ATTACH ':memory:' AS db378; ATTACH ':memory:' AS db379;
+ATTACH ':memory:' AS db380; ATTACH ':memory:' AS db381; ATTACH ':memory:' AS db382; ATTACH ':memory:' AS db383;
+ATTACH ':memory:' AS db384; ATTACH ':memory:' AS db385; ATTACH ':memory:' AS db386; ATTACH ':memory:' AS db387;
+ATTACH ':memory:' AS db388; ATTACH ':memory:' AS db389; ATTACH ':memory:' AS db390; ATTACH ':memory:' AS db391;
+ATTACH ':memory:' AS db392; ATTACH ':memory:' AS db393; ATTACH ':memory:' AS db394; ATTACH ':memory:' AS db395;
+ATTACH ':memory:' AS db396; ATTACH ':memory:' AS db397; ATTACH ':memory:' AS db398; ATTACH ':memory:' AS db399;
+
+run
+WITH RECURSIVE listings(round, first_database, last_database) AS (
+	SELECT 0, NULL::VARCHAR, NULL::VARCHAR
+	UNION ALL
+	SELECT round + 1, (SELECT min(database_name) FROM duckdb_schemas()), (SELECT max(database_name) FROM duckdb_schemas())
+	FROM listings
+	WHERE round < 1000
+)
+SELECT max(round), max(first_database), max(last_database) FROM listings
+
+result III
+1000	db000	temp

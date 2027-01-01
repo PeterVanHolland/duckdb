@@ -20,6 +20,7 @@ struct DuckDBSequencesData : public GlobalTableFunctionState {
 	vector<reference<CatalogEntry>> entries;
 	idx_t offset;
 	SystemCatalogScannerStats stats;
+	ListedDatabaseNames database_names;
 };
 
 static unique_ptr<FunctionData> DuckDBSequencesBind(ClientContext &context, TableFunctionBindInput &input,
@@ -82,7 +83,8 @@ unique_ptr<GlobalTableFunctionState> DuckDBSequencesInit(ClientContext &context,
 	auto result = make_uniq<DuckDBSequencesData>();
 
 	// collect the sequences that survive the pushed-down filters
-	result->entries = SystemCatalogScanner::GetEntries(context, input, CatalogType::SEQUENCE_ENTRY, result->stats);
+	result->entries = SystemCatalogScanner::GetEntries(context, input, CatalogType::SEQUENCE_ENTRY, result->stats,
+	                                                   result->database_names);
 	return std::move(result);
 }
 
@@ -133,7 +135,7 @@ void DuckDBSequencesFunction(ClientContext &context, TableFunctionInput &data_p,
 		auto &seq = data.entries[data.offset++].get().Cast<SequenceCatalogEntry>();
 		auto seq_data = seq.GetData();
 
-		database_name.Append(Value(seq.catalog.GetName()));
+		database_name.Append(Value(data.database_names.GetName(seq.catalog)));
 		database_oid.Append(Value::BIGINT(NumericCast<int64_t>(seq.catalog.GetOid())));
 		schema_name.Append(Value(seq.schema.name));
 		schema_oid.Append(Value::BIGINT(NumericCast<int64_t>(seq.schema.oid)));

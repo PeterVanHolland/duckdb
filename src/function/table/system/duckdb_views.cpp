@@ -20,6 +20,7 @@ struct DuckDBViewsData : public GlobalTableFunctionState {
 	vector<ColumnIndex> column_ids;
 	idx_t offset;
 	SystemCatalogScannerStats stats;
+	ListedDatabaseNames database_names;
 };
 
 static unique_ptr<FunctionData> DuckDBViewsBind(ClientContext &context, TableFunctionBindInput &input,
@@ -73,7 +74,8 @@ unique_ptr<GlobalTableFunctionState> DuckDBViewsInit(ClientContext &context, Tab
 	auto result = make_uniq<DuckDBViewsData>();
 
 	// collect the views that survive the pushed-down filters
-	result->entries = SystemCatalogScanner::GetEntries(context, input, CatalogType::VIEW_ENTRY, result->stats);
+	result->entries = SystemCatalogScanner::GetEntries(context, input, CatalogType::VIEW_ENTRY, result->stats,
+	                                                   result->database_names);
 	result->column_ids = input.column_indexes;
 	return std::move(result);
 }
@@ -101,7 +103,7 @@ void DuckDBViewsFunction(ClientContext &context, TableFunctionInput &data_p, Dat
 			switch (column_id) {
 			case 0:
 				// database_name, VARCHAR
-				col_vector.Append(Value(view.catalog.GetName()));
+				col_vector.Append(Value(data.database_names.GetName(view.catalog)));
 				break;
 			case 1:
 				// database_oid, BIGINT

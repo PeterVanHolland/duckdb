@@ -8,6 +8,7 @@
 #include "duckdb/function/table/system_functions.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/client_data.hpp"
+#include "duckdb/main/database_manager.hpp"
 #include "duckdb/parser/constraint.hpp"
 #include "duckdb/parser/constraints/check_constraint.hpp"
 #include "duckdb/parser/constraints/foreign_key_constraint.hpp"
@@ -40,6 +41,7 @@ struct DuckDBConstraintsData : public GlobalTableFunctionState {
 	idx_t constraint_offset;
 	idx_t unique_constraint_offset;
 	identifier_set_t constraint_names;
+	ListedDatabaseNames database_names;
 };
 
 static unique_ptr<FunctionData> DuckDBConstraintsBind(ClientContext &context, TableFunctionBindInput &input,
@@ -101,7 +103,7 @@ unique_ptr<GlobalTableFunctionState> DuckDBConstraintsInit(ClientContext &contex
 	auto result = make_uniq<DuckDBConstraintsData>();
 
 	// scan all the schemas for tables and collect them
-	auto schemas = Catalog::GetAllSchemas(context);
+	auto schemas = Catalog::GetAllSchemas(context, result->database_names);
 
 	for (auto &schema : schemas) {
 		vector<reference<CatalogEntry>> entries;
@@ -281,7 +283,7 @@ void DuckDBConstraintsFunction(ClientContext &context, TableFunctionInput &data_
 				throw NotImplementedException("Unimplemented constraint for duckdb_constraints");
 			}
 
-			database_name.Append(Value(table.schema.catalog.GetName()));
+			database_name.Append(Value(data.database_names.GetName(table.schema.catalog)));
 			database_oid.Append(Value::BIGINT(NumericCast<int64_t>(table.schema.catalog.GetOid())));
 			schema_name.Append(Value(table.schema.name));
 			schema_oid.Append(Value::BIGINT(NumericCast<int64_t>(table.schema.oid)));
