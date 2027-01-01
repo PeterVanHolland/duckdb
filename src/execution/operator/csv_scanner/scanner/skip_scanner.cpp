@@ -3,8 +3,13 @@
 
 namespace duckdb {
 
-SkipResult::SkipResult(CSVStates &states, CSVStateMachine &state_machine, idx_t rows_to_skip_p)
-    : ScannerResult(states, state_machine, STANDARD_VECTOR_SIZE), rows_to_skip(rows_to_skip_p) {
+SkipResult::SkipResult(CSVStates &states, CSVStateMachine &state_machine, idx_t rows_to_skip_p, bool skip_header_p)
+    : ScannerResult(states, state_machine, STANDARD_VECTOR_SIZE), skip_header(skip_header_p),
+      rows_to_skip(rows_to_skip_p) {
+}
+
+bool SkipResult::AtHeader() const {
+	return skip_header && row_count + 1 == rows_to_skip;
 }
 
 void SkipResult::AddValue(SkipResult &result, const idx_t buffer_pos) {
@@ -53,13 +58,17 @@ void SkipResult::InvalidState(SkipResult &result) {
 }
 
 bool SkipResult::EmptyLine(SkipResult &result, const idx_t buffer_pos) {
+	if (result.AtHeader() && result.state_machine.dialect_options.num_cols != 1) {
+		// Only a file with one column has rows that are an empty line
+		return false;
+	}
 	return AddRow(result, buffer_pos);
 }
 
 SkipScanner::SkipScanner(shared_ptr<CSVBufferManager> buffer_manager, const shared_ptr<CSVStateMachine> &state_machine,
-                         shared_ptr<CSVErrorHandler> error_handler, idx_t rows_to_skip)
+                         shared_ptr<CSVErrorHandler> error_handler, idx_t rows_to_skip, bool skip_header)
     : BaseScanner(std::move(buffer_manager), state_machine, std::move(error_handler)),
-      result(states, *state_machine, rows_to_skip) {
+      result(states, *state_machine, rows_to_skip, skip_header) {
 }
 
 SkipResult &SkipScanner::ParseChunk() {
@@ -73,6 +82,10 @@ SkipResult &SkipScanner::GetResult() {
 
 void SkipScanner::Initialize() {
 	states.Initialize();
+	if (result.AtHeader()) {
+		// No row comes before the header, so it starts behind the byte order mark
+		StringUtil::SkipBOM(buffer_handle_ptr, cur_buffer_handle->actual_size, iterator.pos.buffer_pos);
+	}
 }
 
 void SkipScanner::FinalizeChunkProcess() {
