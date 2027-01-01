@@ -189,7 +189,7 @@ bool CastStatistics::CanPropagate(const LogicalType &source, const LogicalType &
 	}
 	case LogicalTypeId::TIMESTAMP_TZ:
 	case LogicalTypeId::TIMESTAMP_TZ_NS: {
-		if (IsPlainTimestamp(source.id())) {
+		if (IsPlainTimestamp(source.id()) || source.id() == LogicalTypeId::DATE) {
 			return false;
 		}
 		break;

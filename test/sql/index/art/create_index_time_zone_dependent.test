@@ -13,7 +13,7 @@ CREATE TABLE t (id INTEGER, ts TIMESTAMPTZ, s VARCHAR, naive TIMESTAMP);
 statement ok
 INSERT INTO t VALUES (1, '2026-01-01 00:00:00+00', '2026-01-01 00:00:00', '2026-01-01 00:00:00');
 
-foreach expression ts::VARCHAR date_part('hour',ts) strftime(ts,'%H') ts::DATE s::TIMESTAMPTZ ts+INTERVAL'1day' timezone('UTC',ts)::VARCHAR [ts]::VARCHAR [ts]::VARCHAR[] [ts]::TIMESTAMPTZ[1]::VARCHAR[1] row(ts)::VARCHAR map([ts],[1])::MAP(VARCHAR,INTEGER) coalesce(ts::VARCHAR,s)
+foreach expression ts::VARCHAR date_part('hour',ts) strftime(ts,'%H') ts::DATE s::TIMESTAMPTZ naive::TIMESTAMPTZ_NS ts+INTERVAL'1day' timezone('UTC',ts)::VARCHAR [ts]::VARCHAR [ts]::VARCHAR[] [ts]::TIMESTAMPTZ[1]::VARCHAR[1] row(ts)::VARCHAR map([ts],[1])::MAP(VARCHAR,INTEGER) coalesce(ts::VARCHAR,s)
 
 statement error
 CREATE INDEX i ON t (({expression}));
