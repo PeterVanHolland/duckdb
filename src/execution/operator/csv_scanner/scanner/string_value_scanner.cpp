@@ -2662,10 +2662,33 @@ void StringValueScanner::FinalizeChunkProcess() {
 
 void StringValueScanner::FinishBoundaryScan(const bool moved) {
 	if (cur_buffer_handle) {
+		const auto &line_ends = state_machine->dialect_options.state_machine_options;
+		const bool line_feed_needs_pair = line_ends.PairEndsRecord() && !line_ends.LineFeedEndsRecord();
+		const idx_t next_start = moved ? 0 : iterator.pos.buffer_pos;
+		const bool at_range_end = moved || next_start == iterator.GetEndPos();
 		if (moved && result.cur_col_id > 0) {
 			ProcessExtraRow();
 		} else if (!moved) {
 			ProcessExtraRow();
+		}
+		if (line_feed_needs_pair && at_range_end && iterator.pos.buffer_pos == next_start + 1 &&
+		    buffer_handle_ptr[next_start] == '\n' && states.IsState(CSVState::RECORD_SEPARATOR)) {
+			// A line feed alone ended the row, the next scan may take it for the end of a \r\n and skip a line
+			InitializeStrictStateMachine();
+			CSVBufferEnd before_start;
+			iterator.pos.buffer_pos = next_start;
+			const bool line_skipped =
+			    !BytesBeforeStart(before_start) || StartStateBehind(before_start) == CSVState::STANDARD_NEWLINE;
+			iterator.pos.buffer_pos = next_start + 1;
+			if (line_skipped && static_cast<idx_t>(result.number_of_rows) >= result.result_size) {
+				// The next chunk has room for the row of that line
+				iterator.SetEnd(next_start);
+				iterator.done = false;
+				return;
+			}
+			if (line_skipped) {
+				ProcessExtraRow();
+			}
 		}
 		if (cur_buffer_handle->is_last_buffer && iterator.pos.buffer_pos >= cur_buffer_handle->actual_size) {
 			// the last buffer has no next buffer to wait for
