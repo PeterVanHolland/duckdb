@@ -1,0 +1,22 @@
+# name: benchmark/micro/parquet/read_files_with_open_options.benchmark
+# description: Read 2000 small Parquet files that are given as structs with the options to open them
+# group: [parquet]
+
+name Read Files With Open Options
+group micro
+subgroup parquet
+
+require parquet
+
+load
+COPY (SELECT range AS id, range % 97 AS k FROM range(2000 * 2048)) TO '${BENCHMARK_DIR}/read_files_with_open_options' (FORMAT parquet, ROW_GROUP_SIZE 2048, FILE_SIZE_BYTES '4KB', OVERWRITE_OR_IGNORE TRUE);
+SET VARIABLE files_with_open_options = (
+	SELECT list({'filename': file, 'validate_external_file_cache': false} ORDER BY file)
+	FROM glob('${BENCHMARK_DIR}/read_files_with_open_options/*.parquet')
+);
+
+run
+SELECT count(*), sum(id) FROM read_parquet(getvariable('files_with_open_options'));
+
+result II
+4096000	8388605952000

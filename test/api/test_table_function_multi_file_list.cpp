@@ -1,6 +1,7 @@
 #include "catch.hpp"
 #include "test_helpers.hpp"
 #include "duckdb/common/file_system.hpp"
+#include "duckdb/common/multi_file/multi_file_reader.hpp"
 #include "duckdb/common/multi_file/table_function_multi_file_list.hpp"
 #include "duckdb/main/client_context.hpp"
 
@@ -62,5 +63,40 @@ TEST_CASE("TableFunctionMultiFileList lists the files a table function produces"
 		                    Catch::Contains("cannot provide a file list"));
 		REQUIRE_THROWS_WITH(TableFunctionMultiFileList(context, Identifier("no_such_function"), {Value(glob)}),
 		                    Catch::Contains("no_such_function"));
+	}
+}
+
+TEST_CASE("MultiFileReader lists files with open options as they are given", "[multifile]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	auto &context = *con.context;
+
+	// a VARIANT does not keep a MAP
+	auto columns = Value::MAP(LogicalType::VARCHAR, LogicalType::INTEGER, {Value("a")}, {Value::INTEGER(1)});
+	vector<OpenFileInfo> files;
+	for (idx_t i = 0; i < 3; i++) {
+		OpenFileInfo file("file_" + to_string(i) + ".parquet");
+		file.extended_info = make_shared_ptr<ExtendedOpenFileInfo>();
+		file.extended_info->options["file_size"] = Value::UBIGINT(i);
+		file.extended_info->options["columns"] = columns;
+		files.push_back(std::move(file));
+	}
+	auto reader = MultiFileReader::CreateDefault("read_parquet");
+	auto file_list = reader->CreateFileList(context, files);
+	REQUIRE(file_list->GetExpandResult() == FileExpandResult::MULTIPLE_FILES);
+	auto listed_files = file_list->GetAllFiles();
+	REQUIRE(listed_files.size() == 3);
+	for (idx_t i = 0; i < 3; i++) {
+		REQUIRE(listed_files[i].path == "file_" + to_string(i) + ".parquet");
+		REQUIRE(listed_files[i].extended_info);
+		auto &options = listed_files[i].extended_info->options;
+		REQUIRE(options.size() == 2);
+		REQUIRE(options.at("file_size").type() == LogicalType::UBIGINT);
+		REQUIRE(options.at("file_size").GetValue<idx_t>() == i);
+		auto &listed_columns = options.at("columns");
+		INFO(listed_columns.type().ToString());
+		REQUIRE(listed_columns.type() == columns.type());
+		REQUIRE(Value::NotDistinctFrom(listed_columns, columns));
 	}
 }
