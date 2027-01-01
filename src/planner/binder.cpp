@@ -706,6 +706,15 @@ optional_ptr<CatalogEntry> Binder::GetCatalogEntry(const EntryLookupInfo &lookup
 	return entry_retriever.GetEntry(lookup_info, on_entry_not_found);
 }
 
+StandardEntry &Binder::GetCurrentFunction(StandardEntry &function) {
+	auto &catalog = function.ParentCatalog();
+	if (!catalog.IsSystemCatalog()) {
+		return function;
+	}
+	return function.schema.GetEntry(catalog.GetCatalogTransaction(context), function.type, function.name)
+	    ->Cast<StandardEntry>();
+}
+
 optional_ptr<CatalogEntry> Binder::FindScopedMacro(const EntryLookupInfo &lookup_info) {
 	auto lookup_type = lookup_info.GetCatalogType();
 	if (lookup_type != CatalogType::SCALAR_FUNCTION_ENTRY && lookup_type != CatalogType::AGGREGATE_FUNCTION_ENTRY &&

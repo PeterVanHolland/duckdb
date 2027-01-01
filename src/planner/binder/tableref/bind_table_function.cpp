@@ -522,11 +522,11 @@ BoundStatement Binder::Bind(TableFunctionRef &ref) {
 	}
 
 	// selection, named-argument checking, folding and casting all happen in the function binder
+	auto &functions = GetCurrentFunction(function).Cast<TableFunctionCatalogEntry>().functions;
 	FunctionBinder function_binder(*this);
-	auto resolved =
-	    table_in_out
-	        ? function_binder.BindTableInOutFunction(function.functions, subquery.types, named_arguments, error)
-	        : function_binder.BindTableFunction(function.functions, positional_arguments, named_arguments, error);
+	auto resolved = table_in_out
+	                    ? function_binder.BindTableInOutFunction(functions, subquery.types, named_arguments, error)
+	                    : function_binder.BindTableFunction(functions, positional_arguments, named_arguments, error);
 	if (!resolved) {
 		error.AddQueryLocation(ref);
 		error.Throw();

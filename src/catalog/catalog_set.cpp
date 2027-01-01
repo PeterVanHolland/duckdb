@@ -400,6 +400,14 @@ bool CatalogSet::AlterEntry(CatalogTransaction transaction, const Identifier &na
 		}
 	}
 	auto new_entry = value.get();
+	// a binder can hold the replaced version of a function while an extension adds overloads without a transaction
+	const bool keep_replaced_version =
+	    !transaction.transaction &&
+	    (alter_info.type == AlterType::ALTER_SCALAR_FUNCTION || alter_info.type == AlterType::ALTER_TABLE_FUNCTION);
+	if (keep_replaced_version) {
+		// make room first, an exception behind the update would destroy the replaced version
+		replaced_functions.emplace_back();
+	}
 	map.UpdateEntry(std::move(value));
 
 	// push the old entry in the undo buffer for this transaction
@@ -419,6 +427,8 @@ bool CatalogSet::AlterEntry(CatalogTransaction transaction, const Identifier &na
 		DuckTransactionManager::Get(GetCatalog().GetAttached())
 		    .PushCatalogEntry(*transaction.transaction, new_entry->Child(), stream.GetData(), stream.GetPosition());
 		CountWrite(transaction);
+	} else if (keep_replaced_version) {
+		replaced_functions.back() = new_entry->TakeChild();
 	} else {
 		// if we don't have a transaction this alter is non-transactional
 		// in that case we are able to just directly destroy the child (if there is any)

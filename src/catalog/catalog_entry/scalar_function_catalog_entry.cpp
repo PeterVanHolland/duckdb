@@ -14,8 +14,12 @@ constexpr const char *ScalarFunctionCatalogEntry::Name;
 ScalarFunctionCatalogEntry::ScalarFunctionCatalogEntry(Catalog &catalog, SchemaCatalogEntry &schema,
                                                        CreateScalarFunctionInfo &info)
     : FunctionEntry(CatalogType::SCALAR_FUNCTION_ENTRY, catalog, schema, info), functions(info.functions) {
+	auto qualified_name = schema.GetQualifiedName(name);
 	for (auto &function : functions.functions) {
-		function = FinalizeFunction(*function);
+		// the overloads of a function that gets altered are shared with its replaced entry
+		if (function->GetQualifiedName() != qualified_name) {
+			function = FinalizeFunction(*function);
+		}
 	}
 }
 
