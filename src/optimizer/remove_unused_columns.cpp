@@ -1447,7 +1447,8 @@ static bool CanExtractScanFilterInputs(const Expression &expression, array_ptr<c
 
 void RemoveUnusedColumns::RegisterScanFilterColumns(LogicalGet &get, vector<ScanFilterExpression> &filter_expressions,
                                                     vector<unique_ptr<Expression>> &retained_columns) {
-	const bool preserve_filter_order = !get.CanReorderFilters();
+	// A filter that keeps its place can only be admitted again as the single filter of the scan.
+	const bool preserve_filter_order = !get.CanReorderFilters() && get.table_filters.GetFilters().size() > 1;
 	get.table_filters.VisitFilters([&](const TableFilter &filter, array_ptr<const ProjectionIndex> columns) {
 		auto &expr_filter = ExpressionFilter::GetExpressionFilter(filter, "RemoveUnusedColumns::VisitGet");
 		if (!preserve_filter_order && get.function.pushdown_expression &&
@@ -1573,6 +1574,7 @@ void RemoveUnusedColumns::RemoveColumnsFromLogicalGet(LogicalGet &get, unique_pt
 	get.SetColumnIds(std::move(new_column_ids));
 
 	vector<unique_ptr<Expression>> changed_filters;
+	bool keep_order = false;
 	if (!extracted_columns.empty()) {
 		get.table_filters.RetainFilters([&](const ExpressionFilter &filter, array_ptr<const ProjectionIndex> columns) {
 			for (auto column : columns) {
@@ -1581,6 +1583,7 @@ void RemoveUnusedColumns::RemoveColumnsFromLogicalGet(LogicalGet &get, unique_pt
 				}
 				for (auto &candidate : filter_expressions) {
 					if (candidate.expression && &candidate.filter.get() == &filter) {
+						keep_order |= !filter.CanReorder();
 						changed_filters.push_back(std::move(candidate.expression));
 						return false;
 					}
@@ -1639,7 +1642,9 @@ void RemoveUnusedColumns::RemoveColumnsFromLogicalGet(LogicalGet &get, unique_pt
 	if (!changed_filters.empty()) {
 		// Extraction can turn one STRUCT input into several scalar inputs. Readmit its safe AND terms
 		// independently so each unary predicate retains the reader support it had before extraction.
-		LogicalFilter::SplitPredicates(changed_filters);
+		if (!keep_order) {
+			LogicalFilter::SplitPredicates(changed_filters);
+		}
 		FilterCombiner combiner(context);
 		vector<unique_ptr<Expression>> residual;
 		for (auto &expression : changed_filters) {
