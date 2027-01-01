@@ -386,6 +386,8 @@ public:
 	optional_ptr<CatalogEntry> GetCatalogEntry(const EntryLookupInfo &lookup_info, OnEntryNotFound on_entry_not_found);
 	//! Find a macro defined in an enclosing WITH clause that matches the (unqualified) lookup
 	optional_ptr<CatalogEntry> FindScopedMacro(const EntryLookupInfo &lookup_info);
+	//! The current entry of a function, binding its arguments can load an extension that adds overloads to it
+	StandardEntry &GetCurrentFunction(StandardEntry &function);
 
 	//! Find all candidate common table expression by name; returns empty vector if none exists
 	optional_ptr<CTEBinding> GetCTEBinding(const BindingAlias &name);

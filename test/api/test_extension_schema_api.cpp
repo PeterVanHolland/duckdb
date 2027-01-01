@@ -9,6 +9,7 @@
 #include "duckdb/catalog/catalog_entry/duck_schema_entry.hpp"
 #include "duckdb/main/extension_helper.hpp"
 #include "duckdb/main/client_data.hpp"
+#include "duckdb/catalog/catalog_entry/scalar_function_catalog_entry.hpp"
 #include "duckdb/catalog/catalog_entry/table_function_catalog_entry.hpp"
 #include "duckdb/catalog/catalog_entry/schema_catalog_entry.hpp"
 #include "duckdb/common/enums/database_modification_type.hpp"
@@ -171,6 +172,22 @@ TEST_CASE("Aliased table function overloads retain catalog identity", "[api][tab
 		CheckTableFunctionQualification(connection, "SELECT * FROM " + name.ToString() + "(2,4)", name, 2);
 		connection.Rollback();
 	}
+}
+
+TEST_CASE("A replaced function entry stays valid and shares its overloads", "[api]") {
+	DuckDB db(nullptr);
+	ExtensionLoader loader(*db.instance, "replaced_function");
+	const Identifier name("replaced_function");
+	loader.RegisterFunction(
+	    ScalarFunction(name, {LogicalType::INTEGER}, LogicalType::INTEGER, ScalarFunction::NopFunction));
+	auto &replaced_entry = loader.GetFunction(name);
+	loader.RegisterFunction(
+	    ScalarFunction(name, {LogicalType::BIGINT}, LogicalType::BIGINT, ScalarFunction::NopFunction));
+
+	REQUIRE(replaced_entry.functions.Size() == 1);
+	auto &functions = loader.GetFunction(name).functions;
+	REQUIRE(functions.Size() == 2);
+	REQUIRE(functions.GetFunctionByOffset(0) == replaced_entry.functions.GetFunctionByOffset(0));
 }
 
 TEST_CASE("Function qualification setters retain existing component semantics", "[api][table_function_qualification]") {

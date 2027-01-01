@@ -419,9 +419,11 @@ bool CatalogSet::AlterEntry(CatalogTransaction transaction, const Identifier &na
 		DuckTransactionManager::Get(GetCatalog().GetAttached())
 		    .PushCatalogEntry(*transaction.transaction, new_entry->Child(), stream.GetData(), stream.GetPosition());
 		CountWrite(transaction);
-	} else {
+	} else if (alter_info.type != AlterType::ALTER_SCALAR_FUNCTION &&
+	           alter_info.type != AlterType::ALTER_TABLE_FUNCTION) {
 		// if we don't have a transaction this alter is non-transactional
 		// in that case we are able to just directly destroy the child (if there is any)
+		// the replaced version of a function stays, a binder can hold it while an extension adds overloads
 		entry_to_destroy = new_entry->TakeChild();
 	}
 

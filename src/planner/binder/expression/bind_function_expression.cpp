@@ -440,8 +440,10 @@ BindResult ExpressionBinder::BindFunction(const FunctionExpression &function, Sc
 		}
 	}
 
+	auto &current_func = binder.GetCurrentFunction(func).Cast<ScalarFunctionCatalogEntry>();
 	FunctionBinder function_binder(binder);
-	auto result = function_binder.BindScalarFunction(func, std::move(arguments), error, function.IsOperator(), &binder);
+	auto result =
+	    function_binder.BindScalarFunction(current_func, std::move(arguments), error, function.IsOperator(), &binder);
 	if (!result && named_fallback) {
 		// a legacy call that does not bind positionally may use names the function declares (e.g. **kwargs)
 		ErrorData named_error;
@@ -455,7 +457,7 @@ BindResult ExpressionBinder::BindFunction(const FunctionExpression &function, Sc
 			named_arguments.emplace_back(arg.GetName(), std::move(bound_arg));
 		}
 		if (!named_error.HasError()) {
-			result = function_binder.BindScalarFunction(func, std::move(named_arguments), named_error,
+			result = function_binder.BindScalarFunction(current_func, std::move(named_arguments), named_error,
 			                                            function.IsOperator(), &binder);
 		}
 	}
