@@ -1,0 +1,88 @@
+# name: test/sql/copy/csv/parallel/csv_parallel_ignored_errors_split_line_break.test
+# description: A parallel CSV scan that ignores errors reads the range behind a split \r\n whose first row is rejected
+# group: [parallel]
+
+statement ok
+SET threads=4
+
+statement ok
+SET VARIABLE crlf = chr(13) || chr(10)
+
+# a scan range of 1024 bytes ends between \r and \n, the row behind them has text behind its closing quote
+statement ok
+COPY (SELECT encode('12,45666' || getvariable('crlf') || repeat('12,45' || getvariable('crlf'), 145) ||
+    '"a"x,2' || getvariable('crlf') || repeat('67,89' || getvariable('crlf'), 253)))
+TO '{TEST_DIR}/split_at_range_end.csv' (FORMAT BLOB)
+
+# the buffer of 4096 bytes ends there
+statement ok
+COPY (SELECT encode('12,4566' || getvariable('crlf') || repeat('12,45' || getvariable('crlf'), 584) ||
+    '"a"x,2' || getvariable('crlf') || repeat('67,89' || getvariable('crlf'), 253)))
+TO '{TEST_DIR}/split_at_buffer_end.csv' (FORMAT BLOB)
+
+foreach options ignore_errors=true store_rejects=true ignore_errors=true,parallel=false
+
+query III
+SELECT count(*), count(*) FILTER (a = '12'), count(*) FILTER (a = '67')
+FROM read_csv('{TEST_DIR}/split_at_range_end.csv', auto_detect=false, header=false, new_line='\r\n', quote='"',
+    escape='"', columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size=4096, max_line_size=64, {options})
+----
+399	146	253
+
+query III
+SELECT count(*), count(*) FILTER (a = '12'), count(*) FILTER (a = '67')
+FROM read_csv('{TEST_DIR}/split_at_buffer_end.csv', auto_detect=false, header=false, new_line='\r\n', quote='"',
+    escape='"', columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size=4096, max_line_size=64, {options})
+----
+838	585	253
+
+# the line break of the rows is not given
+query III
+SELECT count(*), count(*) FILTER (a = '12'), count(*) FILTER (a = '67')
+FROM read_csv('{TEST_DIR}/split_at_range_end.csv', auto_detect=false, header=false, quote='"', escape='"',
+    columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size=4096, max_line_size=64, {options})
+----
+399	146	253
+
+endloop
+
+# the rejected row is recorded once for each read, by the scanner in front of the range
+query ITII
+SELECT line, error_type, count(*), count(DISTINCT scan_id) FROM reject_errors GROUP BY ALL ORDER BY ALL
+----
+147	UNQUOTED VALUE	2	2
+586	UNQUOTED VALUE	1	1
+
+statement ok
+DROP TABLE reject_errors
+
+statement ok
+DROP TABLE reject_scans
+
+# the default sizes, the second scan range starts on the line feed
+statement ok
+COPY (SELECT encode('12,45666' || getvariable('crlf') || repeat('12,45' || getvariable('crlf'), 1198225) ||
+    '"a"x,2' || getvariable('crlf') || repeat('67,89' || getvariable('crlf'), 2000000)))
+TO '{TEST_DIR}/split_at_default_range_end.csv' (FORMAT BLOB)
+
+foreach options ignore_errors=true store_rejects=true ignore_errors=true,parallel=false
+
+query III
+SELECT count(*), count(*) FILTER (a = '12'), count(*) FILTER (a = '67')
+FROM read_csv('{TEST_DIR}/split_at_default_range_end.csv', auto_detect=false, header=false, new_line='\r\n',
+    quote='"', escape='"', columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, {options})
+----
+3198226	1198226	2000000
+
+endloop
+
+query IT
+SELECT line, error_type FROM reject_errors
+----
+1198227	UNQUOTED VALUE
+
+statement ok
+DROP TABLE reject_errors
+
+statement ok
+DROP TABLE reject_scans
