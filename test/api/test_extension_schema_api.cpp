@@ -190,6 +190,22 @@ TEST_CASE("A replaced function entry stays valid and shares its overloads", "[ap
 	REQUIRE(functions.GetFunctionByOffset(0) == replaced_entry.functions.GetFunctionByOffset(0));
 }
 
+TEST_CASE("An extension loader sees the overload that a connection has registered", "[api]") {
+	DuckDB db(nullptr);
+	ExtensionLoader loader(*db.instance, "registered_function");
+	const Identifier name("registered_function");
+	auto overload = [&](const LogicalType &type) {
+		return ScalarFunction(name, {type}, type, ScalarFunction::NopFunction);
+	};
+	loader.RegisterFunction(overload(LogicalType::INTEGER));
+	loader.RegisterFunction(overload(LogicalType::DATE));
+
+	Connection con(db);
+	CreateScalarFunctionInfo info(overload(LogicalType::TIME));
+	con.context->RegisterFunction(info);
+	REQUIRE(loader.GetFunction(name).functions.Size() == 3);
+}
+
 TEST_CASE("Function qualification setters retain existing component semantics", "[api][table_function_qualification]") {
 	for (bool schema_first : {false, true}) {
 		TableFunction function;
