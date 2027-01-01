@@ -1,0 +1,152 @@
+# name: test/sql/timezone/timestamptz_ns_session_time_zone.test
+# description: Casts between TIMESTAMPTZ_NS and the types without a time zone use the session time zone
+# group: [timezone]
+
+require icu
+
+statement ok
+SET TimeZone = 'America/New_York';
+
+# the second time is skipped and the third one is repeated on its day
+query IIII
+SELECT DATE '2021-03-14'::TIMESTAMPTZ_NS, TIMESTAMP '2021-03-14 02:30:00.123456'::TIMESTAMPTZ_NS,
+	TIMESTAMP_MS '2021-11-07 01:30:00.123'::TIMESTAMPTZ_NS, TIMESTAMP_S '2021-11-07 00:59:59'::TIMESTAMPTZ_NS;
+----
+2021-03-14 00:00:00-05	2021-03-14 03:30:00.123456-04	2021-11-07 01:30:00.123-05	2021-11-07 00:59:59-04
+
+query III
+SELECT ts::TIMESTAMP_MS, ts::TIMESTAMP_S, ts::TIMETZ FROM (VALUES
+	(1, TIMESTAMPTZ_NS '2021-11-07 05:30:00.123456789+00'), (2, NULL), (3, '2021-11-08 04:59:59.999999500+00')) t(id, ts)
+ORDER BY id;
+----
+2021-11-07 01:30:00.123	2021-11-07 01:30:00	01:30:00.123457-04
+NULL	NULL	NULL
+2021-11-08 00:00:00	2021-11-08 00:00:00	00:00:00-05
+
+query II
+SELECT [DATE '2021-07-01']::TIMESTAMPTZ_NS[], TIMESTAMPTZ_NS '2021-07-01 12:00:00+00'::VARIANT::TIMESTAMP_S;
+----
+['2021-07-01 00:00:00-04']	2021-07-01 08:00:00
+
+statement ok
+CREATE TEMP TABLE t (id INTEGER, ts TIMESTAMPTZ_NS);
+
+statement ok
+INSERT INTO t VALUES (1, TIMESTAMP '2021-01-01 23:59:59'), (2, DATE '2021-01-02');
+
+query I
+SELECT ts FROM t ORDER BY id;
+----
+2021-01-01 23:59:59-05
+2021-01-02 00:00:00-05
+
+query I
+DELETE FROM t WHERE ts >= DATE '2021-01-02' RETURNING id;
+----
+2
+
+# the midnight of a DATE depends on the time zone, so its statistics do not hold for the cast
+statement ok
+CREATE TEMP TABLE dates AS SELECT DATE '2021-01-01' + i::INTEGER AS d FROM range(2) r(i);
+
+foreach type TIMESTAMPTZ TIMESTAMPTZ_NS
+
+query I
+SELECT d FROM dates WHERE d::VARIANT::{type} >= {type} '2021-01-02 01:00:00+00';
+----
+2021-01-02
+
+endloop
+
+# a time less than a microsecond before an offset change has the offset before it, also before 1970
+query II
+SELECT ts::TIMESTAMPTZ_NS, timezone('America/New_York', ts) FROM (SELECT TIMESTAMP_NS '1969-10-26 00:59:59.999999999' AS ts);
+----
+1969-10-26 00:59:59.999999999-04	1969-10-26 00:59:59.999999999-04
+
+query III
+SELECT ts::TIMESTAMP_NS, ts::TIMESTAMP, ts::TIMESTAMP_MS FROM (SELECT TIMESTAMPTZ_NS '1969-04-27 06:59:59.999999001+00' AS ts);
+----
+1969-04-27 01:59:59.999999001	1969-04-27 01:59:59.999999	1969-04-27 02:00:00
+
+foreach type DATE TIMESTAMP TIMESTAMP_MS TIMESTAMP_S
+
+query IIII
+SELECT '-infinity'::{type}::TIMESTAMPTZ_NS, NULL::{type}::TIMESTAMPTZ_NS, 'infinity'::TIMESTAMPTZ_NS::{type}, NULL::TIMESTAMPTZ_NS::{type};
+----
+-infinity	NULL	infinity	NULL
+
+endloop
+
+query I
+SELECT TRY_CAST('infinity'::TIMESTAMPTZ_NS AS TIMETZ);
+----
+NULL
+
+# coarser types round the local time, away from 1970-01-01 when it is halfway
+statement ok
+SET TimeZone = 'Etc/GMT+1';
+
+query I
+SELECT count(*) FROM (
+	SELECT make_timestamp_ns(i * half + d) AS naive, timezone('Etc/GMT+1', naive) AS ts
+	FROM range(-4, 5) r(i), (VALUES (500), (500000), (500000000)) h(half), (VALUES (-1), (0), (1)) v(d))
+WHERE ts::TIMESTAMP <> naive::TIMESTAMP OR ts::TIMESTAMP_MS <> naive::TIMESTAMP_MS OR ts::TIMESTAMP_S <> naive::TIMESTAMP_S;
+----
+0
+
+statement error
+SELECT TIMESTAMP '294247-01-10 04:00:54.775806'::TIMESTAMPTZ_NS;
+----
+Conversion Error: ICU date overflows timestamp range
+
+statement error
+SELECT timezone('Etc/GMT+1', TIMESTAMP_NS '2262-04-11 23:30:00');
+----
+Conversion Error: ICU date overflows timestamp_ns range
+
+# the local time can lie outside of the range of the type
+statement ok
+SET TimeZone = 'Asia/Tokyo';
+
+query IIII
+SELECT DATE '2262-04-12'::TIMESTAMPTZ_NS, TIMESTAMP '2262-04-12 05:00:00'::TIMESTAMPTZ_NS,
+	TIMESTAMP_MS '2262-04-12 05:00:00'::TIMESTAMPTZ_NS, TIMESTAMP_S '2262-04-12 05:00:00'::TIMESTAMPTZ_NS;
+----
+2262-04-12 00:00:00+09	2262-04-12 05:00:00+09	2262-04-12 05:00:00+09	2262-04-12 05:00:00+09
+
+query II
+SELECT ts::TIMESTAMP_MS, ts::TIMESTAMP_S FROM (SELECT TIMESTAMPTZ_NS '2262-04-11 23:00:00+00' AS ts);
+----
+2262-04-12 08:00:00	2262-04-12 08:00:00
+
+foreach type DATE TIMESTAMP TIMESTAMP_MS TIMESTAMP_S
+
+statement error
+SELECT '2262-04-13'::{type}::TIMESTAMPTZ_NS;
+----
+Conversion Error: Could not convert Timestamp to higher precision.
+
+query I
+SELECT TRY_CAST('2262-04-13'::{type} AS TIMESTAMPTZ_NS);
+----
+NULL
+
+endloop
+
+statement ok
+SET disable_timestamptz_casts = true;
+
+foreach type DATE TIMESTAMP TIMESTAMP_MS TIMESTAMP_S
+
+statement error
+SELECT '2021-01-01'::{type}::TIMESTAMPTZ_NS;
+----
+<REGEX>:Binder Error.*AT TIME ZONE.*
+
+statement error
+SELECT TIMESTAMPTZ_NS '2021-01-01 00:00:00+00'::{type};
+----
+<REGEX>:Binder Error.*AT TIME ZONE.*
+
+endloop

@@ -197,19 +197,33 @@ struct ICUFromNaiveTimestamp : public ICUDateFunc {
 			return true;
 		}
 
-		auto nanos = int32_t(naive.nanos % Interval::NANOS_PER_MICRO);
-		timestamp_t micros {naive.nanos / Interval::NANOS_PER_MICRO};
+		timestamp_t micros;
+		int64_t nanos;
+		Timestamp::SplitTime(naive.nanos, Interval::NANOS_PER_MICRO, micros.micros, nanos);
 		timestamp_tz_t cast;
 		if (!TryOperation(calendar, micros, cast, error)) {
 			return false;
 		}
 
 		timestamp_ns_t scaled;
-		if (!Timestamp::TryFromTimestampNanos(timestamp_t {cast.micros}, nanos, scaled)) {
+		if (!Timestamp::TryFromTimestampNanos(timestamp_t {cast.micros}, int32_t(nanos), scaled)) {
 			error = "ICU date overflows timestamp_ns range";
 			return false;
 		}
 		result = timestamp_tz_ns_t {scaled.nanos};
+		return true;
+	}
+
+	//! Shifts in microseconds, as the local time can lie outside the timestamp_ns range where the instant does not
+	static bool TryOperation(Calendar *calendar, timestamp_t naive, timestamp_tz_ns_t &result, string &error) {
+		timestamp_tz_t instant;
+		if (!TryOperation(calendar, naive, instant, error)) {
+			return false;
+		}
+		if (!TryCastTimestamp(instant, result)) {
+			error = "Could not convert Timestamp to higher precision.";
+			return false;
+		}
 		return true;
 	}
 
@@ -222,19 +236,12 @@ struct ICUFromNaiveTimestamp : public ICUDateFunc {
 	}
 
 	static inline timestamp_tz_ns_t Operation(Calendar *calendar, timestamp_ns_t naive) {
-		if (!IsFinite(naive)) {
-			return timestamp_tz_ns_t {naive.nanos};
+		timestamp_tz_ns_t result;
+		string error;
+		if (!TryOperation(calendar, naive, result, error)) {
+			throw ConversionException(error);
 		}
-
-		auto nanos = int32_t(naive.nanos % Interval::NANOS_PER_MICRO);
-		timestamp_t micros {naive.nanos / Interval::NANOS_PER_MICRO};
-		timestamp_t cast {Operation(calendar, micros).micros};
-
-		timestamp_ns_t result;
-		if (!Timestamp::TryFromTimestampNanos(cast, nanos, result)) {
-			throw ConversionException("ICU date overflows timestamp_ns range");
-		}
-		return timestamp_tz_ns_t {result.nanos};
+		return result;
 	}
 
 	static inline timestamp_tz_t Operation(Calendar *calendar, date_t naive) {
@@ -253,7 +260,9 @@ struct ICUFromNaiveTimestamp : public ICUDateFunc {
 		CalendarPtr calendar(info.calendar->Copy());
 
 		ExecuteCast<SRC, DST>(input, [&](SRC value, DST &result, string &error) {
-			using NAIVE = NaiveOf<DST>;
+			// only a TIMESTAMP_NS has nanoseconds to keep
+			using NAIVE =
+			    typename std::conditional<std::is_same<SRC, timestamp_ns_t>::value, NaiveOf<DST>, timestamp_t>::type;
 			NAIVE naive;
 			if (!TryCastToNaive(value, naive)) {
 				error = CastExceptionText(value);
@@ -275,11 +284,15 @@ struct ICUFromNaiveTimestamp : public ICUDateFunc {
 			ICUCasts::Register(reg, source, target, true, BindCastFromNaive, exec);
 		};
 		add("TIMESTAMP", "TIMESTAMPTZ", CastFromNaive<timestamp_t, timestamp_tz_t>);
+		add("TIMESTAMP", "TIMESTAMPTZ_NS", CastFromNaive<timestamp_t, timestamp_tz_ns_t>);
 		add("TIMESTAMP_MS", "TIMESTAMPTZ", CastFromNaive<timestamp_ms_t, timestamp_tz_t>);
+		add("TIMESTAMP_MS", "TIMESTAMPTZ_NS", CastFromNaive<timestamp_ms_t, timestamp_tz_ns_t>);
 		add("TIMESTAMP_NS", "TIMESTAMPTZ", CastFromNaive<timestamp_ns_t, timestamp_tz_t>);
 		add("TIMESTAMP_NS", "TIMESTAMPTZ_NS", CastFromNaive<timestamp_ns_t, timestamp_tz_ns_t>);
 		add("TIMESTAMP_S", "TIMESTAMPTZ", CastFromNaive<timestamp_s_t, timestamp_tz_t>);
+		add("TIMESTAMP_S", "TIMESTAMPTZ_NS", CastFromNaive<timestamp_s_t, timestamp_tz_ns_t>);
 		add("DATE", "TIMESTAMPTZ", CastFromNaive<date_t, timestamp_tz_t>);
+		add("DATE", "TIMESTAMPTZ_NS", CastFromNaive<date_t, timestamp_tz_ns_t>);
 	}
 };
 
@@ -340,14 +353,15 @@ struct ICUToNaiveTimestamp : public ICUDateFunc {
 			return true;
 		}
 
-		auto nanos = int32_t(instant.nanos % Interval::NANOS_PER_MICRO);
-		timestamp_tz_t micros {instant.nanos / Interval::NANOS_PER_MICRO};
+		timestamp_tz_t micros;
+		int64_t nanos;
+		Timestamp::SplitTime(instant.nanos, Interval::NANOS_PER_MICRO, micros.micros, nanos);
 		timestamp_t cast;
 		if (!TryOperation(calendar, micros, cast, error)) {
 			return false;
 		}
 
-		if (!Timestamp::TryFromTimestampNanos(cast, nanos, result)) {
+		if (!Timestamp::TryFromTimestampNanos(cast, int32_t(nanos), result)) {
 			error = "ICU date overflows timestamp_ns range";
 			return false;
 		}
@@ -363,18 +377,20 @@ struct ICUToNaiveTimestamp : public ICUDateFunc {
 		return result;
 	}
 
-	//! Rounds the local time micros * 1000 + nanos to microseconds, away from zero on ties like the other casts.
-	//! The nanosecond value is not formed, as it can overflow int64 where the microsecond value does not.
-	static timestamp_t RoundToMicros(timestamp_t micros, int32_t nanos) {
-		auto value = micros.micros;
-		if (value == 0) {
-			value = nanos >= 500 ? 1 : (nanos <= -500 ? -1 : 0);
-		} else if (value > 0) {
-			value += nanos >= 0 ? (nanos >= 500 ? 1 : 0) : (nanos < -500 ? -1 : 0);
-		} else {
-			value += nanos <= 0 ? (nanos <= -500 ? -1 : 0) : (nanos > 500 ? 1 : 0);
+	//! Rounds the local time micros * 1000 + nanos to the precision of DST, away from zero on ties like the other
+	//! casts. The nanosecond value is not formed, as it can overflow int64 where the rounded value does not.
+	template <class DST>
+	static DST RoundLocalTime(timestamp_t micros, int64_t nanos) {
+		constexpr int64_t unit = Interval::MICROS_PER_SEC / TimestampTraits<DST>::PRECISION;
+		constexpr int64_t half = unit * Interval::NANOS_PER_MICRO / 2;
+		int64_t value;
+		int64_t rest;
+		Timestamp::SplitTime(micros.micros, unit, value, rest);
+		rest = rest * Interval::NANOS_PER_MICRO + nanos;
+		if (rest > half || (rest == half && value >= 0)) {
+			++value;
 		}
-		return timestamp_t {value};
+		return Make<DST>(value);
 	}
 
 	template <class SRC, class DST>
@@ -383,16 +399,17 @@ struct ICUToNaiveTimestamp : public ICUDateFunc {
 		CalendarPtr calendar(info.calendar->Copy());
 
 		ExecuteCast<SRC, DST>(input, [&](SRC value, DST &result, string &error) {
-			if constexpr (std::is_same<SRC, timestamp_tz_ns_t>::value && std::is_same<DST, timestamp_t>::value) {
+			if constexpr (std::is_same<SRC, timestamp_tz_ns_t>::value && !std::is_same<DST, timestamp_ns_t>::value) {
 				if (IsFinite(value)) {
 					// shift in microseconds: the local time can lie outside the timestamp_ns range
+					timestamp_tz_t micros;
+					int64_t nanos;
+					Timestamp::SplitTime(value.nanos, Interval::NANOS_PER_MICRO, micros.micros, nanos);
 					timestamp_t micros_naive;
-					const auto nanos = int32_t(value.nanos % Interval::NANOS_PER_MICRO);
-					const timestamp_tz_t micros {value.nanos / Interval::NANOS_PER_MICRO};
 					if (!TryOperation(calendar.get(), micros, micros_naive, error)) {
 						return false;
 					}
-					result = RoundToMicros(micros_naive, nanos);
+					result = RoundLocalTime<DST>(micros_naive, nanos);
 					return true;
 				}
 			}
@@ -428,7 +445,9 @@ struct ICUToNaiveTimestamp : public ICUDateFunc {
 		add("TIMESTAMPTZ", "TIMESTAMP_S", CastToNaive<timestamp_tz_t, timestamp_s_t>);
 
 		add("TIMESTAMPTZ_NS", "TIMESTAMP", CastToNaive<timestamp_tz_ns_t, timestamp_t>);
+		add("TIMESTAMPTZ_NS", "TIMESTAMP_MS", CastToNaive<timestamp_tz_ns_t, timestamp_ms_t>);
 		add("TIMESTAMPTZ_NS", "TIMESTAMP_NS", CastToNaive<timestamp_tz_ns_t, timestamp_ns_t>);
+		add("TIMESTAMPTZ_NS", "TIMESTAMP_S", CastToNaive<timestamp_tz_ns_t, timestamp_s_t>);
 	}
 };
 
@@ -524,11 +543,15 @@ bool ICUToTimeTZ::ToTimeTZ(Calendar *calendar, timestamp_tz_t instant, dtime_tz_
 	return true;
 }
 
+template <class SRC>
 static void CastToTimeTZ(cxx::ScalarFunction::ExecInput &input) {
 	auto &info = input.GetBindData<ICUDateFunc::BindData>();
 	CalendarPtr calendar(info.calendar->Copy());
-	ExecuteCast<timestamp_tz_t, dtime_tz_t>(input, [&](timestamp_tz_t value, dtime_tz_t &result, string &error) {
-		return ICUToTimeTZ::ToTimeTZ(calendar.get(), value, result, &error);
+	ExecuteCast<SRC, dtime_tz_t>(input, [&](SRC value, dtime_tz_t &result, string &error) {
+		// rounds to the microseconds of a TIMETZ, which cannot fail
+		timestamp_tz_t instant;
+		TryCastTimestamp(value, instant);
+		return ICUToTimeTZ::ToTimeTZ(calendar.get(), instant, result, &error);
 	});
 }
 
@@ -563,7 +586,8 @@ static void BindCastFromTime(cxx::ScalarFunction::BindInput &input) {
 }
 
 void ICUToTimeTZ::AddCasts(const ICURegistration &reg) {
-	ICUCasts::Register(reg, "TIMESTAMPTZ", "TIMETZ", true, BindCastToTimeTZ, CastToTimeTZ);
+	ICUCasts::Register(reg, "TIMESTAMPTZ", "TIMETZ", true, BindCastToTimeTZ, CastToTimeTZ<timestamp_tz_t>);
+	ICUCasts::Register(reg, "TIMESTAMPTZ_NS", "TIMETZ", true, BindCastToTimeTZ, CastToTimeTZ<timestamp_tz_ns_t>);
 	ICUCasts::Register(reg, "TIME", "TIMETZ", true, BindCastFromTime, CastFromTime);
 }
 

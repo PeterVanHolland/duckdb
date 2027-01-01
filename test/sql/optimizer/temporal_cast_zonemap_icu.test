@@ -59,6 +59,21 @@ SELECT count(*) FROM tzns_table WHERE CAST(col AS TIMESTAMP) = TIMESTAMP '2021-1
 ----
 400000
 
+# the casts to the coarser timestamps are overridden as well
+foreach type TIMESTAMP_S TIMESTAMP_MS
+
+query II
+EXPLAIN SELECT count(*) FROM tzns_table WHERE CAST(col AS {type}) = {type} '2021-11-07 01:30:00';
+----
+physical_plan	<REGEX>:.*optional.*col.*
+
+query I
+SELECT count(*) FROM tzns_table WHERE CAST(col AS {type}) = {type} '2021-11-07 01:30:00';
+----
+400000
+
+endloop
+
 query II
 EXPLAIN SELECT count(*) FROM tz_table WHERE CAST(col AS TIMESTAMP_S) = TIMESTAMP_S '2021-11-07 01:30:00';
 ----
