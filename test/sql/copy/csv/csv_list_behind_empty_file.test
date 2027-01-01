@@ -1,0 +1,55 @@
+# name: test/sql/copy/csv/csv_list_behind_empty_file.test
+# description: An empty file gives a list of CSV files neither columns nor options
+# group: [csv]
+
+foreach file,lines text_1,name|city/ann|Rome/bob|Oslo text_2,name|city/eve|Bern numbers,id|city/1|Rome/2|Oslo header,name|city/
+
+statement ok
+COPY (SELECT encode(translate('{lines}', '/|', chr(10) || ','))) TO '{TEST_DIR}/{file}.csv' (FORMAT BLOB);
+
+endloop
+
+foreach empty empty.csv empty.csv.gz
+
+statement ok
+COPY (SELECT 1 WHERE false) TO '{TEST_DIR}/{empty}' (HEADER false);
+
+foreach options filename=false header=true names=['x','y'] maximum_sample_files=2
+
+query II
+FROM read_csv(['{TEST_DIR}/{empty}', '{TEST_DIR}/text_1.csv', '{TEST_DIR}/text_2.csv'], {options}) ORDER BY ALL;
+----
+ann	Rome
+bob	Oslo
+eve	Bern
+
+endloop
+
+query II
+FROM read_csv(['{TEST_DIR}/{empty}', '{TEST_DIR}/{empty}', '{TEST_DIR}/numbers.csv']) ORDER BY ALL;
+----
+1	Rome
+2	Oslo
+
+query II
+FROM read_csv(['{TEST_DIR}/text_1.csv', '{TEST_DIR}/{empty}', '{TEST_DIR}/text_2.csv', '{TEST_DIR}/{empty}'])
+ORDER BY ALL;
+----
+ann	Rome
+bob	Oslo
+eve	Bern
+
+# a file with only a header has columns
+query I
+SELECT column_name FROM (DESCRIBE FROM read_csv(['{TEST_DIR}/header.csv', '{TEST_DIR}/{empty}']));
+----
+name
+city
+
+# all files are empty
+statement error
+FROM read_csv(['{TEST_DIR}/{empty}', '{TEST_DIR}/{empty}']);
+----
+No columns found in CSV files.
+
+endloop

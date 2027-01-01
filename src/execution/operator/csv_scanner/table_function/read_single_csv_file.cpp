@@ -127,7 +127,7 @@ static void SniffCSVFile(ClientContext &context, ReadSingleCSVFileData &result, 
 		sniffer.SniffCSV();
 		return;
 	}
-	if (result.buffer_manager->file_handle->FileSize() == 0) {
+	if (result.buffer_manager->GetBuffer(0)->actual_size == 0) {
 		// an empty file has no dialect for us to reconcile with the schema of the scan
 		return;
 	}
@@ -279,6 +279,7 @@ static unique_ptr<FunctionData> ReadSingleCSVFileCombineSchema(ClientContext &co
 		// the files have different columns - every file is read the way it was bound
 		return nullptr;
 	}
+	// the first file that has any data
 	optional_ptr<const ReadSingleCSVFileData> first_file;
 	CSVSchema best_schema;
 	for (auto &bind_data : input.bind_data) {
@@ -288,9 +289,9 @@ static unique_ptr<FunctionData> ReadSingleCSVFileCombineSchema(ClientContext &co
 			return nullptr;
 		}
 		auto schema = csv_data.csv_schema;
-		if (first_file && schema.IsEmptyFile()) {
-			// a file without any data contributes no columns to the schema of the scan
-			schema = CSVSchema(true);
+		if (schema.IsEmptyFile()) {
+			// a file without any data contributes neither columns nor options to the scan
+			continue;
 		}
 		if (!first_file) {
 			first_file = csv_data;
@@ -303,9 +304,6 @@ static unique_ptr<FunctionData> ReadSingleCSVFileCombineSchema(ClientContext &co
 		}
 	}
 	if (!first_file) {
-		return nullptr;
-	}
-	if (best_schema.Empty()) {
 		throw InvalidInputException("No columns found in CSV files. Provide the columns option or ensure at least one "
 		                            "file contains a header or data row.");
 	}
