@@ -1,0 +1,164 @@
+# name: test/sql/copy/csv/csv_later_file_own_skip.test
+# description: A later file of a list does not skip the lines that the first file has in front of its header
+# group: [csv]
+
+foreach file,lines title,Stock/id|name/1|pen/2|cup comment,#note/id|name/1|pen/2|cup empty,/id|name/1|pen/2|cup
+
+statement ok
+COPY (SELECT encode(replace('{lines}', '/', chr(10)))) TO '{TEST_DIR}/first_{file}.csv' (FORMAT BLOB);
+
+endloop
+
+foreach file,lines none,id|name/3|mug//4|jar two,Stock/Spring/id|name/5|lid one_row,id|name/6|box empty,/id|name/7|bag
+
+statement ok
+COPY (SELECT encode(replace('{lines}', '/', chr(10)))) TO '{TEST_DIR}/later_{file}.csv' (FORMAT BLOB);
+
+endloop
+
+foreach first title comment empty
+
+foreach options filename=false filename=true all_varchar=true header=true
+
+query II
+SELECT id, name FROM read_csv(['{TEST_DIR}/first_{first}.csv', '{TEST_DIR}/later_none.csv', '{TEST_DIR}/later_two.csv',
+	'{TEST_DIR}/later_one_row.csv'], {options}) ORDER BY id;
+----
+1	pen
+2	cup
+3	mug
+4	jar
+5	lid
+6	box
+
+endloop
+
+endloop
+
+# a later file with an empty line to skip
+query II
+SELECT id, name FROM read_csv(['{TEST_DIR}/first_title.csv', '{TEST_DIR}/later_empty.csv']) ORDER BY id;
+----
+1	pen
+2	cup
+7	bag
+
+# files without a header
+foreach file,lines first,Stock/1|pen/2|cup second,3|mug/4|jar two_titles,Stock/Spring/1|pen/2|cup
+
+statement ok
+COPY (SELECT encode(replace('{lines}', '/', chr(10)))) TO '{TEST_DIR}/no_header_{file}.csv' (FORMAT BLOB);
+
+endloop
+
+query II
+FROM read_csv(['{TEST_DIR}/no_header_first.csv', '{TEST_DIR}/no_header_second.csv']) ORDER BY ALL;
+----
+1	pen
+2	cup
+3	mug
+4	jar
+
+# a later file with a header, which the first file does not have
+query II
+FROM read_csv(['{TEST_DIR}/no_header_two_titles.csv', '{TEST_DIR}/later_none.csv', '{TEST_DIR}/later_empty.csv'],
+	names = ['id', 'name']) ORDER BY id;
+----
+1	pen
+2	cup
+3	mug
+4	jar
+7	bag
+
+# the user skips a line of every file
+query II
+FROM read_csv(['{TEST_DIR}/no_header_first.csv', '{TEST_DIR}/no_header_second.csv'], skip = 1) ORDER BY ALL;
+----
+1	pen
+2	cup
+4	jar
+
+# files of one column, where empty lines are rows
+statement ok
+COPY (SELECT encode(replace('//1/2', '/', chr(10)))) TO '{TEST_DIR}/one_column_first.csv' (FORMAT BLOB);
+
+foreach lines 3/4 id/3/4 #note///3/4
+
+statement ok
+COPY (SELECT encode(replace('{lines}', '/', chr(10)))) TO '{TEST_DIR}/one_column_second.csv' (FORMAT BLOB);
+
+query I
+FROM read_csv(['{TEST_DIR}/one_column_first.csv', '{TEST_DIR}/one_column_second.csv'], names = ['id'],
+	comment = '#') ORDER BY ALL;
+----
+1
+2
+3
+4
+
+endloop
+
+# an empty line in front of a header, which the first file does not have
+statement ok
+COPY (SELECT encode(replace('/id/3/4', '/', chr(10)))) TO '{TEST_DIR}/one_column_second.csv' (FORMAT BLOB);
+
+query I
+FROM read_csv(['{TEST_DIR}/one_column_first.csv', '{TEST_DIR}/one_column_second.csv'], names = ['id'],
+	all_varchar = true) ORDER BY ALL;
+----
+1
+2
+3
+4
+
+# more comments than the sniffer reads
+statement ok
+COPY (SELECT encode(repeat('#note' || chr(10), 3000) || '3' || chr(10) || '4'))
+TO '{TEST_DIR}/one_column_second.csv' (FORMAT BLOB);
+
+query I
+FROM read_csv(['{TEST_DIR}/one_column_first.csv', '{TEST_DIR}/one_column_second.csv'], comment = '#') ORDER BY ALL;
+----
+1
+2
+3
+4
+
+# an empty line in place of the header
+foreach file,lines first,id/1/2 second,/3/4
+
+statement ok
+COPY (SELECT encode(replace('{lines}', '/', chr(10)))) TO '{TEST_DIR}/one_header_{file}.csv' (FORMAT BLOB);
+
+endloop
+
+query I
+FROM read_csv(['{TEST_DIR}/one_header_first.csv', '{TEST_DIR}/one_header_second.csv'], names = ['id']) ORDER BY ALL;
+----
+1
+2
+3
+4
+
+# an empty line is no row when no null string is empty
+query I
+FROM read_csv(['{TEST_DIR}/one_column_first.csv', '{TEST_DIR}/one_header_second.csv'], names = ['id'],
+	nullstr = 'NA') ORDER BY ALL;
+----
+1
+2
+3
+4
+
+require vector_size 64
+
+# several comments in front of the empty lines
+statement ok
+COPY (SELECT encode(replace('#one/#two///3', '/', chr(10)))) TO '{TEST_DIR}/one_column_second.csv' (FORMAT BLOB);
+
+query I
+FROM read_csv(['{TEST_DIR}/one_column_first.csv', '{TEST_DIR}/one_column_second.csv'], comment = '#') ORDER BY ALL;
+----
+1
+2
+3
