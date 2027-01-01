@@ -2,9 +2,11 @@
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/function/table/simple_table_function.hpp"
 #include "duckdb/main/appender.hpp"
+#include "duckdb/main/database_manager.hpp"
 #include "duckdb/main/extension/extension_loader.hpp"
 #include "duckdb/main/extension_manager.hpp"
 #include "duckdb/parser/parser_extension.hpp"
+#include "duckdb/transaction/transaction.hpp"
 #include "test_helpers.hpp"
 
 using namespace duckdb;
@@ -81,6 +83,24 @@ TEST_CASE("A database whose name another one gets while a statement is bound is 
 	result = con.Query("SELECT x.i, y.i FROM a_now.v x, a.v y");
 	REQUIRE(CHECK_COLUMN(result, 0, {101}));
 	REQUIRE(CHECK_COLUMN(result, 1, {7}));
+}
+
+TEST_CASE("A database whose name the transaction uses for another one is not started", "[api]") {
+	DuckDB db(nullptr);
+	Connection con(db), other(db);
+	AttachDatabases(con);
+	REQUIRE_NO_FAIL(con.Query("BEGIN"));
+	REQUIRE_NO_FAIL(con.Query("SELECT i FROM a.t"));
+	MoveNames(*db.instance);
+	auto &context = *con.context;
+	auto moved = DatabaseManager::Get(context).GetDatabase(Identifier("a"));
+	REQUIRE_THROWS_WITH(Transaction::Get(context, *moved),
+	                    Catch::Matchers::Contains("was already used by a different database"));
+	REQUIRE(!Transaction::TryGet(context, *moved));
+	// the transaction ends without the database, which is gone by then
+	moved.reset();
+	REQUIRE_NO_FAIL(other.Query("DETACH a"));
+	REQUIRE_NO_FAIL(con.Query("ROLLBACK"));
 }
 
 TEST_CASE("Two databases of a statement are not recorded under one name", "[api]") {

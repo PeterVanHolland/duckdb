@@ -164,6 +164,10 @@ public:
 private:
 	//! UseDatabase for a caller that holds referenced_database_lock
 	AttachedDatabase &UseDatabaseInternal(shared_ptr<AttachedDatabase> &database, transaction_t query = 0);
+	//! The check of UseDatabaseInternal: throws if the name is in use but the database is not
+	void VerifyDatabaseName(AttachedDatabase &database, const Identifier &name);
+	//! The record of UseDatabaseInternal, without effect on a database that is in use
+	void AddDatabase(shared_ptr<AttachedDatabase> &database, const Identifier &name, transaction_t query = 0);
 	//! The databases in use that the transaction did not detach by current name, only those named `name` if given
 	identifier_map_t<optional_ptr<AttachedDatabase>> GetRenamedDatabases(optional_ptr<const Identifier> name);
 	friend class SecretManager;

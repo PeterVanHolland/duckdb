@@ -68,10 +68,17 @@ Transaction &MetaTransaction::GetTransaction(ClientContext &context, AttachedDat
 	lock_guard<mutex> guard(lock);
 	auto entry = transactions.find(db);
 	if (entry == transactions.end()) {
-		// keeps the database alive, and can refuse it before anything refers to its transaction
 		auto shared_db = db.shared_from_this();
-		UseDatabase(shared_db);
+		// another connection can rename the database while it starts
+		const auto name = db.GetName();
+		unique_lock<mutex> database_guard(referenced_database_lock);
+		// a refused database gets no transaction
+		VerifyDatabaseName(db, name);
+		database_guard.unlock();
 		auto &new_transaction = db.GetTransactionManager().StartTransaction(context.GetContext(), *this);
+		// a database that could not start is not used
+		database_guard.lock();
+		AddDatabase(shared_db, name);
 #ifdef DEBUG
 		VerifyAllTransactionsUnique(db, all_transactions);
 #endif
@@ -381,20 +388,26 @@ void MetaTransaction::UseListedDatabases(vector<shared_ptr<AttachedDatabase>> &d
 
 AttachedDatabase &MetaTransaction::UseDatabaseInternal(shared_ptr<AttachedDatabase> &database, transaction_t query) {
 	auto &db_ref = *database;
-	auto entry = referenced_databases.find(db_ref);
-	if (entry == referenced_databases.end()) {
-		auto used_entry =
-		    used_databases.emplace(db_ref.GetName(), NamedDatabase(db_ref, DatabaseNameUse::FIRST, query));
-		if (!used_entry.second) {
-			// e.g. a database was detached and another one attached under the same name in this transaction
-			throw TransactionException(
-			    "Database name %s was already used by a different database in this transaction - commit or roll back "
-			    "the transaction before using the name for another database",
-			    db_ref.GetName());
-		}
-		referenced_databases.emplace(reference<AttachedDatabase>(db_ref), database);
-	}
+	VerifyDatabaseName(db_ref, db_ref.GetName());
+	AddDatabase(database, db_ref.GetName(), query);
 	return db_ref;
+}
+
+void MetaTransaction::VerifyDatabaseName(AttachedDatabase &database, const Identifier &name) {
+	if (referenced_databases.find(database) == referenced_databases.end() &&
+	    used_databases.find(name) != used_databases.end()) {
+		// e.g. a database was detached and another one attached under the same name in this transaction
+		throw TransactionException(
+		    "Database name %s was already used by a different database in this transaction - commit or roll back "
+		    "the transaction before using the name for another database",
+		    name);
+	}
+}
+
+void MetaTransaction::AddDatabase(shared_ptr<AttachedDatabase> &database, const Identifier &name, transaction_t query) {
+	if (referenced_databases.emplace(reference<AttachedDatabase>(*database), database).second) {
+		used_databases.emplace(name, NamedDatabase(*database, DatabaseNameUse::FIRST, query));
+	}
 }
 
 identifier_map_t<optional_ptr<AttachedDatabase>>
