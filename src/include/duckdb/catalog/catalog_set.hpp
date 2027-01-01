@@ -148,6 +148,8 @@ public:
 	                                          const std::function<void(DefaultGenerator &)> &update);
 
 private:
+	//! Returns what is visible to the transaction, the catalog lock is held so that no visible version is cleaned up
+	SnapshotView GetView(const CatalogTransaction &transaction) const;
 	bool DropDependencies(CatalogTransaction transaction, const Identifier &name, bool cascade,
 	                      bool allow_drop_internal = false);
 	//! Given a root entry, gets the entry valid for this transaction, 'visible' is used to indicate whether the entry
@@ -181,6 +183,8 @@ private:
 	//! The catalog lock is used to make changes to the data
 	mutex catalog_lock;
 	CatalogEntryMap map;
+	//! The versions of functions that were replaced without a transaction, kept for the binders that still use them
+	vector<unique_ptr<CatalogEntry>> replaced_functions;
 	//! The generator used to generate default internal entries
 	unique_ptr<DefaultGenerator> defaults;
 };

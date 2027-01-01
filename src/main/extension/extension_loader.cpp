@@ -286,28 +286,37 @@ void ExtensionLoader::RegisterCoordinateSystem(CreateCoordinateSystemInfo &info)
 	system_catalog.CreateCoordinateSystem(data, info);
 }
 
+//! Replaces the entry of the function, as other connections can be binding it
+static void AddOverloads(DatabaseInstance &db, FunctionEntry &entry, CreateFunctionInfo &info) {
+	info.alias_of = entry.alias_of;
+	info.on_conflict = OnCreateConflict::ALTER_ON_CONFLICT;
+	auto data = CatalogTransaction::GetSystemTransaction(db);
+	Catalog::GetSystemCatalog(db).CreateFunction(data, info);
+}
+
 void ExtensionLoader::AddFunctionOverload(ScalarFunction function) {
-	auto &scalar_function = GetFunction(function.name);
-	scalar_function.functions.AddFunction(scalar_function.FinalizeFunction(std::move(function)));
+	ScalarFunctionSet set {function.name};
+	set.AddFunction(std::move(function));
+	AddFunctionOverload(std::move(set));
 }
 
 void ExtensionLoader::AddFunctionOverload(ScalarFunctionSet functions) { // NOLINT
 	D_ASSERT(!functions.name.empty());
-	auto &scalar_function = GetFunction(functions.name);
-	for (auto &function : functions.functions) {
-		function = scalar_function.FinalizeFunction(*function);
+	auto &entry = GetFunction(functions.name);
+	if (functions.functions.empty()) {
+		return;
 	}
-	for (auto &function : functions.functions) {
-		scalar_function.functions.AddFunction(std::move(function));
-	}
+	CreateScalarFunctionInfo info(std::move(functions));
+	AddOverloads(db, entry, info);
 }
 
 void ExtensionLoader::AddFunctionOverload(TableFunctionSet functions) { // NOLINT
-	auto &table_function = GetTableFunction(functions.name);
-	functions.ApplyToFunctions([&](TableFunction &function) { table_function.FinalizeFunction(function); });
-	for (auto &function : functions.functions) {
-		table_function.functions.AddFunction(std::move(function));
+	auto &entry = GetTableFunction(functions.name);
+	if (functions.functions.empty()) {
+		return;
 	}
+	CreateTableFunctionInfo info(std::move(functions));
+	AddOverloads(db, entry, info);
 }
 
 static optional_ptr<CatalogEntry> TryGetEntry(DatabaseInstance &db, const Identifier &name, CatalogType type) {

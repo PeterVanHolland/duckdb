@@ -38,11 +38,20 @@ unique_ptr<CatalogEntry> TableFunctionCatalogEntry::AlterEntry(CatalogTransactio
 		throw BinderException("Failed to add new function overloads to function %s: function already exists", name);
 	}
 	CreateTableFunctionInfo new_info(std::move(new_set));
+	// an alias stays one when its overloads are registered as that alias
+	if (add_overloads.alias_of == alias_of) {
+		new_info.alias_of = alias_of;
+	}
 	new_info.internal = internal;
+	new_info.dependencies = dependencies;
+	new_info.extension_name = extension_name;
 	new_info.descriptions = descriptions;
 	new_info.descriptions.insert(new_info.descriptions.end(), add_overloads.new_descriptions.begin(),
 	                             add_overloads.new_descriptions.end());
-	return make_uniq<TableFunctionCatalogEntry>(catalog, schema, new_info);
+	auto result = make_uniq<TableFunctionCatalogEntry>(catalog, schema, new_info);
+	result->comment = comment;
+	result->tags = tags;
+	return std::move(result);
 }
 
 } // namespace duckdb

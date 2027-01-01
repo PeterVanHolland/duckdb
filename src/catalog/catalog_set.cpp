@@ -231,6 +231,7 @@ bool CatalogSet::CreateEntry(CatalogTransaction transaction, const Identifier &n
 	lock_guard<mutex> write_lock(catalog.GetWriteLock());
 	// lock this catalog set to disallow reading
 	unique_lock<mutex> read_lock(catalog_lock);
+	transaction.view = GetView(transaction);
 
 	return CreateEntryInternal(transaction, name, std::move(value), read_lock);
 }
@@ -378,6 +379,7 @@ bool CatalogSet::AlterEntry(CatalogTransaction transaction, const Identifier &na
 	unique_lock<mutex> write_lock(catalog.GetWriteLock());
 	// lock this catalog set to disallow reading
 	unique_lock<mutex> read_lock(catalog_lock);
+	transaction.view = GetView(transaction);
 
 	// fetch the entry again before doing the modification
 	// this will catch any write-write conflicts between transactions
@@ -400,6 +402,14 @@ bool CatalogSet::AlterEntry(CatalogTransaction transaction, const Identifier &na
 		}
 	}
 	auto new_entry = value.get();
+	// a binder can hold the replaced version of a function while an extension adds overloads without a transaction
+	const bool keep_replaced_version =
+	    !transaction.transaction &&
+	    (alter_info.type == AlterType::ALTER_SCALAR_FUNCTION || alter_info.type == AlterType::ALTER_TABLE_FUNCTION);
+	if (keep_replaced_version) {
+		// make room first, an exception behind the update would destroy the replaced version
+		replaced_functions.emplace_back();
+	}
 	map.UpdateEntry(std::move(value));
 
 	// push the old entry in the undo buffer for this transaction
@@ -419,6 +429,8 @@ bool CatalogSet::AlterEntry(CatalogTransaction transaction, const Identifier &na
 		DuckTransactionManager::Get(GetCatalog().GetAttached())
 		    .PushCatalogEntry(*transaction.transaction, new_entry->Child(), stream.GetData(), stream.GetPosition());
 		CountWrite(transaction);
+	} else if (keep_replaced_version) {
+		replaced_functions.back() = new_entry->TakeChild();
 	} else {
 		// if we don't have a transaction this alter is non-transactional
 		// in that case we are able to just directly destroy the child (if there is any)
@@ -491,6 +503,7 @@ bool CatalogSet::DropEntry(CatalogTransaction transaction, const Identifier &nam
 	}
 	lock_guard<mutex> write_lock(catalog.GetWriteLock());
 	lock_guard<mutex> read_lock(catalog_lock);
+	transaction.view = GetView(transaction);
 	return DropEntryInternal(transaction, name, allow_drop_internal);
 }
 
@@ -559,6 +572,16 @@ bool CatalogSet::CreatedByOtherActiveTransaction(CatalogTransaction transaction,
 	// True if this transaction is not committed yet and the entry was made by another active (not committed)
 	// transaction
 	return !IsCommitted(timestamp) && timestamp != transaction.GetTransactionId();
+}
+
+SnapshotView CatalogSet::GetView(const CatalogTransaction &transaction) const {
+	auto view = transaction.view;
+	if (view.transaction_id == SYSTEM_TRANSACTION_TIMESTAMP && catalog.IsSystemCatalog()) {
+		// changes of connections are visible as soon as their commit has ended
+		auto &transaction_manager = DuckTransactionManager::Get(catalog.GetAttached());
+		view.visibility_bound = VisibilityBound::Through(transaction_manager.GetLastCommit());
+	}
+	return view;
 }
 
 bool CatalogSet::CommittedAfterStarting(CatalogTransaction transaction, transaction_t timestamp) {
@@ -674,6 +697,7 @@ optional_ptr<CatalogEntry> CatalogSet::CreateDefaultEntry(CatalogTransaction tra
 
 CatalogSet::EntryLookup CatalogSet::GetEntryDetailed(CatalogTransaction transaction, const Identifier &name) {
 	unique_lock<mutex> read_lock(catalog_lock);
+	transaction.view = GetView(transaction);
 	auto entry_value = map.GetEntry(name);
 	if (entry_value) {
 		// we found an entry for this name
@@ -768,6 +792,7 @@ void CatalogSet::Scan(CatalogTransaction transaction, const std::function<void(C
 	// Lock the catalog set.
 	unique_lock<mutex> lock(catalog_lock);
 	CreateDefaultEntries(transaction, lock);
+	transaction.view = GetView(transaction);
 
 	for (auto &kv : map.Entries()) {
 		auto &entry = *kv.second;
@@ -782,6 +807,7 @@ void CatalogSet::ScanWithReturn(CatalogTransaction transaction, const std::funct
 	// Lock the catalog set.
 	unique_lock<mutex> lock(catalog_lock);
 	CreateDefaultEntries(transaction, lock);
+	transaction.view = GetView(transaction);
 
 	for (auto &kv : map.Entries()) {
 		auto &entry = *kv.second;
@@ -804,6 +830,7 @@ void CatalogSet::ScanWithConflictDetection(CatalogTransaction transaction,
                                            const std::function<void(CatalogEntry &)> &conflict_callback) {
 	unique_lock<mutex> lock(catalog_lock);
 	CreateDefaultEntries(transaction, lock);
+	transaction.view = GetView(transaction);
 
 	for (auto &kv : map.Entries()) {
 		auto &entry = *kv.second;
@@ -830,6 +857,7 @@ void CatalogSet::ScanWithPrefix(CatalogTransaction transaction, const std::funct
 	// lock the catalog set
 	unique_lock<mutex> lock(catalog_lock);
 	CreateDefaultEntries(transaction, lock);
+	transaction.view = GetView(transaction);
 
 	auto &entries = map.Entries();
 	auto &prefix_str = prefix.GetIdentifierName();
