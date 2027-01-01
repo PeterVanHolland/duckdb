@@ -41,6 +41,14 @@ struct CSVBoundary {
 struct CSVPosition {
 	CSVPosition(idx_t buffer_idx, idx_t buffer_pos);
 	CSVPosition();
+
+	bool operator==(const CSVPosition &other) const {
+		return buffer_idx == other.buffer_idx && buffer_pos == other.buffer_pos;
+	}
+	bool operator<(const CSVPosition &other) const {
+		return buffer_idx < other.buffer_idx || (buffer_idx == other.buffer_idx && buffer_pos < other.buffer_pos);
+	}
+
 	//! Start Buffer index of the file where we start scanning
 	idx_t buffer_idx = 0;
 	//! Start Buffer position of the buffer of the file where we start scanning

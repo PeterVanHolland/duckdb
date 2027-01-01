@@ -1,0 +1,15 @@
+# name: benchmark/csv/skip_rows.benchmark
+# description: Read a CSV file behind many skipped lines with quoted values
+# group: [csv]
+
+name CSV Read Benchmark with many skipped lines
+group csv
+
+load
+COPY (SELECT i AS id, 'note ' || i AS note FROM range(5000000) t(i)) TO '${BENCHMARK_DIR}/skip_rows.csv' (FORMAT CSV, HEADER false, FORCE_QUOTE (note));
+
+run
+SELECT count(*), min(column0) FROM read_csv('${BENCHMARK_DIR}/skip_rows.csv', skip = 4999000)
+
+result II
+1000	4999000

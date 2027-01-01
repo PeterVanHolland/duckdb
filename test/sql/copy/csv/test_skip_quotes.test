@@ -1,0 +1,338 @@
+# name: test/sql/copy/csv/test_skip_quotes.test
+# description: Quotes in the skipped lines do not hide rows
+# group: [csv]
+
+# in the lines of a file / stands for a line break, _ for a space and ~ for an apostrophe
+
+# titles with a quote that a later value would close
+foreach file,title,value apostrophe,~90s|hits,12~ quote,"90s|hits,12" behind_value,Report|"draft,12"
+
+statement ok
+COPY (
+	SELECT encode(translate('{title}/id|size/1|{value}/2|14/3|15', '/~', chr(10) || ''''))
+) TO '{TEST_DIR}/skip_{file}.csv' (FORMAT BLOB);
+
+foreach options all_varchar=true header=true ignore_errors=true null_padding=true
+
+query II
+SELECT id, left(size, 2) FROM read_csv('{TEST_DIR}/skip_{file}.csv', skip = 1, {options}) ORDER BY id;
+----
+1	12
+2	14
+3	15
+
+endloop
+
+statement ok
+CREATE OR REPLACE TABLE pipes(id BIGINT, size VARCHAR);
+
+statement ok
+COPY pipes FROM '{TEST_DIR}/skip_{file}.csv' (SKIP 1, HEADER true);
+
+query I
+SELECT count(*) FROM pipes;
+----
+3
+
+endloop
+
+# the same without a header
+foreach lines ~90s|hits/1|12~/2|14/3|15 "90s|hits/1|Big"/2|Small/3|Tiny
+
+statement ok
+COPY (
+	SELECT encode(translate('{lines}', '/~', chr(10) || ''''))
+) TO '{TEST_DIR}/skip_lines.csv' (FORMAT BLOB);
+
+query I
+SELECT id FROM read_csv('{TEST_DIR}/skip_lines.csv', skip = 1, header = false, names = ['id', 'size']) ORDER BY id;
+----
+1
+2
+3
+
+endloop
+
+# comment lines between the rows, and a value below the closing quote that is no name
+foreach lines ~90s|hits/id|size/1|12~/2|14/#_all|x/3|15 ~90s|hits/#_all/id|size/1|12~/2|14/3|15 ~90s|hits/id|size/1|12~/2|none/3|15 ~90s|hits/name|size/Ann|12~/Bob|14~/Eve|15 ~90s|hits/name|size/Ann|12~/Bob|14"/Eve|15 "Hits/2020"|all/#_all/name|size/"Ann"|"Big"/"Bob"|"Small"/"Eve"|"Tiny"
+
+statement ok
+COPY (
+	SELECT encode(translate('{lines}', '/_~', chr(10) || ' '''))
+) TO '{TEST_DIR}/skip_lines.csv' (FORMAT BLOB);
+
+query I
+SELECT count(size) FROM read_csv('{TEST_DIR}/skip_lines.csv', skip = 1);
+----
+3
+
+endloop
+
+# a title with line breaks in quotes is one line to skip, or as many lines as it has
+foreach skip,title 1,"Hits/by|all/of/2020"|x 2,All|years/"Hits/of_2020"_|all 1,"Hits/(a|b)"|"All" 1,"Hits/by|region/2020"|"all" 2,"Hits/of_2020"/"All_regions" 2,"Hits/of_2020" 2,"Hits/of_2020"|"all" 4,"Hits/by|all/of/2020"
+
+statement ok
+COPY (
+	SELECT encode(translate('{title}/id|size/1|Big/2|Small', '/_', chr(10) || ' '))
+) TO '{TEST_DIR}/skip_lines.csv' (FORMAT BLOB);
+
+foreach ignore_errors false true
+
+query II
+SELECT id, size FROM read_csv('{TEST_DIR}/skip_lines.csv', skip = {skip}, ignore_errors = {ignore_errors}) ORDER BY id;
+----
+1	Big
+2	Small
+
+endloop
+
+endloop
+
+# a header without rows below the title
+statement ok
+COPY (
+	SELECT encode(replace('"Hits/of 2020"|"all"/id|size', '/', chr(10)))
+) TO '{TEST_DIR}/skip_lines.csv' (FORMAT BLOB);
+
+query II
+SELECT id, size FROM read_csv('{TEST_DIR}/skip_lines.csv', skip = 2);
+----
+
+# a title that looks like rows, comment lines around the rows and quotes that enclose no value
+foreach skip,option,lines 1,all_varchar=false,"Hits|of/2020"/id|size/1|Big/2|Small/#_end 1,all_varchar=false,"Hits/a|b/2019|2020"/id|size/1|Big/2|Small 1,all_varchar=false,~Hits/a|2020~/id|size/1|Big/2|Small 1,comment='#',~90s|hits/#_all/id|size/1|Big~/2|Small 2,unescaped_quote='ignore',"90s/"in|by"/id|size/1|Big/2|Small 1,unescaped_quote='ignore',Hits/id|size/1|"12"/"2"|14 1,all_varchar=false,"Hits/a|2020"/#_all/#_in/id|size/1|12/2|14
+
+statement ok
+COPY (
+	SELECT encode(translate('{lines}', '/_~', chr(10) || ' '''))
+) TO '{TEST_DIR}/skip_lines.csv' (FORMAT BLOB);
+
+query I
+SELECT id FROM read_csv('{TEST_DIR}/skip_lines.csv', skip = {skip}, {option}) ORDER BY id;
+----
+1
+2
+
+endloop
+
+# files without a header
+foreach rows,skip,option,lines 3,2,all_varchar=false,#_all/"Hits/of_2020"/1|Big/2|Small/#_end/3|Tiny 2,1,all_varchar=false,"Hits/a|2020"/1|12/2|14 2,1,all_varchar=false,"Hits/a|b/c|2020"/"1"|12/2|14/#_end 2,1,all_varchar=false,"Hits/a|2020"//1|12/2|14 4,1,all_varchar=false,Hits/#1|12/#2|14/3|15/4|16 1,1,ignore_errors=true,"Hits/a"|"All/b"|"x/c"/1|Big|7 1,1,all_varchar=false,"Hits/of_2020"|all/"45" 1,2,unescaped_quote='ignore',hand|"the/2020"/"90s/"95"|Rome 0,1,all_varchar=false,"Hits/of_2020"|"all"/ 2,3,all_varchar=false,"Hits/of_2020"/"90s_hits/pen/12"/ 2,2,all_varchar=false,"Hits/of_2020"|/"All_regions"|/Ann|Big/Bob|Small 2,2,all_varchar=false,"All/"EU|"Hits/of_2020"/Ann|Big/Bob|Small 2,2,all_varchar=false,"All/"Hits/a"|b/Ann|Big/Bob|Small 2,1,all_varchar=false,"Hits_in_\"EU\"\//2020"/12/14 2,1,escape=E'\n',"Hits/"of_2020"/pen/ink 2,1,all_varchar=false,Report|"draft/Ann|Big"/Bob|Small 4,1,buffer_size=16,"Pipes/11"|a/12|b/13"|c/14|d 2,1,all_varchar=false,"12|"new|"""EU/2020"/pen|1/ink|2
+
+statement ok
+COPY (
+	SELECT encode(translate('{lines}', '/_', chr(10) || ' '))
+) TO '{TEST_DIR}/skip_lines.csv' (FORMAT BLOB);
+
+query I
+SELECT count(*) = {rows} FROM read_csv('{TEST_DIR}/skip_lines.csv', skip = {skip}, header = false, {option});
+----
+true
+
+endloop
+
+# a single column with a given type
+statement ok
+COPY (
+	SELECT encode(replace('"Hits/of 2020"/12/14', '/', chr(10)))
+) TO '{TEST_DIR}/skip_lines.csv' (FORMAT BLOB);
+
+query I
+FROM read_csv('{TEST_DIR}/skip_lines.csv', skip = 1, header = false, columns = {'size': 'BIGINT'}) ORDER BY size;
+----
+12
+14
+
+# comment lines do not count as rows under the title
+statement ok
+COPY (
+	SELECT encode(translate('~90s hits/id|size/1|12~/# end', '/~', chr(10) || ''''))
+) TO '{TEST_DIR}/skip_lines.csv' (FORMAT BLOB);
+
+query I
+SELECT id FROM read_csv('{TEST_DIR}/skip_lines.csv', skip = 1, delim = '|');
+----
+1
+
+# quotes that the user gives
+foreach skip,line_size,lines 1,100,Report|"draft/pen|1/ink|2\ 2,100,"draft/"final/pen|1/ink|2 1,100,""draft|a/pen|1/ink|2" 2,20,Report_of_2020/"Hits/of_2020"|all/pen|1/ink|2 1,20,"90s_hits_of_the_year/pen|1/ink|2" 2,20,Report_of_2020_#_made_by_Ann/All_in_EUR/pen|1/ink|2
+
+statement ok
+COPY (
+	SELECT encode(translate('{lines}', '/_', chr(10) || ' '))
+) TO '{TEST_DIR}/skip_lines.csv' (FORMAT BLOB);
+
+query I
+SELECT column0 FROM read_csv('{TEST_DIR}/skip_lines.csv', skip = {skip}, header = false, delim = '|', quote = '"',
+	escape = '\', comment = '#', max_line_size = {line_size}, buffer_size = 100) ORDER BY ALL;
+----
+ink
+pen
+
+endloop
+
+# skipped lines at the end of a buffer, also in a compressed file, where a scan keeps only the last buffers
+# a comment that crosses the end of a buffer does not count as a skipped line, so that case counts names
+foreach result,skip,line_size,lines count(*)=5,1,12,"draft/pen|1/ink|2/cap|3/map|4"/cup|5 count(*)=4,1,20,"Hits/of_the_year_2020"|all/pen|1/ink|2/pen|3/ink|4 count(*)=2,2,10,Report_of/_/pen|1/ink|2 count(*)=2,2,10,Report_of_2020/"Hits_of_the_year_2020_and_2021/pen|1/ink|2 count(*)=2,2,20,Report_of_2020_in_EU/"Hits_of_the_year_2020/pen|1/ink|2" count(DISTINCT(name))=1,1,10,"Hits/of/2020"_#_all_of_the_year/pen|1/pen|1 count(*)=0,2,20,Report/"Hits/of_the_year"
+
+foreach file skip_lines.csv skip_lines.csv.gz
+
+statement ok
+COPY (
+	SELECT encode(translate('{lines}', '/_', chr(10) || ' '))
+) TO '{TEST_DIR}/{file}' (FORMAT BLOB);
+
+query I
+SELECT {result} FROM read_csv('{TEST_DIR}/{file}', auto_detect = false, skip = {skip}, delim = '|',
+	quote = '"', comment = '#', columns = {'name': 'VARCHAR', 'size': 'VARCHAR'},
+	max_line_size = {line_size}, buffer_size = {line_size} + 1, parallel = false);
+----
+true
+
+endloop
+
+endloop
+
+# quotes that toggle, and a quote that the end of the file closes
+foreach lines Pipes_of_12"/pen/ink Pipes_of_12"/"pen"/"ink"
+
+statement ok
+COPY (
+	SELECT encode(translate('{lines}', '/_', chr(10) || ' '))
+) TO '{TEST_DIR}/skip_lines.csv' (FORMAT BLOB);
+
+foreach rows,unterminated_quote 2,error 0,value
+
+query I
+SELECT count(*) = {rows} FROM read_csv('{TEST_DIR}/skip_lines.csv', skip = 1, auto_detect = false, quote = '"',
+	escape = '\', embedded_quotes = 'toggle', unterminated_quote = '{unterminated_quote}', columns = {'line': 'VARCHAR'});
+----
+true
+
+endloop
+
+endloop
+
+# an escaped line break inside quotes that toggle, and apostrophes that would enclose rows
+foreach lines Hits_"\/of_2020"/id/1/2/3 ~90s|hits/id|size/1|12~/2|14~/3|15~/
+
+statement ok
+COPY (
+	SELECT encode(translate('{lines}', '/_~', chr(10) || ' '''))
+) TO '{TEST_DIR}/skip_lines.csv' (FORMAT BLOB);
+
+query I
+SELECT id FROM read_csv('{TEST_DIR}/skip_lines.csv', skip = 1, escape = '\', embedded_quotes = 'toggle') ORDER BY id;
+----
+1
+2
+3
+
+endloop
+
+# titles with several quotes that enclose no value
+foreach option,title embedded_quotes='toggle',12"_pipes_in_\"EU/2020" embedded_quotes='toggle',12"_or_14"_from_\"EU\" escape_mode='quotes_only',"12|\"newer|"_EU/2020"
+
+statement ok
+COPY (
+	SELECT encode(translate('{title}/"pen|red"/ink', '/_', chr(10) || ' '))
+) TO '{TEST_DIR}/skip_lines.csv' (FORMAT BLOB);
+
+query I
+FROM read_csv('{TEST_DIR}/skip_lines.csv', skip = 1, auto_detect = false, delim = '|', quote = '"', escape = '\',
+	{option}, max_line_size = 12, buffer_size = 13, parallel = false, columns = {'line': 'VARCHAR'}) ORDER BY line;
+----
+ink
+pen|red
+
+endloop
+
+# titles that end in another line break than the rows
+foreach title_end,row_end \n,\r\n \r,\r\n \r,\n \r\n,\n
+
+statement ok
+COPY (
+	SELECT encode(replace(replace('Hits{title_end}{title_end}id|size{row_end}1|Big{row_end}2|Small', '\r', chr(13)),
+		'\n', chr(10)))
+) TO '{TEST_DIR}/skip_lines.csv' (FORMAT BLOB);
+
+foreach auto_detect true false
+
+query II
+FROM read_csv('{TEST_DIR}/skip_lines.csv', skip = 2, new_line = '{row_end}', auto_detect = {auto_detect},
+	header = true, delim = '|', columns = {'id': 'BIGINT', 'size': 'VARCHAR'}) ORDER BY id;
+----
+1	Big
+2	Small
+
+endloop
+
+statement error
+FROM read_csv('{TEST_DIR}/skip_lines.csv', skip = 2, new_line = '{row_end}', auto_detect = false, header = true,
+	delim = '|', columns = {'id': 'BIGINT', 'size': 'BIGINT'});
+----
+CSV Error on Line: 4
+
+endloop
+
+# a line break in quotes that ends no row, where the end of a row also ends an open quote
+statement ok
+COPY (
+	SELECT encode(replace(translate('All~"Hits_of 2020"|"all/id|size/1|Big/2|Small', '_~', chr(10) || chr(13)), '/',
+		chr(13) || chr(10)))
+) TO '{TEST_DIR}/skip_lines.csv' (FORMAT BLOB);
+
+query I
+SELECT id FROM read_csv('{TEST_DIR}/skip_lines.csv', skip = 2, new_line = '\r\n', delim = '|', quote = '"',
+	unterminated_quote = 'null_at_line_end', columns = {'id': 'BIGINT', 'size': 'VARCHAR'}) ORDER BY id;
+----
+1
+2
+
+# more skipped lines and rows than the sniffer reads at once
+statement ok
+COPY (
+	SELECT CASE WHEN i < 2999 THEN 'note ' || i WHEN i = 2999 THEN '''90s hits'
+		ELSE i || '|12' || repeat('''', (i = 5500)::INT) END
+	FROM range(6000) t(i) ORDER BY i
+) TO '{TEST_DIR}/skip_many.csv' (HEADER false, QUOTE '', DELIMITER '\t');
+
+query II
+SELECT count(*), min(column0) FROM read_csv('{TEST_DIR}/skip_many.csv', skip = 3000, header = false);
+----
+3000	3000
+
+# a title that a header below it tells from rows
+statement ok
+COPY (
+	SELECT CASE i WHEN 0 THEN '"Hits' || chr(10) || 'a|2020"' WHEN 1 THEN 'id|size' ELSE i || '|12' END
+	FROM range(3002) t(i) ORDER BY i
+) TO '{TEST_DIR}/skip_many.csv' (HEADER false, QUOTE '', DELIMITER '\t');
+
+query II
+SELECT count(*), min(id) FROM read_csv('{TEST_DIR}/skip_many.csv', skip = 1);
+----
+3000	2
+
+# an escape that is needed behind the rows that the sniffer reads at once
+statement ok
+COPY (
+	SELECT CASE i WHEN 0 THEN '"Hits\' || chr(10) || '2020"|all' WHEN 1 THEN 'id|size' WHEN 3001 THEN i || '|"12\""'
+		ELSE i || '|"12"' END
+	FROM range(3002) t(i) ORDER BY i
+) TO '{TEST_DIR}/skip_many.csv' (HEADER false, QUOTE '', DELIMITER '\t');
+
+query II
+SELECT count(*), min(id) FROM read_csv('{TEST_DIR}/skip_many.csv', skip = 1);
+----
+3000	2
+
+# a quoted value behind the rows that the sniffer reads at once
+statement ok
+COPY (
+	SELECT CASE i WHEN 0 THEN '''Hits' || chr(10) || 'a|2020''' WHEN 3000 THEN '''x|y''|1' ELSE i || '|12' END
+	FROM range(3001) t(i) ORDER BY i
+) TO '{TEST_DIR}/skip_many.csv' (HEADER false, QUOTE '', DELIMITER '\t');
+
+query II
+SELECT count(*), min(column0) FROM read_csv('{TEST_DIR}/skip_many.csv', skip = 1);
+----
+3000	1

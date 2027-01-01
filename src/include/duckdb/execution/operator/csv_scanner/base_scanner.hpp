@@ -656,9 +656,9 @@ protected:
 		return false;
 	}
 
-	//! Process one chunk
+	//! Process one chunk, up to end_pos at most
 	template <class T>
-	void Process(T &result) {
+	void Process(T &result, const idx_t end_pos = NumericLimits<idx_t>::Maximum()) {
 		idx_t to_pos;
 		const bool has_escaped_value = state_machine->dialect_options.state_machine_options.escape != '\0';
 		const idx_t start_pos = iterator.pos.buffer_pos;
@@ -668,7 +668,7 @@ protected:
 				to_pos = cur_buffer_handle->actual_size;
 			}
 		} else {
-			to_pos = cur_buffer_handle->actual_size;
+			to_pos = MinValue(end_pos, cur_buffer_handle->actual_size);
 		}
 		skipper.SetBuffer(*cur_buffer_handle);
 		while (iterator.pos.buffer_pos < to_pos) {

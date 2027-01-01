@@ -13,6 +13,7 @@
 #include "duckdb/execution/operator/csv_scanner/scanner_boundary.hpp"
 #include "duckdb/execution/operator/csv_scanner/string_value_scanner.hpp"
 #include "duckdb/execution/operator/csv_scanner/base_scanner.hpp"
+#include "duckdb/execution/operator/csv_scanner/skip_scanner.hpp"
 #include "duckdb/common/shared_ptr.hpp"
 
 namespace duckdb {
@@ -68,6 +69,8 @@ public:
 
 	static inline void SetComment(ColumnCountResult &result, idx_t buffer_pos);
 
+	//! Returns whether the first rows have this number of columns, apart from comment lines
+	bool StartsWithRows(idx_t row_count, idx_t num_cols) const;
 	//! Returns the column count
 	idx_t GetMostFrequentColumnCount() const;
 
@@ -79,7 +82,15 @@ class ColumnCountScanner : public BaseScanner {
 public:
 	ColumnCountScanner(shared_ptr<CSVBufferManager> buffer_manager, const shared_ptr<CSVStateMachine> &state_machine,
 	                   shared_ptr<CSVErrorHandler> error_handler, idx_t result_size = STANDARD_VECTOR_SIZE,
-	                   CSVIterator iterator = {});
+	                   CSVIterator iterator = {}, const SkippedLines &skipped_lines = {});
+
+	//! The lines that this dialect skips in front of the chunk
+	const SkippedLines skipped_lines;
+	//! Whether only a header in the first row makes this dialect better than the ones before it
+	bool needs_header = false;
+
+	//! Returns whether the chunk holds the quote, also as a mark in text
+	bool ChunkHoldsQuote() const;
 
 	ColumnCountResult &ParseChunk() override;
 

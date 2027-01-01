@@ -1,3 +1,4 @@
+#include "duckdb/common/algorithm.hpp"
 #include "duckdb/common/shared_ptr.hpp"
 #include "duckdb/execution/operator/csv_scanner/sniffer/csv_sniffer.hpp"
 #include "duckdb/main/client_data.hpp"
@@ -153,9 +154,13 @@ void CSVSniffer::GenerateStateMachineSearchSpace(vector<unique_ptr<ColumnCountSc
 	} else {
 		new_line_id = DetectNewLineDelimiter(*buffer_manager);
 	}
+	// Every dialect skips the last lines on its own, the lines far above them are skipped once
+	const idx_t skip_rows = options.dialect_options.skip_rows.GetValue();
+	const idx_t last_rows = MinValue<idx_t>(skip_rows, CSVReaderOptions::sniff_size);
 	CSVIterator first_iterator;
-	bool iterator_set = false;
+	vector<unique_ptr<SkipScanner>> skip_scanners;
 	for (const auto &comment : dialect_candidates.comment_candidates) {
+		idx_t dialect_idx = 0;
 		for (const auto quote_escape_candidate : dialect_candidates.quote_escape_candidates) {
 			for (const auto &delimiter : dialect_candidates.delim_candidates) {
 				D_ASSERT(buffer_manager);
@@ -169,14 +174,27 @@ void CSVSniffer::GenerateStateMachineSearchSpace(vector<unique_ptr<ColumnCountSc
 				auto sniffing_state_machine =
 				    make_shared_ptr<CSVStateMachine>(options, state_machine_options, state_machine_cache);
 				if (options.dialect_options.skip_rows.IsSetByUser()) {
-					if (!iterator_set) {
-						first_iterator = BaseScanner::SkipCSVRows(buffer_manager, sniffing_state_machine,
-						                                          options.dialect_options.skip_rows.GetValue());
-						iterator_set = true;
+					if (skip_scanners.empty()) {
+						first_iterator =
+						    BaseScanner::SkipCSVRows(buffer_manager, sniffing_state_machine, skip_rows - last_rows);
+					}
+					const idx_t skip_idx = dialect_idx++;
+					const bool is_new = skip_idx == skip_scanners.size();
+					if (is_new || skip_scanners[skip_idx]->GetResult().skipped_lines.quoted_new_lines > 0) {
+						auto skip_scanner = make_uniq<SkipScanner>(buffer_manager, sniffing_state_machine,
+						                                           detection_error_handler, last_rows, first_iterator);
+						const bool any_comment = skip_scanner->ParseChunk().any_comment;
+						if (is_new) {
+							skip_scanners.push_back(std::move(skip_scanner));
+						} else if (any_comment) {
+							// The reader does not count comment lines, so it would skip other lines with this guess
+							continue;
+						}
 					}
 					column_count_scanners.emplace_back(make_uniq<ColumnCountScanner>(
 					    buffer_manager, std::move(sniffing_state_machine), detection_error_handler,
-					    CSVReaderOptions::sniff_size, first_iterator));
+					    CSVReaderOptions::sniff_size, skip_scanners[skip_idx]->GetIterator(),
+					    skip_scanners[skip_idx]->GetResult().skipped_lines));
 					continue;
 				}
 				column_count_scanners.emplace_back(
@@ -383,17 +401,63 @@ void CSVSniffer::AnalyzeDialectCandidate(unique_ptr<ColumnCountScanner> scanner,
 
 	max_columns_found_error = num_cols > max_columns_found_error ? num_cols : max_columns_found_error;
 
+	// Whether the quotes of this candidate keep a skipped value together that the best candidate splits into lines
+	bool keeps_value = false;
+	// Whether another quoted value in the skipped lines confirms this
+	bool confirmed_value = false;
+	const auto &skipped = scanner->skipped_lines;
+	// Whether the quotes of this candidate keep a skipped value together at all
+	const bool skips_value = skipped.quoted_new_lines > 0;
+	if (!successful_candidates.empty()) {
+		auto &best = *successful_candidates.front();
+		const auto &dialect = scanner->GetStateMachine().state_machine_options;
+		if (skipped.quoted_new_lines < best.skipped_lines.quoted_new_lines &&
+		    best.GetStateMachine().state_machine_options.comment == dialect.comment) {
+			return;
+		}
+		if (skipped.quoted_new_lines > best.skipped_lines.quoted_new_lines) {
+			if (dialect.ToggleQuotes()) {
+				// Any two quotes in the text enclose a value when they toggle
+				return;
+			}
+			const idx_t new_lines = skipped.quoted_new_lines - best.skipped_lines.quoted_new_lines;
+			// The lines to skip, counted without quotes, can also end behind a whole value
+			const bool splits_value = !skipped.lines_end_row;
+			// One line that looks like a row can still be the rest of a value in double quotes
+			const bool may_be_value = new_lines == 1 && dialect.quote == '\"';
+			// It is a row when the rows below it have the quote as a mark, as in 12"
+			const bool skips_header =
+			    skipped.starts_row && skipped.column_count == num_cols && (quoted || !scanner->ChunkHoldsQuote());
+			if (splits_value && skipped.quoted_again && (may_be_value || sniffed_column_counts.result_position > 0)) {
+				confirmed_value = true;
+			} else if (!best.GetResult().StartsWithRows(new_lines, num_cols) ||
+			           (splits_value && may_be_value && skips_header)) {
+				keeps_value = true;
+			} else if (!may_be_value && !quoted) {
+				// The quotes hide rows unless a header follows
+				scanner->needs_header = true;
+			}
+		}
+	}
+
 	// If rows are consistent and no invalid padding happens, this is the best suitable candidate if one of the
 	// following is valid:
+	// - It keeps a skipped value together, without fewer columns unless the value is confirmed.
 	// - There's a single column before.
 	// - There are more values, and no additional padding is required.
 	// - There's more than one column and less padding is required.
 	if (columns_match_set && (rows_consistent || (set_columns.IsSet() && ignore_errors)) &&
 	    (single_column_before || ((more_values || more_columns) && !require_more_padding) ||
-	     (more_than_one_column && require_less_padding) || (quoted && (comment_rows == 0 || comment_set_by_user))) &&
+	     (more_than_one_column && require_less_padding) || (quoted && (comment_rows == 0 || comment_set_by_user)) ||
+	     (keeps_value && num_cols >= max_columns_found) || confirmed_value) &&
 	    !invalid_padding && comments_are_acceptable) {
-		if (!successful_candidates.empty() && set_columns.IsSet() && max_columns_found == set_columns.Size() &&
-		    consistent_rows <= stats.best_consistent_rows) {
+		if (confirmed_value) {
+			// The candidates before this one split that value
+			successful_candidates.clear();
+			max_columns_found = 0;
+		}
+		if (!keeps_value && !successful_candidates.empty() && set_columns.IsSet() &&
+		    max_columns_found == set_columns.Size() && consistent_rows <= stats.best_consistent_rows) {
 			// We have a candidate that fits our requirements better
 			if (successful_candidates.front()->ever_quoted || !scanner->ever_quoted) {
 				return;
@@ -483,14 +547,16 @@ void CSVSniffer::AnalyzeDialectCandidate(unique_ptr<ColumnCountScanner> scanner,
 	// If there's more than one row and column, the start is good, rows are consistent,
 	// no additional padding is required, and there is no invalid padding, and there is not yet a candidate
 	// with the same quote, we add this state_machine as a suitable candidate.
-	if (columns_match_set && more_than_one_row && more_than_one_column && start_good && rows_consistent &&
-	    !require_more_padding && !invalid_padding && num_cols == max_columns_found && comments_are_acceptable) {
+	if (columns_match_set && more_than_one_row && more_than_one_column && (start_good || skips_value) &&
+	    rows_consistent && !require_more_padding && !invalid_padding && num_cols == max_columns_found &&
+	    comments_are_acceptable) {
 		auto &sniffing_state_machine = scanner->GetStateMachine();
 
 		if (options.dialect_options.skip_rows.IsSetByUser()) {
 			// If skip rows are set by the user, and we found dirty notes, we only accept it if either null_padding or
 			// ignore_errors is set
-			if (dirty_notes != 0 && !options.null_padding.GetValue() && !options.ignore_errors.GetValue()) {
+			if (dirty_notes != 0 && !skips_value && !options.null_padding.GetValue() &&
+			    !options.ignore_errors.GetValue()) {
 				return;
 			}
 			sniffing_state_machine.dialect_options.skip_rows = options.dialect_options.skip_rows.GetValue();
@@ -583,14 +649,18 @@ void CSVSniffer::RefineCandidates() {
 	}
 	if (candidates.size() > 1) {
 		successful_candidates = std::move(candidates);
-		for (idx_t i = 0; i < successful_candidates.size(); i++) {
-			if (successful_candidates[i]->state_machine->state_machine_options.quote ==
-			    successful_candidates[i]->state_machine->state_machine_options.escape) {
-				candidates.push_back(std::move(std::move(successful_candidates[i])));
-				return;
+		std::stable_partition(successful_candidates.begin(), successful_candidates.end(),
+		                      [](const unique_ptr<ColumnCountScanner> &candidate) {
+			                      const auto &dialect = candidate->state_machine->state_machine_options;
+			                      return dialect.quote == dialect.escape;
+		                      });
+		for (auto &candidate : successful_candidates) {
+			// The types decide about a candidate that keeps more of the skipped lines together
+			if (candidates.empty() ||
+			    candidate->skipped_lines.quoted_new_lines > candidates.back()->skipped_lines.quoted_new_lines) {
+				candidates.push_back(std::move(candidate));
 			}
 		}
-		candidates.push_back(std::move(std::move(successful_candidates[0])));
 	}
 }
 
