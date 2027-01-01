@@ -519,17 +519,7 @@ void CSVSniffer::DetectTypes() {
 			}
 			if (chunk_size > 0) {
 				single_row_file = chunk_size == 1;
-				for (idx_t col_idx = 0; col_idx < data_chunk.ColumnCount(); col_idx++) {
-					auto &cur_vector = data_chunk.data[col_idx];
-					auto vector_data = FlatVector::GetData<string_t>(cur_vector);
-					auto null_mask = FlatVector::ValidityMutable(cur_vector);
-					if (null_mask.RowIsValid(0)) {
-						auto value = HeaderValue(vector_data[0]);
-						best_header_row.push_back(value);
-					} else {
-						best_header_row.push_back({});
-					}
-				}
+				best_header_row = GetFirstRow(data_chunk);
 			}
 		}
 	}

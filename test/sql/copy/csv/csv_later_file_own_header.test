@@ -1,0 +1,263 @@
+# name: test/sql/copy/csv/csv_later_file_own_header.test
+# description: Every file of a list can have a header or be without one
+# group: [csv]
+
+foreach file,lines header,id|name/1|pen/2|cup rows,3|mug/4|jar one_row,5|lid null,|box/6|bag nulls,|/7|tin unnamed,|name/8|lamp names,id|name swapped,name|id/box|8
+
+statement ok
+COPY (SELECT encode(replace('{lines}', '/', chr(10)))) TO '{TEST_DIR}/{file}.csv' (FORMAT BLOB);
+
+endloop
+
+foreach options names=['id','name'] names=['x','y'] columns={'id':'INT','name':'VARCHAR'} columns={'x':'INT','y':'VARCHAR'}
+
+query II
+FROM read_csv(['{TEST_DIR}/header.csv', '{TEST_DIR}/rows.csv', '{TEST_DIR}/one_row.csv', '{TEST_DIR}/null.csv',
+	'{TEST_DIR}/nulls.csv', '{TEST_DIR}/unnamed.csv', '{TEST_DIR}/names.csv'], {options}) ORDER BY ALL NULLS FIRST;
+----
+NULL	NULL
+NULL	box
+1	pen
+2	cup
+3	mug
+4	jar
+5	lid
+6	bag
+7	tin
+8	lamp
+
+endloop
+
+# the first file has no header
+foreach options names=['id','name'] columns={'id':'INTEGER','name':'VARCHAR'}
+
+query II
+FROM read_csv(['{TEST_DIR}/rows.csv', '{TEST_DIR}/header.csv', '{TEST_DIR}/one_row.csv'], {options}) ORDER BY ALL;
+----
+1	pen
+2	cup
+3	mug
+4	jar
+5	lid
+
+endloop
+
+# without names a file of one row fits by its types
+query II
+FROM read_csv(['{TEST_DIR}/header.csv', '{TEST_DIR}/one_row.csv', '{TEST_DIR}/names.csv']) ORDER BY ALL;
+----
+1	pen
+2	cup
+5	lid
+
+# a header can name the columns in another order
+query II
+FROM read_csv(['{TEST_DIR}/header.csv', '{TEST_DIR}/swapped.csv']) ORDER BY ALL;
+----
+1	pen
+2	cup
+8	box
+
+# the user can set that every file has a header
+query II
+FROM read_csv(['{TEST_DIR}/header.csv', '{TEST_DIR}/rows.csv'], names = ['id', 'name'], header = true) ORDER BY ALL;
+----
+1	pen
+2	cup
+4	jar
+
+# a file can have a narrower type than its first row or the list
+foreach file,lines numbers,id|size/1|1.5/2|2.5 wide_row,3|4.5/4|5 text,id|size/a|b text_row,3|mug/a|b bool,new|name/true|pen bool_row,1|cup/false|mug
+
+statement ok
+COPY (SELECT encode(replace('{lines}', '/', chr(10)))) TO '{TEST_DIR}/types_{file}.csv' (FORMAT BLOB);
+
+endloop
+
+query II
+FROM read_csv(['{TEST_DIR}/types_numbers.csv', '{TEST_DIR}/types_wide_row.csv'], names = ['id', 'size']) ORDER BY ALL;
+----
+1	1.5
+2	2.5
+3	4.5
+4	5.0
+
+query II
+FROM read_csv(['{TEST_DIR}/types_text.csv', '{TEST_DIR}/rows.csv', '{TEST_DIR}/one_row.csv'], names = ['id', 'name'])
+ORDER BY ALL;
+----
+3	mug
+4	jar
+5	lid
+a	b
+
+query II
+FROM read_csv(['{TEST_DIR}/rows.csv', '{TEST_DIR}/types_text_row.csv'], names = ['id', 'name']) ORDER BY ALL;
+----
+3	mug
+3	mug
+4	jar
+a	b
+
+foreach options names=['new','name'] columns={'new':'BOOLEAN','name':'VARCHAR'}
+
+query II
+FROM read_csv(['{TEST_DIR}/types_bool.csv', '{TEST_DIR}/types_bool_row.csv'], {options}) ORDER BY ALL;
+----
+false	mug
+true	cup
+true	pen
+
+endloop
+
+# a name in the header can be a number
+foreach file,lines first,code|2024/pen|x/cup|y second,code|2024 third,code|2024/lid|7
+
+statement ok
+COPY (SELECT encode(replace('{lines}', '/', chr(10)))) TO '{TEST_DIR}/number_{file}.csv' (FORMAT BLOB);
+
+endloop
+
+query II
+FROM read_csv(['{TEST_DIR}/number_first.csv', '{TEST_DIR}/number_second.csv', '{TEST_DIR}/number_third.csv'],
+	names = ['code', 'state']) ORDER BY ALL;
+----
+cup	y
+lid	7
+pen	x
+
+# the names in a header can be those of a file without one
+foreach file,lines header,column0|column1/1|pen rows,2|cup/3|mug
+
+statement ok
+COPY (SELECT encode(replace('{lines}', '/', chr(10)))) TO '{TEST_DIR}/generated_{file}.csv' (FORMAT BLOB);
+
+endloop
+
+query II
+FROM read_csv(['{TEST_DIR}/generated_header.csv', '{TEST_DIR}/generated_rows.csv']) ORDER BY ALL;
+----
+1	pen
+2	cup
+3	mug
+
+# a line of text can be a header with other names
+foreach file,lines first,first|last/ann|lee second,name|surname/bob|ray row,eve|fox null,joe|/max|kay
+
+statement ok
+COPY (SELECT encode(replace('{lines}', '/', chr(10)))) TO '{TEST_DIR}/text_{file}.csv' (FORMAT BLOB);
+
+endloop
+
+query II
+FROM read_csv(['{TEST_DIR}/text_first.csv', '{TEST_DIR}/text_second.csv', '{TEST_DIR}/text_null.csv'],
+	names = ['x', 'y']) ORDER BY ALL;
+----
+ann	lee
+bob	ray
+joe	NULL
+max	kay
+
+query II
+FROM read_csv(['{TEST_DIR}/text_first.csv', '{TEST_DIR}/text_row.csv']) ORDER BY ALL;
+----
+ann	lee
+eve	fox
+
+# the first row can stand behind other lines and have more or fewer values than the list has columns
+foreach file,lines title,Stock|May/id|name/1|pen title_rows,Stock|May/3|mug/4|jar only_title,Stock|May
+
+statement ok
+COPY (SELECT encode(replace('{lines}', '/', chr(10)))) TO '{TEST_DIR}/skip_{file}.csv' (FORMAT BLOB);
+
+endloop
+
+foreach file,lines note,#note/3|mug/4|jar long,3|mug|/4|jar| one,2024/3|mug/4|jar three,2024|May|1/3|mug/4|jar short,3/4|jar single,3/4
+
+statement ok
+COPY (SELECT encode(replace('{lines}', '/', chr(10)))) TO '{TEST_DIR}/lines_{file}.csv' (FORMAT BLOB);
+
+endloop
+
+foreach columns names=['id','name'] columns={'id':'INTEGER','name':'VARCHAR'}
+
+query II
+FROM read_csv(['{TEST_DIR}/skip_title.csv', '{TEST_DIR}/skip_title_rows.csv', '{TEST_DIR}/skip_only_title.csv'],
+	{columns}, skip = 1, maximum_sample_files = 1) ORDER BY ALL;
+----
+1	pen
+3	mug
+4	jar
+
+foreach file note long
+
+query II
+FROM read_csv(['{TEST_DIR}/header.csv', '{TEST_DIR}/lines_{file}.csv'], {columns}, comment = '#',
+	maximum_sample_files = 1) ORDER BY ALL;
+----
+1	pen
+2	cup
+3	mug
+4	jar
+
+endloop
+
+query II
+FROM read_csv(['{TEST_DIR}/header.csv', '{TEST_DIR}/lines_short.csv'], {columns}, null_padding = true,
+	maximum_sample_files = 1) ORDER BY ALL;
+----
+1	pen
+2	cup
+3	NULL
+4	jar
+
+endloop
+
+# a line that is no row of the list is skipped like a header
+foreach file one three
+
+query II
+FROM read_csv(['{TEST_DIR}/header.csv', '{TEST_DIR}/lines_{file}.csv'], columns = {'id': 'INTEGER', 'name': 'VARCHAR'},
+	maximum_sample_files = 1) ORDER BY ALL;
+----
+1	pen
+2	cup
+3	mug
+4	jar
+
+endloop
+
+# the list has more columns than the later file
+statement error
+FROM read_csv(['{TEST_DIR}/header.csv', '{TEST_DIR}/lines_single.csv'], names = ['name'], delim = '|',
+	null_padding = true, maximum_sample_files = 1) t(x, y);
+----
+<REGEX>:.*[Mm]ismatch between.*
+
+foreach file,lines first,id/1/2 second,/3/4 third,/5
+
+statement ok
+COPY (SELECT encode(replace('{lines}', '/', chr(10)))) TO '{TEST_DIR}/empty_{file}.csv' (FORMAT BLOB);
+
+endloop
+
+foreach options names=['id'] columns={'id':'INTEGER'}
+
+query I
+FROM read_csv(['{TEST_DIR}/empty_first.csv', '{TEST_DIR}/empty_second.csv', '{TEST_DIR}/empty_third.csv'], {options})
+ORDER BY ALL;
+----
+1
+2
+3
+4
+5
+
+endloop
+
+query I
+FROM read_csv(['{TEST_DIR}/empty_first.csv', '{TEST_DIR}/empty_third.csv']) ORDER BY ALL;
+----
+1
+2
+5

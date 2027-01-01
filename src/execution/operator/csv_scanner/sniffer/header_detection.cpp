@@ -1,4 +1,5 @@
 #include "duckdb/common/types/cast_helpers.hpp"
+#include "duckdb/common/vector/vector_iterator.hpp"
 #include "duckdb/execution/operator/csv_scanner/sniffer/csv_sniffer.hpp"
 #include "duckdb/execution/operator/csv_scanner/csv_reader_options.hpp"
 #include "duckdb/parser/keyword_helper.hpp"
@@ -347,10 +348,108 @@ vector<Identifier> CSVSniffer::DetectHeaderInternal(
 	             best_header_row, error_handler);
 	return detected_names;
 }
+
+vector<HeaderValue> CSVSniffer::GetFirstRow(const DataChunk &chunk) {
+	vector<HeaderValue> row;
+	if (chunk.size() == 0) {
+		return row;
+	}
+	for (auto &column : chunk.data) {
+		const auto values = column.Values<string_t>();
+		row.push_back(values[0].IsValid() ? HeaderValue(values[0].GetValue()) : HeaderValue());
+	}
+	return row;
+}
+
+vector<HeaderValue> CSVSniffer::ReadFirstRow() const {
+	auto state_machine =
+	    make_shared_ptr<CSVStateMachine>(options, options.dialect_options.state_machine_options, state_machine_cache);
+	auto &skip_rows = state_machine->dialect_options.skip_rows;
+	skip_rows = options.dialect_options.skip_rows;
+	const auto start = BaseScanner::SkipCSVRows(buffer_manager, state_machine, skip_rows.GetValue());
+	ColumnCountScanner count_scanner(buffer_manager, state_machine, make_shared_ptr<CSVErrorHandler>(true), 1, start);
+	auto &line = count_scanner.GetResult();
+	do {
+		line[0].is_comment = false;
+		count_scanner.ParseChunk();
+	} while (line.result_position > 0 && line[0].is_comment);
+	if (line.result_position == 0) {
+		return {};
+	}
+	state_machine->dialect_options.num_cols = line[0].number_of_columns;
+	return GetFirstRow(count_scanner.UpgradeToStringValueScanner()->ParseChunk().ToChunk());
+}
+
+// If all values of the row are the names of their columns
+static bool HasNames(const vector<HeaderValue> &row, const vector<Identifier> &names) {
+	bool found_name = false;
+	for (idx_t col = 0; col < MinValue(row.size(), names.size()); col++) {
+		if (row[col].is_null) {
+			continue;
+		}
+		if (names[col] != row[col].value) {
+			return false;
+		}
+		found_name = true;
+	}
+	return found_name;
+}
+
+bool CSVSniffer::IsDataRow(vector<HeaderValue> &row, const vector<LogicalType> &file_types,
+                           const vector<LogicalType> &list_types) const {
+	if (row.size() == list_types.size() + 1 && row.back().IsNull()) {
+		// A delimiter behind the last column leaves an empty value
+		row.pop_back();
+	}
+	if (options.null_padding.GetValue() && row.size() < list_types.size()) {
+		row.resize(list_types.size());
+	}
+	if (row.size() != list_types.size()) {
+		return false;
+	}
+	bool only_text = true;
+	for (idx_t col = 0; col < row.size(); col++) {
+		auto &value = row[col];
+		// The list can have a wider type than the file, as text it takes any value
+		const bool use_file_type = list_types[col].id() == LogicalTypeId::VARCHAR && col < file_types.size();
+		auto &type = use_file_type ? file_types[col] : list_types[col];
+		if (!CanYouCastIt(buffer_manager->context, value.value, type, options.dialect_options, value.IsNull(),
+		                  options.decimal_separator[0], options.thousands_separator, false)) {
+			return false;
+		}
+		only_text = only_text && !value.IsNull() && type.id() == LogicalTypeId::VARCHAR;
+	}
+	return !only_text;
+}
+
+bool CSVSniffer::HasOwnHeader(const AdaptiveSnifferResult &file, const vector<LogicalType> &list_types) const {
+	const auto &header = options.dialect_options.header;
+	const bool list_has_header = header.GetValue();
+	const bool names_given = !options.name_list.empty();
+	if (header.IsSetByUser() || (!names_given && (file.has_header || !list_has_header))) {
+		return list_has_header;
+	}
+	auto row = ReadFirstRow();
+	const bool has_names = HasNames(row, options.header_names) || HasNames(row, options.name_list);
+	const bool is_empty_line = row.size() == 1 && row[0].IsNull();
+	if (has_names == list_has_header || is_empty_line) {
+		// An empty line is skipped like a header
+		return list_has_header;
+	}
+	return names_given && !IsDataRow(row, file.return_types, list_types);
+}
+
 void CSVSniffer::DetectHeader() {
 	auto &sniffer_state_machine = best_candidate->GetStateMachine();
+	vector<Identifier> header_names;
+	for (auto &value : best_header_row) {
+		header_names.emplace_back(value.value);
+	}
 	names = DetectHeaderInternal(buffer_manager->context, best_header_row, sniffer_state_machine, set_columns,
 	                             best_sql_types_candidates_per_column_idx, options, file_options, *error_handler);
+	if (sniffer_state_machine.dialect_options.header.GetValue()) {
+		options.header_names = std::move(header_names);
+	}
 	if (EmptyOrOnlyHeader()) {
 		// This file only contains a header, lets default to the lowest type of all.
 		detected_types.clear();
