@@ -1,0 +1,115 @@
+# name: test/sql/optimizer/variant_filter_cast_pushdown.test
+# description: A scan filter that casts a VARIANT field reads the field and not the whole column
+# group: [optimizer]
+
+require parquet
+
+load {TEST_DIR}/variant_filter_cast_pushdown.db readwrite v1.5.0
+
+statement ok
+SET variant_minimum_shredding_size = 0;
+
+statement ok
+CREATE TABLE fields AS
+SELECT i AS id, {'k': 'key-' || (i % 100)::VARCHAR, 'n': i}::VARIANT AS v FROM range(10000) t(i);
+
+statement ok
+COPY fields TO '{TEST_DIR}/variant_filter_cast.parquet';
+
+statement ok
+CREATE TABLE mixed AS
+SELECT i AS id, CASE WHEN i < 5 THEN {'x': i}::VARIANT ELSE {'x': 'abc'}::VARIANT END AS v FROM range(10) t(i);
+
+statement ok
+COPY mixed TO '{TEST_DIR}/variant_filter_cast_mixed.parquet';
+
+statement ok
+CREATE TABLE guarded AS
+SELECT i AS id, {'a': i % 50} AS s,
+    CASE WHEN i % 5 = 0 THEN {'p': 'zz'}::VARIANT ELSE {'p': i % 20}::VARIANT END AS w
+FROM range(10000) t(i);
+
+statement ok
+COPY guarded TO '{TEST_DIR}/variant_filter_cast_guarded.parquet' (ROW_GROUP_SIZE 2048);
+
+statement ok
+CHECKPOINT;
+
+restart
+
+foreach SOURCE fields read_parquet('{TEST_DIR}/variant_filter_cast.parquet')
+
+# The cast can fail, so the filter keeps its place. It is the only filter of the scan.
+query II
+EXPLAIN SELECT count(*) FROM {SOURCE} WHERE v.k::VARCHAR = 'key-42';
+----
+physical_plan	<REGEX>:.*Filters: CAST\(v\.k AS VARCHAR\) = 'key-42'.*
+
+query I
+SELECT count(*) FROM {SOURCE} WHERE v.k::VARCHAR = 'key-42';
+----
+100
+
+query II
+EXPLAIN SELECT count(*) FROM {SOURCE} WHERE v.n::BIGINT = 42;
+----
+physical_plan	<REGEX>:.*Filters: CAST\(v\.n AS BIGINT\) = 42.*
+
+query I
+SELECT count(*) FROM {SOURCE} WHERE v.n::BIGINT = 42;
+----
+1
+
+# Beside another filter of the scan it keeps its place, and with it the whole column.
+query II
+EXPLAIN SELECT count(*) FROM {SOURCE} WHERE id < 5000 AND v.k::VARCHAR = 'key-42';
+----
+physical_plan	<REGEX>:.*id < 5000.*variant_extract\(v, 'k'\).*
+
+query I
+SELECT count(*) FROM {SOURCE} WHERE id < 5000 AND v.k::VARCHAR = 'key-42';
+----
+50
+
+# Two casts on fields of one column are left above the scan, which reads the two fields.
+query II
+EXPLAIN SELECT count(*) FROM {SOURCE} WHERE v.k::VARCHAR = 'key-42' AND v.n::BIGINT < 5000;
+----
+physical_plan	<REGEX>:.*Projections: v\.k, v\.n.*
+
+query I
+SELECT count(*) FROM {SOURCE} WHERE v.k::VARCHAR = 'key-42' AND v.n::BIGINT < 5000;
+----
+50
+
+endloop
+
+foreach SOURCE mixed read_parquet('{TEST_DIR}/variant_filter_cast_mixed.parquet')
+
+# A cast that fails on rows another filter removes does not fail the query.
+query I
+SELECT count(*) FROM {SOURCE} WHERE id < 5 AND v.x::INTEGER >= 0;
+----
+5
+
+statement error
+SELECT count(*) FROM {SOURCE} WHERE v.x::INTEGER >= 0;
+----
+Conversion Error
+
+endloop
+
+foreach SOURCE guarded read_parquet('{TEST_DIR}/variant_filter_cast_guarded.parquet')
+
+# The cast stays behind a filter on a STRUCT field and behind a filter on a plain column.
+query I
+SELECT count(*) FROM {SOURCE} WHERE s.a = 19 AND w.p::INTEGER < 30;
+----
+200
+
+query I
+SELECT count(*) FROM {SOURCE} WHERE id % 5 <> 0 AND w.p::INTEGER < 30;
+----
+8000
+
+endloop

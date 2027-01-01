@@ -834,6 +834,81 @@ TEST_CASE("Extracted unary conjunctions retain declined expressions", "[optimize
 	con.Rollback();
 }
 
+TEST_CASE("An extracted conjunction that keeps its place stays whole", "[optimizer][filter_pushdown]") {
+	const bool other_filter = GENERATE(false, true);
+	const bool accept = GENERATE(false, true);
+	DuckDB db;
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE ordered_extract AS SELECT 99 AS dead, {'x': i, 'y': 1::BIGINT} AS s "
+	                          "FROM range(3) r(i) UNION ALL SELECT 99, {'x': 1000, 'y': 0}"));
+	con.BeginTransaction();
+	Parser parser(*con.context);
+	parser.ParseQuery("SELECT dead, s.x, s.y FROM ordered_extract");
+	Planner planner(*con.context);
+	planner.CreatePlan(std::move(parser.statements[0]));
+	auto &get = planner.plan->children[0]->Cast<LogicalGet>();
+	// the cast fails on the row that the term in front of it removes
+	auto predicate = make_uniq<BoundConjunctionExpression>(ExpressionType::CONJUNCTION_AND);
+	predicate->GetChildrenMutable().push_back(
+	    BoundComparisonExpression::Create(ExpressionType::COMPARE_EQUAL, planner.plan->expressions[2]->Copy(),
+	                                      make_uniq<BoundConstantExpression>(Value::BIGINT(1))));
+	predicate->GetChildrenMutable().push_back(BoundComparisonExpression::Create(
+	    ExpressionType::COMPARE_EQUAL,
+	    BoundCastExpression::AddCastToType(*con.context, planner.plan->expressions[1]->Copy(), LogicalType::TINYINT),
+	    make_uniq<BoundConstantExpression>(Value::TINYINT(1))));
+	ProjectionIndex input(1);
+	get.table_filters.PushFilter(input, make_uniq<ExpressionFilter>(ExpressionFilter::ToScanExpression(
+	                                        std::move(predicate), get, array_ptr<const ProjectionIndex>(&input, 1))));
+	REQUIRE_FALSE(get.CanReorderFilters());
+	if (other_filter) {
+		ProjectionIndex dead(0);
+		auto is_dead =
+		    BoundComparisonExpression::Create(ExpressionType::COMPARE_EQUAL, planner.plan->expressions[0]->Copy(),
+		                                      make_uniq<BoundConstantExpression>(Value::INTEGER(99)));
+		get.table_filters.PushFilter(dead, make_uniq<ExpressionFilter>(ExpressionFilter::ToScanExpression(
+		                                       std::move(is_dead), get, array_ptr<const ProjectionIndex>(&dead, 1))));
+	}
+	planner.plan->expressions.erase_at(0);
+	auto info = make_shared_ptr<ScanFilterReadmissionInfo>();
+	info->accept = accept;
+	auto previous_callback = get.function.pushdown_expression;
+	get.function.function_info = info;
+	get.function.pushdown_expression = RecordScanFilterReadmission;
+	Optimizer optimizer(*planner.binder, *con.context);
+	RemoveUnusedColumns remove(optimizer);
+	remove.VisitOperator(planner.plan);
+	if (other_filter) {
+		REQUIRE(info->calls.empty());
+		REQUIRE(get.table_filters.ColumnFilterCount() == 2);
+		for (auto &column : get.GetColumnIds()) {
+			REQUIRE_FALSE(column.IsPushdownExtract());
+		}
+		REQUIRE(planner.plan->children[0]->type == LogicalOperatorType::LOGICAL_GET);
+	} else {
+		REQUIRE(info->calls == vector<vector<ProjectionIndex>> {{ProjectionIndex(1), ProjectionIndex(0)}});
+		REQUIRE(get.GetColumnIds().size() == 2);
+		REQUIRE(get.GetColumnIndex(ProjectionIndex(0)).IsPushdownExtract());
+		REQUIRE(get.GetColumnIndex(ProjectionIndex(1)).IsPushdownExtract());
+		if (accept) {
+			REQUIRE(get.table_filters.GetFilters().size() == 1);
+			REQUIRE(planner.plan->children[0]->type == LogicalOperatorType::LOGICAL_GET);
+		} else {
+			REQUIRE_FALSE(get.table_filters.HasFilters());
+			REQUIRE(planner.plan->children[0]->type == LogicalOperatorType::LOGICAL_FILTER);
+			REQUIRE(planner.plan->children[0]->expressions.size() == 1);
+		}
+	}
+	get.function.pushdown_expression = previous_callback;
+	get.function.function_info.reset();
+	planner.plan->ResolveOperatorTypes();
+	auto result = con.Query(make_uniq<LogicalPlanStatement>(std::move(planner.plan)));
+	REQUIRE_NO_FAIL(*result);
+	REQUIRE(result->RowCount() == 1);
+	REQUIRE(result->Collection().GetValue(0, 0) == Value::BIGINT(1));
+	REQUIRE(result->Collection().GetValue(1, 0) == Value::BIGINT(1));
+	con.Rollback();
+}
+
 TEST_CASE("Extracted unary STRUCT predicates require reader readmission", "[optimizer][filter_pushdown]") {
 	const bool accept = GENERATE(false, true);
 	DuckDB db;

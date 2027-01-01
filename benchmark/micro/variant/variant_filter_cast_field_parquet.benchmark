@@ -1,0 +1,21 @@
+# name: benchmark/micro/variant/variant_filter_cast_field_parquet.benchmark
+# description: Filter a Parquet file on a cast of one small field of a shredded VARIANT column that also holds wide fields
+# group: [variant]
+
+name variant_filter_cast_field_parquet
+group variant
+
+require parquet
+
+load
+COPY (
+	SELECT i AS id, {'k': 'key-' || (i % 1000)::VARCHAR, 'pad1': repeat(md5(i::VARCHAR), 4),
+	       'pad2': repeat(md5((i + 1)::VARCHAR), 4), 'pad3': repeat(md5((i + 2)::VARCHAR), 4), 'n': i}::VARIANT AS v
+	FROM range(2000000) t(i)
+) TO '${BENCHMARK_DIR}/variant_filter_cast_field.parquet';
+
+run
+SELECT count(*) FROM '${BENCHMARK_DIR}/variant_filter_cast_field.parquet' WHERE v.k::VARCHAR = 'key-42'
+
+result I
+2000
