@@ -211,6 +211,11 @@ COPY (SELECT ('1||2' || getvariable('crlf') || '1||2' || getvariable('crlf') || 
     repeat('x', 14) || '||' || getvariable('crlf') || '8||9' || getvariable('crlf'))::BLOB)
     TO '{TEST_DIR}/delimiter_split_by_buffer_end.csv' (FORMAT BLOB)
 
+# a comment starts the second buffer of 16 bytes, only spaces stand between it and the delimiter
+statement ok
+COPY (SELECT ('1;2' || chr(10) || '3;4' || chr(10) || '5;' || repeat(' ', 6) || '#c' || chr(10) || '7;8' ||
+    chr(10))::BLOB) TO '{TEST_DIR}/spaces_and_comment.csv' (FORMAT BLOB)
+
 # one thread waits for the next buffer, with four threads it is usually loaded
 foreach threads 4 1
 
@@ -319,20 +324,19 @@ FROM read_csv('{TEST_DIR}/row_of_three_values_fills_buffer.csv', auto_detect=fal
 513	0
 
 # a row that turns out too long in the next buffer fails, its values are not returned
-foreach options strict_mode=true strict_mode=false
+foreach options new_line='\r\n' new_line='\r\n',escape_mode='anywhere',column_count_mismatch='truncate',unescaped_quote='ignore',unterminated_quote='value' new_line=['\n','\r','\r\n'],escape_mode='anywhere',column_count_mismatch='truncate',unescaped_quote='ignore',unterminated_quote='value'
 
 statement error
 SELECT count(*)
 FROM read_csv('{TEST_DIR}/value_fills_buffer_delimiter_behind.csv', auto_detect=false, delim=';', quote='"',
-    escape='"', new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size=4096,
-    {options})
+    escape='"', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size=4096, {options})
 ----
 CSV Error on Line: 513
 
 statement error
 SELECT count(*)
 FROM read_csv('{TEST_DIR}/row_longer_than_buffer.csv', auto_detect=false, delim=';', quote='"', escape='"',
-    new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size=4096, {options})
+    header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size=4096, {options})
 ----
 CSV Error on Line: 513
 
@@ -342,7 +346,8 @@ endloop
 statement error
 SELECT count(*)
 FROM read_csv('{TEST_DIR}/value_longer_than_buffer.csv', auto_detect=false, delim=';', quote='', escape='',
-    new_line='\r\n', header=false, columns={'a': 'VARCHAR'}, buffer_size=4096, strict_mode=false)
+    new_line='\r\n', header=false, columns={'a': 'VARCHAR'}, buffer_size=4096, escape_mode='anywhere',
+    column_count_mismatch='truncate', unescaped_quote='ignore', unterminated_quote='value')
 ----
 Maximum line size of 4096 bytes exceeded
 
@@ -353,6 +358,16 @@ FROM read_csv('{TEST_DIR}/comment_longer_than_buffer.csv', auto_detect=false, de
     comment='#', new_line='\n', header=false, columns={'a': 'VARCHAR'}, buffer_size=8192, max_line_size=4096)
 ----
 2	7
+
+# only spaces in front of a comment drop the row
+query II
+SELECT *
+FROM read_csv('{TEST_DIR}/spaces_and_comment.csv', auto_detect=false, delim=';', quote='', escape='', comment='#',
+    new_line='\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size=16, max_line_size=12)
+----
+1	2
+3	4
+7	8
 
 statement error
 SELECT count(*)
@@ -487,7 +502,8 @@ FROM read_csv('{TEST_DIR}/empty_lines_fill_buffer.csv', auto_detect=false, delim
 statement error
 SELECT count(*)
 FROM read_csv('{TEST_DIR}/escaped_line_feed_behind_value.csv', auto_detect=false, delim=';', quote='', escape='\',
-    new_line='\n', header=false, columns={'a': 'VARCHAR'}, buffer_size=4096, strict_mode=false)
+    new_line=['\n', '\r', '\r\n'], header=false, columns={'a': 'VARCHAR'}, buffer_size=4096,
+    escape_mode='anywhere', column_count_mismatch='truncate', unescaped_quote='ignore', unterminated_quote='value')
 ----
 Maximum line size of 4096 bytes exceeded
 
@@ -495,15 +511,16 @@ Maximum line size of 4096 bytes exceeded
 statement error
 SELECT count(*)
 FROM read_csv('{TEST_DIR}/long_row_behind_lone_carriage_return.csv', auto_detect=false, delim=';', quote='',
-    escape='', new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size=16,
-    strict_mode=false)
+    escape='', new_line=['\n', '\r', '\r\n'], header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size=16,
+    escape_mode='anywhere', column_count_mismatch='truncate', unescaped_quote='ignore', unterminated_quote='value')
 ----
 Maximum line size of 16 bytes exceeded. Actual Size:17 bytes
 
 query II
 SELECT count(*), count(*) FILTER (length(a) = 14 AND b = '7')
 FROM read_csv('{TEST_DIR}/row_behind_lone_carriage_return.csv', auto_detect=false, delim=';', quote='', escape='',
-    new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size=16, strict_mode=false)
+    new_line=['\n', '\r', '\r\n'], header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size=16,
+    escape_mode='anywhere', column_count_mismatch='truncate', unescaped_quote='ignore', unterminated_quote='value')
 ----
 5	1
 
@@ -555,7 +572,7 @@ SELECT line, error_type FROM long_row_errors_{threads} ORDER BY ALL
 
 endloop
 
-# a lone line feed is no line break of a strict file with \r\n
+# a lone line feed is no line break of a file with \r\n
 statement error
 SELECT count(*)
 FROM read_csv('{TEST_DIR}/lone_line_feed_behind_value.csv', auto_detect=false, delim=';', quote='', escape='',
