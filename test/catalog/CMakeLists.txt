@@ -1,5 +1,5 @@
 add_library_unity(
-  test_catalog OBJECT test_catalog_version.cpp
+  test_catalog OBJECT test_catalog_set.cpp test_catalog_version.cpp
   test_default_generator_replacement.cpp test_dependency_list.cpp)
 
 set(UNITTEST_OBJECT_FILES

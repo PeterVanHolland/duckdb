@@ -45,12 +45,22 @@ unique_ptr<CatalogEntry> ScalarFunctionCatalogEntry::AlterEntry(CatalogTransacti
 		throw BinderException("Failed to add new function overloads to function %s: function overload already exists",
 		                      name);
 	}
+	// an alias stays one when its overloads are registered as that alias and replace no overload
+	const auto replaced_overload = new_set.Size() != functions.Size() + add_overloads.new_overloads->functions.Size();
 	CreateScalarFunctionInfo new_info(std::move(new_set));
+	if (!replaced_overload && add_overloads.new_overloads->alias_of == alias_of) {
+		new_info.alias_of = alias_of;
+	}
 	new_info.internal = internal;
+	new_info.dependencies = dependencies;
+	new_info.extension_name = extension_name;
 	new_info.descriptions = descriptions;
 	new_info.descriptions.insert(new_info.descriptions.end(), add_overloads.new_overloads->descriptions.begin(),
 	                             add_overloads.new_overloads->descriptions.end());
-	return make_uniq<ScalarFunctionCatalogEntry>(catalog, schema, new_info);
+	auto result = make_uniq<ScalarFunctionCatalogEntry>(catalog, schema, new_info);
+	result->comment = comment;
+	result->tags = tags;
+	return std::move(result);
 }
 
 } // namespace duckdb

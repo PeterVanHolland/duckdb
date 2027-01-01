@@ -124,7 +124,7 @@ public:
 	DUCKDB_API optional_ptr<CatalogEntry> TryGetFunction(const Identifier &name);
 	DUCKDB_API optional_ptr<CatalogEntry> TryGetTableFunction(const Identifier &name);
 
-	//! Add a function overload
+	//! Add overloads to a function that exists, statements that bind the function at the moment do not see them
 	DUCKDB_API void AddFunctionOverload(ScalarFunction function);
 	DUCKDB_API void AddFunctionOverload(ScalarFunctionSet function);
 	DUCKDB_API void AddFunctionOverload(TableFunctionSet function);
