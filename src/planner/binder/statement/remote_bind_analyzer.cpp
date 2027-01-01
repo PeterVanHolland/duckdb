@@ -217,8 +217,10 @@ void RemoteBindAnalyzer::Rewrite(unique_ptr<SQLStatement> &statement) {
 		Rewrite(statement->Cast<ExplainStatement>().stmt);
 		return;
 	}
-	auto result = AnalyzeStatement(*statement);
-	FinishPushdown(statement, result);
+	auto pushed = PushdownStatement(*statement, AnalyzeStatement(*statement));
+	if (pushed) {
+		statement = std::move(pushed);
+	}
 }
 
 CatalogPushdownResult RemoteBindAnalyzer::AnalyzeStatement(SQLStatement &statement) {
@@ -244,13 +246,19 @@ CatalogPushdownResult RemoteBindAnalyzer::AnalyzeStatement(SQLStatement &stateme
 	}
 }
 
-unique_ptr<SQLStatement> RemoteBindAnalyzer::PushdownStatement(const SQLStatement &statement,
-                                                               CatalogPushdownResult result) {
-	if (result.reference_type != CatalogReferenceType::SINGLE_REMOTE_CATALOG) {
-		return nullptr;
+unique_ptr<SQLStatement> RemoteBindAnalyzer::PushdownStatement(SQLStatement &statement, CatalogPushdownResult result) {
+	unique_ptr<SQLStatement> pushed;
+	if (result.reference_type == CatalogReferenceType::SINGLE_REMOTE_CATALOG) {
+		pushed = statement.Copy();
+		FinishPushdown(pushed, std::move(result));
 	}
-	auto pushed = statement.Copy();
-	FinishPushdown(pushed, std::move(result));
+	// the last one first, an expression can be folded more than once
+	auto &folded_expressions = pushdown_state.folded_expressions;
+	while (!folded_expressions.empty()) {
+		auto &folded = folded_expressions.back();
+		folded.location.get() = std::move(folded.original);
+		folded_expressions.pop_back();
+	}
 	return pushed;
 }
 
@@ -471,8 +479,11 @@ CatalogPushdownResult RemoteBindAnalyzer::RewriteNode(InsertQueryNode &node) {
 
 	RemoteBindAnalyzer target_analyzer(this);
 	auto result = target_analyzer.Rewrite(target_ref);
+	stays_local = result.reference_type == CatalogReferenceType::UNKNOWN_CATALOG_REFERENCE;
 	if (node.select_statement) {
 		RemoteBindAnalyzer select_analyzer(this);
+		// a list of values is only pushed down together with the target
+		select_analyzer.stays_local = stays_local && node.GetValuesList();
 		auto select_result = select_analyzer.Rewrite(*node.select_statement->node);
 		result = Merge(std::move(result), select_result);
 		if (select_result.reference_type == CatalogReferenceType::SINGLE_REMOTE_CATALOG) {
@@ -866,19 +877,21 @@ CatalogPushdownResult RemoteBindAnalyzer::Rewrite(unique_ptr<TableRef> &ref) {
 		result = CatalogPushdownResult::NoCatalogReference();
 		break;
 	default:
-		return CatalogPushdownResult::Unknown();
+		result = CatalogPushdownResult::Unknown();
+		break;
 	}
 	if (result.reference_type == CatalogReferenceType::SINGLE_REMOTE_CATALOG) {
 		// the table reference is fully remote - check if the remote catalog supports pushing it down
 		// (e.g. DuckDB-specific join types or TABLESAMPLE clauses cannot be sent to most remotes)
 		if (!result.catalog->SupportsPushdown(*ref)) {
 			TrackLocalTable(*ref);
-			return CatalogPushdownResult::Unknown();
+			result = CatalogPushdownResult::Unknown();
 		}
 	} else if (result.reference_type == CatalogReferenceType::NO_CATALOG_REFERENCED) {
 		// record the table reference so a remote catalog can veto it during a later merge
 		result.used_table_constructs.push_back(*ref);
 	}
+	stays_local = stays_local || result.reference_type == CatalogReferenceType::UNKNOWN_CATALOG_REFERENCE;
 	return result;
 }
 
@@ -1223,7 +1236,8 @@ RemoteBindAnalyzer::ConstantFoldResult RemoteBindAnalyzer::TryConstantFold(uniqu
 	// preserve the name DuckDB would generate for the original expression
 	folded->SetAlias(!expr->HasAlias() ? Identifier(expr->ToString()) : expr->GetAlias());
 	folded->SetQueryLocation(expr->GetQueryLocation());
-	expr = std::move(folded);
+	std::swap(expr, folded);
+	pushdown_state.folded_expressions.emplace_back(expr, std::move(folded));
 	return ConstantFoldResult::FOLDED;
 }
 
@@ -1321,7 +1335,18 @@ CatalogPushdownResult RemoteBindAnalyzer::FoldExpression(unique_ptr<ParsedExpres
 	return result;
 }
 
+void RemoteBindAnalyzer::RewriteSubqueries(const ParsedExpression &expr) {
+	if (expr.GetExpressionClass() == ExpressionClass::SUBQUERY) {
+		AnalyzeExpression(expr.Cast<SubqueryExpression>());
+	}
+	ParsedExpressionIterator::EnumerateChildren(expr, [&](const ParsedExpression &child) { RewriteSubqueries(child); });
+}
+
 CatalogPushdownResult RemoteBindAnalyzer::Rewrite(unique_ptr<ParsedExpression> &expr, ExpressionFoldingMode mode) {
+	if (stays_local) {
+		RewriteSubqueries(*expr);
+		return CatalogPushdownResult::Unknown();
+	}
 	auto state = RewriteExpression(expr, mode);
 	if (state.foldability == ExpressionFoldability::FOLDABLE) {
 		// the entire expression is foldable - fold it at the root
@@ -1402,10 +1427,12 @@ void RemoteBindAnalyzer::FinishPushdown(unique_ptr<QueryNode> &node, CatalogPush
 			}
 		}
 	}
-	CatalogNameStripper::Strip(*node, result.catalog->GetName());
+	auto pushed = node->Copy();
+	CatalogNameStripper::Strip(*pushed, result.catalog->GetName());
 	auto select_node = make_uniq<SelectNode>();
 	select_node->select_list.push_back(make_uniq<StarExpression>());
-	select_node->from_table = CreateRemoteFunctionRef(result, std::move(node));
+	select_node->from_table = CreateRemoteFunctionRef(result, std::move(pushed));
+	pushdown_state.replaced_queries.emplace_back(node, std::move(node));
 	node = std::move(select_node);
 }
 
