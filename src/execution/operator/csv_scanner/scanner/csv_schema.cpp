@@ -165,7 +165,7 @@ bool CSVSchema::SchemasMatch(string &error_message, SnifferResult &sniffer_resul
 		current_schema[sniffer_result.names[i].GetIdentifierName()] = {sniffer_result.return_types[i], i};
 	}
 	if (is_minimal_sniffer) {
-		auto min_sniffer = static_cast<AdaptiveSnifferResult &>(sniffer_result);
+		auto &min_sniffer = static_cast<AdaptiveSnifferResult &>(sniffer_result);
 		if (!min_sniffer.more_than_one_row) {
 			bool min_sniff_match = true;
 			// If we don't have more than one row, either the names must match or the types must match.
@@ -197,6 +197,8 @@ bool CSVSchema::SchemasMatch(string &error_message, SnifferResult &sniffer_resul
 				for (auto &column : columns) {
 					sniffer_result.names[sniff_name_idx++] = Identifier(column.name);
 				}
+				// Without these names the row is no header
+				min_sniffer.has_header = false;
 				return true;
 			}
 		}

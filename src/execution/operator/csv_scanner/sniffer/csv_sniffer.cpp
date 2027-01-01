@@ -1,5 +1,4 @@
 #include "duckdb/execution/operator/csv_scanner/sniffer/csv_sniffer.hpp"
-#include "duckdb/common/vector/flat_vector.hpp"
 #include "duckdb/common/types/value.hpp"
 
 namespace duckdb {
@@ -121,19 +120,7 @@ AdaptiveSnifferResult CSVSniffer::MinimalSniff() {
 	SniffTypes(data_chunk, *state_machine, best_sql_types_candidates_per_column_idx, start_row);
 
 	// Possibly Gather Header
-	vector<HeaderValue> potential_header;
-	if (data_chunk.size() > 0) {
-		for (idx_t col_idx = 0; col_idx < data_chunk.ColumnCount(); col_idx++) {
-			auto &cur_vector = data_chunk.data[col_idx];
-			const auto vector_data = FlatVector::GetData<string_t>(cur_vector);
-			auto &validity = FlatVector::ValidityMutable(cur_vector);
-			HeaderValue val;
-			if (validity.RowIsValid(0)) {
-				val = HeaderValue(vector_data[0]);
-			}
-			potential_header.emplace_back(val);
-		}
-	}
+	auto potential_header = GetFirstRow(data_chunk);
 
 	auto names = DetectHeaderInternal(buffer_manager->context, potential_header, *state_machine, set_columns,
 	                                  best_sql_types_candidates_per_column_idx, options, file_options, *error_handler);
@@ -145,7 +132,9 @@ AdaptiveSnifferResult CSVSniffer::MinimalSniff() {
 		}
 		detected_types.push_back(d_type);
 	}
-	return {detected_types, names, sniffed_column_counts.result_position > 1};
+	AdaptiveSnifferResult result(detected_types, names, sniffed_column_counts.result_position > 1);
+	result.has_header = state_machine->dialect_options.header.GetValue();
+	return result;
 }
 
 SnifferResult CSVSniffer::AdaptiveSniff(const CSVSchema &file_schema) {
@@ -171,6 +160,7 @@ SnifferResult CSVSniffer::AdaptiveSniff(const CSVSchema &file_schema) {
 		}
 		return full_sniffer;
 	}
+	options.dialect_options.header.Set(HasOwnHeader(min_sniff_res, file_schema.GetTypes()), false);
 	return min_sniff_res.ToSnifferResult();
 }
 

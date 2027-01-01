@@ -206,6 +206,15 @@ private:
 	//! ------------------ Header Detection ----------------- //
 	//! ------------------------------------------------------//
 	void DetectHeader();
+	//! The values in the first row of a chunk of text
+	static vector<HeaderValue> GetFirstRow(const DataChunk &chunk);
+	//! Reads the first row that the scan does not skip, it is empty if there is none
+	vector<HeaderValue> ReadFirstRow() const;
+	//! If a row fits the types of the file and the list, a row of only text can also be a header
+	bool IsDataRow(vector<HeaderValue> &row, const vector<LogicalType> &file_types,
+	               const vector<LogicalType> &list_types) const;
+	//! If this file of a list has a header, the options are those of the first file
+	bool HasOwnHeader(const AdaptiveSnifferResult &file, const vector<LogicalType> &list_types) const;
 	static bool DetectHeaderWithSetColumn(ClientContext &context, vector<HeaderValue> &best_header_row,
 	                                      const SetColumns &set_columns, CSVReaderOptions &options);
 	static vector<Identifier>
