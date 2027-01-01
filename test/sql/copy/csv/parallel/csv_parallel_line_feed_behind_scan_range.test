@@ -24,6 +24,11 @@ statement ok
 COPY (SELECT (repeat('1234;7' || getvariable('crlf'), 511) || '#1234567' || getvariable('lf') || '5;6' ||
     getvariable('crlf') || '8;9' || getvariable('crlf'))::BLOB) TO '{TEST_DIR}/comment_then_lf.csv' (FORMAT BLOB)
 
+# line feeds end rows here, the byte in front of the line feed is a carriage return behind a delimiter
+statement ok
+COPY (SELECT (repeat('1234;7' || getvariable('lf'), 584) || '123456;' || chr(13) || getvariable('lf') || '5;6' ||
+    getvariable('lf') || '8;9' || getvariable('lf'))::BLOB) TO '{TEST_DIR}/empty_value_then_crlf.csv' (FORMAT BLOB)
+
 # 512 complete lines fill 4096 bytes, an empty line that is a line feed alone follows
 statement ok
 COPY (SELECT (repeat('1234;7' || getvariable('crlf'), 512) || getvariable('lf') || '5;6' || getvariable('crlf') ||
@@ -51,6 +56,12 @@ statement ok
 COPY (SELECT (repeat('1234;7' || getvariable('crlf'), 2047) || '123456;7' || getvariable('lf') || '5;6' ||
     getvariable('crlf') || '8;9' || getvariable('crlf'))::BLOB) TO '{TEST_DIR}/row_then_lf_full_chunk.csv' (FORMAT BLOB)
 
+# an empty last value stands in front of the line feed
+statement ok
+COPY (SELECT (repeat('1234;7' || getvariable('crlf'), 2047) || '1234567;' || getvariable('lf') || '5;6' ||
+    getvariable('crlf') || '8;9' || getvariable('crlf'))::BLOB)
+    TO '{TEST_DIR}/empty_value_then_lf_full_chunk.csv' (FORMAT BLOB)
+
 # the line behind the line feed is an empty line, the scanner reads no further
 statement ok
 COPY (SELECT (repeat('1234;7' || getvariable('crlf'), 2047) || '123456;7' || getvariable('lf') || getvariable('lf') ||
@@ -71,36 +82,63 @@ foreach sizes buffer_size=4096 buffer_size=16384,max_line_size=4096
 query III
 SELECT count(*), count(b), string_agg(a || ';' || coalesce(b, 'NULL'), ',' ORDER BY a) FILTER (a <> '1234')
 FROM read_csv('{TEST_DIR}/row_then_lf.csv', auto_detect=false, delim=';', comment='#', quote='', escape='',
-    new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, strict_mode=false, {sizes},
+    new_line=['\n', '\r', '\r\n'], header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, escape_mode='anywhere',
+    column_count_mismatch='truncate', unescaped_quote='ignore', unterminated_quote='value', {sizes},
     parallel={parallel})
 ----
 514	514	123456;7,5;6,8;9
 
-# an empty last value and a comment collect no text that would carry the line across the buffers
-foreach strict true false
+# behind a delimiter or a comment a line feed alone also ends the line where only \r\n ends a row
+foreach strict new_line='\r\n' new_line=['\n','\r','\r\n'],escape_mode='anywhere',column_count_mismatch='truncate',unescaped_quote='ignore',unterminated_quote='value'
 
 query III
 SELECT count(*), count(b), string_agg(a || ';' || coalesce(b, 'NULL'), ',' ORDER BY a) FILTER (a <> '1234')
 FROM read_csv('{TEST_DIR}/empty_value_then_lf.csv', auto_detect=false, delim=';', comment='#', quote='', escape='',
-    new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, strict_mode={strict}, {sizes},
-    parallel={parallel})
+    header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, {strict}, {sizes}, parallel={parallel})
 ----
 514	513	1234567;NULL,5;6,8;9
 
 query III
 SELECT count(*), count(b), string_agg(a || ';' || coalesce(b, 'NULL'), ',' ORDER BY a) FILTER (a <> '1234')
 FROM read_csv('{TEST_DIR}/comment_then_lf.csv', auto_detect=false, delim=';', comment='#', quote='', escape='',
-    new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, strict_mode={strict}, {sizes},
-    parallel={parallel})
+    header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, {strict}, {sizes}, parallel={parallel})
 ----
 513	513	5;6,8;9
 
 endloop
 
+# the line behind the line feed is read where errors are ignored or stored
+foreach errors ignore_errors=true store_rejects=true
+
+query II
+SELECT count(*), count(*) FILTER (a = '5')
+FROM read_csv('{TEST_DIR}/empty_value_then_lf.csv', auto_detect=false, delim=';', comment='#', quote='', escape='',
+    new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, {sizes}, parallel={parallel}, {errors})
+----
+514	1
+
+query II
+SELECT count(*), count(*) FILTER (a = '5')
+FROM read_csv('{TEST_DIR}/comment_then_lf.csv', auto_detect=false, delim=';', comment='#', quote='', escape='',
+    new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, {sizes}, parallel={parallel}, {errors})
+----
+513	1
+
+endloop
+
+# where line feeds end rows the next scan reads that line itself
+query III
+SELECT count(*), count(b), string_agg(a || ';' || coalesce(b, 'NULL'), ',' ORDER BY a) FILTER (a <> '1234')
+FROM read_csv('{TEST_DIR}/empty_value_then_crlf.csv', auto_detect=false, delim=';', comment='#', quote='', escape='',
+    new_line='\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, {sizes}, parallel={parallel})
+----
+587	586	123456;NULL,5;6,8;9
+
 query III
 SELECT count(*), count(b), string_agg(a || ';' || coalesce(b, 'NULL'), ',' ORDER BY a) FILTER (a <> '1234')
 FROM read_csv('{TEST_DIR}/empty_line.csv', auto_detect=false, delim=';', comment='#', quote='', escape='',
-    new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, strict_mode=false, {sizes},
+    new_line=['\n', '\r', '\r\n'], header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, escape_mode='anywhere',
+    column_count_mismatch='truncate', unescaped_quote='ignore', unterminated_quote='value', {sizes},
     parallel={parallel})
 ----
 514	514	5;6,8;9
@@ -110,7 +148,8 @@ query III
 SELECT count(*), count(*) FILTER (length(a) = 4089 AND b = '7'), string_agg(a || ';' || b, ',' ORDER BY a)
     FILTER (length(a) = 1)
 FROM read_csv('{TEST_DIR}/long_row_then_lf.csv', auto_detect=false, delim=';', comment='#', quote='', escape='',
-    new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, strict_mode=false, {sizes},
+    new_line=['\n', '\r', '\r\n'], header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, escape_mode='anywhere',
+    column_count_mismatch='truncate', unescaped_quote='ignore', unterminated_quote='value', {sizes},
     parallel={parallel})
 ----
 515	1	5;6,8;9
@@ -119,21 +158,27 @@ FROM read_csv('{TEST_DIR}/long_row_then_lf.csv', auto_detect=false, delim=';', c
 query III
 SELECT count(*), count(a), string_agg(a, ',' ORDER BY a) FILTER (a <> '123456')
 FROM read_csv('{TEST_DIR}/empty_line_one_column.csv', auto_detect=false, delim=';', quote='', escape='',
-    new_line='\r\n', header=false, columns={'a': 'VARCHAR'}, strict_mode=false, {sizes}, parallel={parallel})
+    new_line=['\n', '\r', '\r\n'], header=false, columns={'a': 'VARCHAR'}, escape_mode='anywhere',
+    column_count_mismatch='truncate', unescaped_quote='ignore', unterminated_quote='value', {sizes},
+    parallel={parallel})
 ----
 515	514	5,6
 
 query III
 SELECT count(*), count(a), string_agg(a, ',' ORDER BY a) FILTER (a <> '123456')
 FROM read_csv('{TEST_DIR}/empty_lines_one_column.csv', auto_detect=false, delim=';', quote='', escape='',
-    new_line='\r\n', header=false, columns={'a': 'VARCHAR'}, strict_mode=false, {sizes}, parallel={parallel})
+    new_line=['\n', '\r', '\r\n'], header=false, columns={'a': 'VARCHAR'}, escape_mode='anywhere',
+    column_count_mismatch='truncate', unescaped_quote='ignore', unterminated_quote='value', {sizes},
+    parallel={parallel})
 ----
 516	514	5,6
 
 query II
 SELECT count(*), count(a)
 FROM read_csv('{TEST_DIR}/empty_line_at_end_one_column.csv', auto_detect=false, delim=';', quote='', escape='',
-    new_line='\r\n', header=false, columns={'a': 'VARCHAR'}, strict_mode=false, {sizes}, parallel={parallel})
+    new_line=['\n', '\r', '\r\n'], header=false, columns={'a': 'VARCHAR'}, escape_mode='anywhere',
+    column_count_mismatch='truncate', unescaped_quote='ignore', unterminated_quote='value', {sizes},
+    parallel={parallel})
 ----
 513	512
 
@@ -144,16 +189,25 @@ foreach sizes buffer_size=16384 buffer_size=65536,max_line_size=16384
 
 query III
 SELECT count(*), count(b), string_agg(a || ';' || coalesce(b, 'NULL'), ',' ORDER BY a) FILTER (a <> '1234')
-FROM read_csv('{TEST_DIR}/row_then_lf_full_chunk.csv', auto_detect=false, delim=';', comment='#', quote='',
-    escape='', new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, strict_mode=false, {sizes},
+FROM read_csv('{TEST_DIR}/empty_value_then_lf_full_chunk.csv', auto_detect=false, delim=';', comment='#', quote='',
+    escape='', new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, {sizes}, parallel={parallel})
+----
+2050	2049	1234567;NULL,5;6,8;9
+
+query III
+SELECT count(*), count(b), string_agg(a || ';' || coalesce(b, 'NULL'), ',' ORDER BY a) FILTER (a <> '1234')
+FROM read_csv('{TEST_DIR}/row_then_lf_full_chunk.csv', auto_detect=false, delim=';', comment='#', quote='', escape='',
+    new_line=['\n', '\r', '\r\n'], header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, escape_mode='anywhere',
+    column_count_mismatch='truncate', unescaped_quote='ignore', unterminated_quote='value', {sizes},
     parallel={parallel})
 ----
 2050	2050	123456;7,5;6,8;9
 
 query III
 SELECT count(*), count(b), string_agg(a || ';' || coalesce(b, 'NULL'), ',' ORDER BY a) FILTER (a <> '1234')
-FROM read_csv('{TEST_DIR}/row_then_lfs_full_chunk.csv', auto_detect=false, delim=';', comment='#', quote='',
-    escape='', new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, strict_mode=false, {sizes},
+FROM read_csv('{TEST_DIR}/row_then_lfs_full_chunk.csv', auto_detect=false, delim=';', comment='#', quote='', escape='',
+    new_line=['\n', '\r', '\r\n'], header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, escape_mode='anywhere',
+    column_count_mismatch='truncate', unescaped_quote='ignore', unterminated_quote='value', {sizes},
     parallel={parallel})
 ----
 2050	2050	123456;7,5;6,8;9
@@ -161,7 +215,9 @@ FROM read_csv('{TEST_DIR}/row_then_lfs_full_chunk.csv', auto_detect=false, delim
 query III
 SELECT count(*), count(a), string_agg(a, ',' ORDER BY a) FILTER (a <> '123456')
 FROM read_csv('{TEST_DIR}/empty_line_one_column_full_chunk.csv', auto_detect=false, delim=';', quote='', escape='',
-    new_line='\r\n', header=false, columns={'a': 'VARCHAR'}, strict_mode=false, {sizes}, parallel={parallel})
+    new_line=['\n', '\r', '\r\n'], header=false, columns={'a': 'VARCHAR'}, escape_mode='anywhere',
+    column_count_mismatch='truncate', unescaped_quote='ignore', unterminated_quote='value', {sizes},
+    parallel={parallel})
 ----
 2050	2049	12345678901234,5,6
 
