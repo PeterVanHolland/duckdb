@@ -40,7 +40,7 @@ public:
 public:
 	void AddEntry(unique_ptr<CatalogEntry> entry);
 	void UpdateEntry(unique_ptr<CatalogEntry> entry);
-	void DropEntry(CatalogEntry &entry);
+	unique_ptr<CatalogEntry> DropEntry(CatalogEntry &entry);
 	identifier_tree_t<unique_ptr<CatalogEntry>> &Entries();
 	optional_ptr<CatalogEntry> GetEntry(const Identifier &name);
 
@@ -124,7 +124,12 @@ public:
 	template <class T>
 	vector<reference<T>> GetEntries(CatalogTransaction transaction) {
 		vector<reference<T>> result;
-		Scan(transaction, [&](CatalogEntry &entry) { result.push_back(entry.Cast<T>()); });
+		Scan(transaction, [&](CatalogEntry &entry) {
+			if (IsSystemAccess(transaction)) {
+				entry.keep_alive = true;
+			}
+			result.push_back(entry.Cast<T>());
+		});
 		return result;
 	}
 
@@ -148,6 +153,10 @@ public:
 	                                          const std::function<void(DefaultGenerator &)> &update);
 
 private:
+	//! Whether the system transaction accesses the system catalog, which is how extensions use it
+	bool IsSystemAccess(const CatalogTransaction &transaction) const;
+	//! Returns what is visible to the transaction, the catalog lock is held so that no visible version is cleaned up
+	SnapshotView GetView(const CatalogTransaction &transaction) const;
 	bool DropDependencies(CatalogTransaction transaction, const Identifier &name, bool cascade,
 	                      bool allow_drop_internal = false);
 	//! Given a root entry, gets the entry valid for this transaction, 'visible' is used to indicate whether the entry
@@ -181,6 +190,8 @@ private:
 	//! The catalog lock is used to make changes to the data
 	mutex catalog_lock;
 	CatalogEntryMap map;
+	//! The entries that were replaced or dropped while a caller without a transaction can still use them
+	vector<unique_ptr<CatalogEntry>> kept_entries;
 	//! The generator used to generate default internal entries
 	unique_ptr<DefaultGenerator> defaults;
 };

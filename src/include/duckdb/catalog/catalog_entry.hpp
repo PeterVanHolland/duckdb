@@ -53,6 +53,8 @@ public:
 	bool temporary;
 	//! Whether or not the entry is an internal entry (cannot be deleted, not dumped, etc)
 	bool internal;
+	//! Whether a caller without a transaction got the entry, which then lives as long as its catalog set
+	bool keep_alive;
 	//! The name of the extension that registered this entry (empty for core entries)
 	Identifier extension_name;
 	//! Timestamp at which the catalog entry was created

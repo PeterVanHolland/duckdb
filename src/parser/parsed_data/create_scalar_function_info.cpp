@@ -15,8 +15,12 @@ CreateScalarFunctionInfo::CreateScalarFunctionInfo(ScalarFunctionSet set)
 	SetFunctionName(functions.name);
 	for (auto &func : functions.functions) {
 		func->GetSignature().Verify();
+		if (func->name != functions.name) {
+			auto renamed = make_shared_ptr<ScalarFunction>(*func);
+			renamed->name = functions.name;
+			func = std::move(renamed);
+		}
 	}
-	functions.ApplyToFunctions([&](ScalarFunction &func) { func.name = functions.name; });
 	internal = true;
 }
 

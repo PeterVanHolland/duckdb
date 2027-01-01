@@ -30,7 +30,7 @@ unique_ptr<CreateInfo> CreateTableFunctionInfo::Copy() const {
 
 unique_ptr<AlterInfo> CreateTableFunctionInfo::GetAlterInfo() const {
 	return make_uniq_base<AlterInfo, AddTableFunctionOverloadInfo>(
-	    AlterEntryData(GetQualifiedName(), OnEntryNotFound::RETURN_NULL), functions, descriptions);
+	    AlterEntryData(GetQualifiedName(), OnEntryNotFound::RETURN_NULL), functions, descriptions, alias_of);
 }
 
 } // namespace duckdb
