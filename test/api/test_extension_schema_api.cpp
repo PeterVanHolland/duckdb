@@ -303,6 +303,43 @@ TEST_CASE("A function keeps its properties when an overload is added", "[api]") 
 	}
 }
 
+TEST_CASE("A function that an extension loader has found outlives its replacement by a connection", "[api]") {
+	DuckDB db(nullptr);
+	ExtensionLoader loader(*db.instance, "found_function");
+	Connection con(db);
+	const Identifier name("found_function");
+	auto create = [&](CreateFunctionInfo &&info) {
+		info.on_conflict = OnCreateConflict::REPLACE_ON_CONFLICT;
+		con.context->RunFunctionInTransaction(
+		    [&]() { Catalog::GetSystemCatalog(*con.context).CreateFunction(*con.context, info); });
+	};
+	SECTION("Scalar function") {
+		auto create_scalar = [&]() {
+			create(CreateScalarFunctionInfo(
+			    ScalarFunction(name, {LogicalType::INTEGER}, LogicalType::INTEGER, ScalarFunction::NopFunction)));
+		};
+		create_scalar();
+		auto &entry = loader.GetFunction(name);
+		auto overload = entry.functions.GetFunctionByOffset(0);
+		create_scalar();
+		REQUIRE(overload.use_count() == 2);
+		REQUIRE(entry.functions.Size() == 1);
+		REQUIRE(loader.GetFunction(name).functions.GetFunctionByOffset(0) != overload);
+	}
+	SECTION("Table function") {
+		auto create_table = [&]() {
+			create(CreateTableFunctionInfo(TableFunction(name, {LogicalType::INTEGER}, nullptr, nullptr)));
+		};
+		create_table();
+		auto &entry = loader.GetTableFunction(name);
+		auto overload = entry.functions.GetFunctionByOffset(0);
+		create_table();
+		REQUIRE(overload.use_count() == 2);
+		REQUIRE(entry.functions.Size() == 1);
+		REQUIRE(loader.GetTableFunction(name).functions.GetFunctionByOffset(0) != overload);
+	}
+}
+
 #ifndef DUCKDB_NO_THREADS
 TEST_CASE("An extension loader finds a function while a connection replaces it", "[api]") {
 	DuckDB db(nullptr);
@@ -332,6 +369,58 @@ TEST_CASE("An extension loader finds a function while a connection replaces it",
 	done = true;
 	reader.join();
 	REQUIRE(missing == 0);
+}
+
+TEST_CASE("An extension loader uses a function while a connection commits a change of it", "[api]") {
+	DuckDB db(nullptr);
+	ExtensionLoader loader(*db.instance, "changed_function");
+	Connection con(db);
+	for (idx_t i = 0; i < 100; i++) {
+		const Identifier name("changed_function_" + to_string(i));
+		auto overload = [&](const LogicalType &type) {
+			return ScalarFunction(name, {type}, type, ScalarFunction::NopFunction);
+		};
+		loader.RegisterFunction(overload(LogicalType::INTEGER));
+		con.BeginTransaction();
+		CreateScalarFunctionInfo info(overload(LogicalType::VARCHAR));
+		Catalog::GetSystemCatalog(*con.context).AddFunction(*con.context, info);
+
+		atomic<idx_t> started {0};
+		auto start = [&]() {
+			started++;
+			while (started < 3) {
+				std::this_thread::yield();
+			}
+		};
+		atomic<bool> committed {false};
+		idx_t wrong_overloads = 0;
+		std::thread reader([&]() {
+			start();
+			auto &functions = loader.GetFunction(name).functions.functions;
+			do {
+				for (auto &function : functions) {
+					wrong_overloads += function->GetSignature().GetParameterCount() != 1;
+				}
+			} while (!committed);
+		});
+		bool registered = false;
+		std::thread writer([&]() {
+			start();
+			try {
+				loader.RegisterFunction(overload(LogicalType::DOUBLE));
+				registered = true;
+			} catch (...) {
+				// the transaction of the connection was still open
+			}
+		});
+		start();
+		con.Commit();
+		committed = true;
+		reader.join();
+		writer.join();
+		REQUIRE(wrong_overloads == 0);
+		REQUIRE(loader.GetFunction(name).functions.Size() == idx_t(registered ? 3 : 2));
+	}
 }
 
 TEST_CASE("Adding overloads to a function in two threads while another thread binds it", "[api]") {

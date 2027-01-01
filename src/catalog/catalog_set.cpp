@@ -60,13 +60,14 @@ identifier_tree_t<unique_ptr<CatalogEntry>> &CatalogEntryMap::Entries() {
 	return entries;
 }
 
-void CatalogEntryMap::DropEntry(CatalogEntry &entry) {
+unique_ptr<CatalogEntry> CatalogEntryMap::DropEntry(CatalogEntry &entry) {
 	auto &name = entry.name;
 	auto chain = GetEntry(name);
 	if (!chain) {
 		throw InternalException("Attempting to drop entry with name %s but no chain with that name exists", name);
 	}
 	auto child = entry.TakeChild();
+	unique_ptr<CatalogEntry> dropped;
 	if (!entry.HasParent()) {
 		// This is the top of the chain
 		D_ASSERT(chain.get() == &entry);
@@ -74,7 +75,7 @@ void CatalogEntryMap::DropEntry(CatalogEntry &entry) {
 		D_ASSERT(it != entries.end());
 
 		// Remove the entry
-		it->second.reset();
+		dropped = std::move(it->second);
 		if (child) {
 			// Replace it with its child
 			it->second = std::move(child);
@@ -84,8 +85,10 @@ void CatalogEntryMap::DropEntry(CatalogEntry &entry) {
 	} else {
 		// Just replace the entry with its child
 		auto &parent = entry.Parent();
+		dropped = parent.TakeChild();
 		parent.SetChild(std::move(child));
 	}
+	return dropped;
 }
 
 optional_ptr<CatalogEntry> CatalogEntryMap::GetEntry(const Identifier &name) {
@@ -225,6 +228,7 @@ bool CatalogSet::CreateEntry(CatalogTransaction transaction, const Identifier &n
 	// Mark this entry as being created by the current active transaction
 	value->timestamp = transaction.GetTransactionId();
 	value->set = this;
+	value->keep_alive = IsSystemAccess(transaction);
 	catalog.GetDependencyManager()->AddObject(transaction, *value, dependencies);
 
 	// lock the catalog for writing
@@ -393,6 +397,7 @@ bool CatalogSet::AlterEntry(CatalogTransaction transaction, const Identifier &na
 	// Mark this entry as being created by this transaction
 	value->timestamp = transaction.GetTransactionId();
 	value->set = this;
+	value->keep_alive = IsSystemAccess(transaction);
 	// Preserve the oid across the alter: an altered entry is the same logical object as before
 	value->oid = entry->oid;
 
@@ -402,13 +407,11 @@ bool CatalogSet::AlterEntry(CatalogTransaction transaction, const Identifier &na
 		}
 	}
 	auto new_entry = value.get();
-	// a binder can hold the replaced version of a function while an extension adds overloads without a transaction
-	const bool keep_replaced_version =
-	    !transaction.transaction &&
-	    (alter_info.type == AlterType::ALTER_SCALAR_FUNCTION || alter_info.type == AlterType::ALTER_TABLE_FUNCTION);
+	// a binder or another caller without a transaction can still use the replaced version
+	const bool keep_replaced_version = IsSystemAccess(transaction);
 	if (keep_replaced_version) {
 		// make room first, an exception behind the update would destroy the replaced version
-		replaced_functions.emplace_back();
+		kept_entries.emplace_back();
 	}
 	map.UpdateEntry(std::move(value));
 
@@ -430,7 +433,7 @@ bool CatalogSet::AlterEntry(CatalogTransaction transaction, const Identifier &na
 		    .PushCatalogEntry(*transaction.transaction, new_entry->Child(), stream.GetData(), stream.GetPosition());
 		CountWrite(transaction);
 	} else if (keep_replaced_version) {
-		replaced_functions.back() = new_entry->TakeChild();
+		kept_entries.back() = new_entry->TakeChild();
 	} else {
 		// if we don't have a transaction this alter is non-transactional
 		// in that case we are able to just directly destroy the child (if there is any)
@@ -559,7 +562,13 @@ void CatalogSet::CleanupEntry(CatalogEntry &catalog_entry) {
 	lock_guard<mutex> write_lock(catalog.GetWriteLock());
 	lock_guard<mutex> lock(catalog_lock);
 	auto &parent = catalog_entry.Parent();
-	map.DropEntry(catalog_entry);
+	if (catalog_entry.keep_alive) {
+		// make room first, an exception behind the drop would destroy the entry
+		kept_entries.emplace_back();
+		kept_entries.back() = map.DropEntry(catalog_entry);
+	} else {
+		map.DropEntry(catalog_entry);
+	}
 	if (parent.deleted && !parent.HasChild() && !parent.HasParent()) {
 		// The entry's parent is a tombstone and the entry had no child
 		// clean up the mapping and the tombstone entry as well
@@ -574,9 +583,13 @@ bool CatalogSet::CreatedByOtherActiveTransaction(CatalogTransaction transaction,
 	return !IsCommitted(timestamp) && timestamp != transaction.GetTransactionId();
 }
 
+bool CatalogSet::IsSystemAccess(const CatalogTransaction &transaction) const {
+	return transaction.GetTransactionId() == SYSTEM_TRANSACTION_TIMESTAMP && catalog.IsSystemCatalog();
+}
+
 SnapshotView CatalogSet::GetView(const CatalogTransaction &transaction) const {
 	auto view = transaction.view;
-	if (view.transaction_id == SYSTEM_TRANSACTION_TIMESTAMP && catalog.IsSystemCatalog()) {
+	if (IsSystemAccess(transaction)) {
 		// changes of connections are visible as soon as their commit has ended
 		auto &transaction_manager = DuckTransactionManager::Get(catalog.GetAttached());
 		view.visibility_bound = VisibilityBound::Through(transaction_manager.GetLastCommit());
@@ -682,6 +695,7 @@ optional_ptr<CatalogEntry> CatalogSet::CreateDefaultEntry(CatalogTransaction tra
 		return nullptr;
 	}
 	// there is a default entry! create it
+	entry->keep_alive = IsSystemAccess(transaction);
 	auto result = CreateCommittedEntry(std::move(entry));
 	if (result) {
 		return result;
@@ -714,6 +728,10 @@ CatalogSet::EntryLookup CatalogSet::GetEntryDetailed(CatalogTransaction transact
 			}
 		}
 		D_ASSERT(current.name == name);
+		if (IsSystemAccess(transaction)) {
+			// no transaction holds off the cleanup of the entry while the caller uses it
+			current.keep_alive = true;
+		}
 		return EntryLookup {&current, EntryLookup::FailureReason::SUCCESS};
 	}
 	auto default_entry = CreateDefaultEntry(transaction, name, read_lock);
