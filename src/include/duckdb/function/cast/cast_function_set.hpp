@@ -8,6 +8,8 @@
 
 #pragma once
 
+#include "duckdb/common/atomic.hpp"
+#include "duckdb/common/mutex.hpp"
 #include "duckdb/function/cast/default_casts.hpp"
 #include "duckdb/function/combine_types_rule.hpp"
 #include "duckdb/main/context.hpp"
@@ -107,19 +109,24 @@ public:
 
 private:
 	optional_ptr<DBConfig> config;
-	//! Built-in fallback used after all registered cast providers have declined the cast
+	//! Built-in fallback used after the registered casts have declined the cast
 	BindCastFunction default_bind_function;
-	//! Registered cast providers, searched newest-first before the built-in fallback
-	vector<BindCastFunction> registered_bind_functions;
-	vector<CombineTypesRule> combine_rules;
-	//! If any custom cast functions have been defined using RegisterCastFunction, this holds the map
-	optional_ptr<MapCastInfo> map_info;
+	//! Taken to register a cast or a rule, lookups do not lock
+	mutex registration_lock;
+	//! If any custom cast functions have been defined using RegisterCastFunction, this binds them
+	atomic<BindCastFunction *> registered_bind_function;
+	unique_ptr<BindCastFunction> registered_bind_function_owner;
+	//! If any rules have been defined using RegisterCombineTypesRule, this holds them, newest first
+	atomic<const vector<CombineTypesRule> *> combine_rules;
+	//! Every published list of rules, kept alive so that readers of an older one stay valid
+	vector<unique_ptr<const vector<CombineTypesRule>>> combine_rule_versions;
 	//! A default-only binding probe observes registrations without invoking them.
 	optional_ptr<const CastFunctionSet> registration_probe;
 	bool registered_cast_found = false;
 
 private:
 	void RegisterCastFunction(const LogicalType &source, const LogicalType &target, MapCastNode node);
+	optional_ptr<const MapCastInfo> GetMapInfo() const;
 	bool HasRegisteredCast(const LogicalType &source, const LogicalType &target) const;
 };
 
