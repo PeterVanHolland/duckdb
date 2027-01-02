@@ -141,6 +141,10 @@ private:
 	//! ------------------------------------------------------//
 	//! First phase of auto detection: detect CSV dialect (i.e. delimiter, quote rules, etc)
 	void DetectDialect();
+	//! Takes the dialect without quotes if a title opens a quote that only a value of a later row closes
+	void DetectRowsInQuotes();
+	//! Whether the rows of a candidate without quotes show that the quote of the title hides them
+	bool HasTypedRows(ColumnCountScanner &candidate, char quote) const;
 	//! Functions called in the main DetectDialect(); function
 	//! 1. Generates the search space candidates for the state machines
 	void GenerateStateMachineSearchSpace(vector<unique_ptr<ColumnCountScanner>> &column_count_scanners,

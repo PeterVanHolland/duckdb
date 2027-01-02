@@ -1,6 +1,8 @@
+#include "duckdb/common/algorithm.hpp"
 #include "duckdb/common/shared_ptr.hpp"
 #include "duckdb/execution/operator/csv_scanner/sniffer/csv_sniffer.hpp"
 #include "duckdb/main/client_data.hpp"
+#include "duckdb/common/vector/vector_iterator.hpp"
 #include "duckdb/execution/operator/csv_scanner/csv_reader_options.hpp"
 
 namespace duckdb {
@@ -649,6 +651,190 @@ void CSVSniffer::DetectDialect() {
 			                                false);
 		}
 		error_handler->Error(error, true);
+	}
+}
+
+//! The text of a value without the spaces around it, they can also stand around the quotes
+static string GetText(const VectorIterator<string_t> &values, const idx_t row) {
+	auto text = values[row].IsValid() ? values[row].GetValue().GetString() : string();
+	StringUtil::Trim(text);
+	return text;
+}
+
+static idx_t CountQuotedValues(const DataChunk &rows, const idx_t first_row, const char quote) {
+	idx_t count = 0;
+	for (idx_t col = 0; col < rows.ColumnCount(); col++) {
+		const auto values = rows.data[col].Values<string_t>();
+		for (idx_t row = first_row; row < rows.size(); row++) {
+			const auto text = GetText(values, row);
+			count += !text.empty() && text.front() == quote;
+		}
+	}
+	return count;
+}
+
+bool CSVSniffer::HasTypedRows(ColumnCountScanner &candidate, const char quote) const {
+	const auto scanner = candidate.UpgradeToStringValueScanner();
+	const auto &rows = scanner->ParseChunk().ToChunk();
+	// The first value with a quote behind other text, or with nothing but the quote, closes the quote of the title
+	idx_t closing_row = rows.size();
+	idx_t closing_col = 0;
+	bool closes_alone = false;
+	for (idx_t col = 0; col < rows.ColumnCount(); col++) {
+		const auto values = rows.data[col].Values<string_t>();
+		for (idx_t row = 0; row < closing_row; row++) {
+			const auto text = GetText(values, row);
+			if (text.find(quote, 1) != string::npos || text == string(1, quote)) {
+				closing_row = row;
+				closing_col = col;
+				closes_alone = text.size() == 1;
+			}
+		}
+	}
+	if (closing_row == 0 || CountQuotedValues(rows, closing_row, quote) > closes_alone) {
+		// There is no whole row in the quotes, or the values behind it are quoted and so is the title
+		return false;
+	}
+	bool is_title = false;
+	bool found_type = false;
+	for (idx_t col = 0; col < rows.ColumnCount(); col++) {
+		const auto values = rows.data[col].Values<string_t>();
+		const auto first_text = GetText(values, 0);
+		if (col == 0) {
+			is_title = !first_text.empty() && first_text.front() == quote;
+		} else if (is_title && !first_text.empty()) {
+			// The line that opens the quote is a row and not a title
+			return false;
+		}
+		for (auto &type : {LogicalType::DOUBLE, LogicalType::TIMESTAMP}) {
+			// Whether there are values in these rows and all of them have the type
+			const auto has_type = [&](const idx_t from, const idx_t to) {
+				bool has_value = false;
+				for (idx_t row = from; row < to; row++) {
+					const auto text = StringUtil::Replace(GetText(values, row), string(1, quote), "");
+					if (text.empty()) {
+						continue;
+					}
+					if (!CanYouCastIt(buffer_manager->context, text, type, options.dialect_options, false,
+					                  options.decimal_separator[0], options.thousands_separator)) {
+						return false;
+					}
+					has_value = true;
+				}
+				return has_value;
+			};
+			// The rows below tell the type, without rows there the one above does
+			const bool is_last = closing_row + 1 >= rows.size();
+			if (!has_type(is_last ? MaxValue<idx_t>(closing_row, 2) - 1 : closing_row + 1, rows.size())) {
+				continue;
+			}
+			if (closing_row < rows.size() && values[closing_row].IsValid() && !has_type(closing_row, closing_row + 1)) {
+				return false;
+			}
+			// In the first column it can also be a text with line breaks, but not one with a row above its end
+			found_type = found_type || closing_col > 0 || col == 0 ||
+			             (closing_row > 1 && has_type(closing_row - 1, closing_row));
+		}
+	}
+	// A later value with quotes or a row with other columns shows that the quotes of the title belong to it
+	for (idx_t i = 1; found_type && i < options.sample_size_chunks && !scanner->FinishedFile(); i++) {
+		found_type = CountQuotedValues(scanner->ParseChunk().ToChunk(), 0, quote) == 0;
+	}
+	return found_type && !scanner->error_handler->AnyErrors();
+}
+
+void CSVSniffer::DetectRowsInQuotes() {
+	const auto &user_options = options.dialect_options;
+	const auto entry =
+	    std::find_if(candidates.begin(), candidates.end(),
+	                 [](const unique_ptr<ColumnCountScanner> &candidate) { return candidate->ever_quoted; });
+	// Without an error for missing values any line is a row
+	if (entry == candidates.end() || options.null_padding.GetValue() || options.ignore_errors.GetValue() ||
+	    user_options.state_machine_options.quote.IsSetByUser() ||
+	    user_options.state_machine_options.escape.IsSetByUser()) {
+		return;
+	}
+	const idx_t quoted_cols = max_columns_found;
+	const idx_t quoted_lines = lines_sniffed;
+	if (quoted_lines == 1 && user_options.header.IsSetByUser() && !user_options.header.GetValue()) {
+		// The file is one value, which is a row
+		return;
+	}
+	const auto quoted_machine = (*entry)->state_machine;
+	const auto quoted_options = quoted_machine->state_machine_options;
+	const char quote = quoted_options.quote.GetValue();
+	const idx_t first_row = quoted_machine->dialect_options.skip_rows.GetValue() + 1;
+	auto unquoted_options = quoted_options;
+	unquoted_options.quote.Set('\0', false);
+	unquoted_options.escape.Set('\0', false);
+	const auto unquoted_machine = make_shared_ptr<CSVStateMachine>(options, unquoted_options, state_machine_cache);
+	// Whether these rows end further down in the file than these lines
+	const auto joins_lines = [&](const idx_t rows, const idx_t lines) {
+		const auto end = BaseScanner::SkipCSVRows(buffer_manager, quoted_machine, rows).pos;
+		const auto line_end = BaseScanner::SkipCSVRows(buffer_manager, unquoted_machine, lines).pos;
+		return std::tie(line_end.buffer_idx, line_end.buffer_pos) < std::tie(end.buffer_idx, end.buffer_pos);
+	};
+	if (!joins_lines(first_row, first_row)) {
+		return;
+	}
+	// The title is the first row that does this, every row behind it does too
+	idx_t title_row = 1;
+	for (idx_t last_row = first_row; title_row < last_row;) {
+		const idx_t row = (title_row + last_row) / 2;
+		if (joins_lines(row, row)) {
+			last_row = row;
+		} else {
+			title_row = row + 1;
+		}
+	}
+	auto title = BaseScanner::SkipCSVRows(buffer_manager, quoted_machine, title_row - 1).pos;
+	char first_character = ' ';
+	while (first_character == ' ') {
+		const auto buffer = buffer_manager->GetBuffer(title.buffer_idx);
+		if (title.buffer_pos == buffer->actual_size) {
+			title.buffer_idx++;
+			title.buffer_pos = 0;
+		} else {
+			first_character = buffer->Ptr()[title.buffer_pos++];
+		}
+	}
+	if (first_character != quote) {
+		// A later value of the line has the line break
+		return;
+	}
+	// Look for the delimiter again, the quoted dialect can have only one row
+	DialectCandidates dialect_candidates(user_options.state_machine_options);
+	CandidateStats stats;
+	vector<unique_ptr<ColumnCountScanner>> unquoted_candidates;
+	max_columns_found = 0;
+	for (auto &delimiter : dialect_candidates.delim_candidates) {
+		unquoted_options.delimiter.Set(delimiter, false);
+		auto machine = make_shared_ptr<CSVStateMachine>(options, unquoted_options, state_machine_cache);
+		AnalyzeDialectCandidate(make_uniq<ColumnCountScanner>(buffer_manager, std::move(machine),
+		                                                      make_shared_ptr<CSVErrorHandler>(true),
+		                                                      CSVReaderOptions::sniff_size),
+		                        stats, unquoted_candidates);
+	}
+	vector<unique_ptr<ColumnCountScanner>> fitting_candidates;
+	for (auto &candidate : unquoted_candidates) {
+		const idx_t skipped_lines = candidate->GetStateMachine().dialect_options.skip_rows.GetValue();
+		if (max_columns_found == 1 || !joins_lines(title_row, skipped_lines)) {
+			continue;
+		}
+		try {
+			if (HasTypedRows(*candidate, quote)) {
+				fitting_candidates.push_back(std::move(candidate));
+			}
+		} catch (const InvalidInputException &) {
+			// Without quotes a later line is not valid
+			continue;
+		}
+	}
+	if (fitting_candidates.empty()) {
+		max_columns_found = quoted_cols;
+		lines_sniffed = quoted_lines;
+	} else {
+		candidates = std::move(fitting_candidates);
 	}
 }
 } // namespace duckdb

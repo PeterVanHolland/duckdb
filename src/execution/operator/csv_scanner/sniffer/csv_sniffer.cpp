@@ -178,6 +178,7 @@ SnifferResult CSVSniffer::SniffCSV(const bool force_match) {
 	buffer_manager->sniffing = true;
 	// 1. Dialect Detection
 	DetectDialect();
+	DetectRowsInQuotes();
 	if (buffer_manager->file_handle->compression_type != FileCompressionType::UNCOMPRESSED &&
 	    buffer_manager->IsBlockUnloaded(0)) {
 		buffer_manager->ResetBufferManager();
