@@ -36,6 +36,7 @@
 #include "duckdb/parser/query_node/select_node.hpp"
 #include "duckdb/parser/tableref/basetableref.hpp"
 #include "duckdb/parser/tableref/table_function_ref.hpp"
+#include "duckdb/parser/unaliased_column_names.hpp"
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/planner/legacy_case.hpp"
 #include "duckdb/planner/bound_query_node.hpp"
@@ -382,12 +383,14 @@ void Binder::BindView(ClientContext &context, const SelectStatement &stmt, const
 
 void Binder::BindCreateViewInfo(Catalog &catalog, CreateViewInfo &base) {
 	LegacyCase::Normalize(catalog, base);
+	UnaliasedColumnNames column_names(base.query.get());
 	// references to the view's own catalog are resolved through the view's search path anyway - drop the qualifier so
 	// the view keeps working when the database is attached under a different alias
 	auto &view_catalog = base.GetQualifiedName().Catalog();
 	if (base.query && !view_catalog.empty()) {
 		CatalogNameStripper::Strip(*base.query, view_catalog);
 	}
+	column_names.Keep();
 	if (base.binding_mode == CreateViewBindingMode::SKIP_BINDING) {
 		return;
 	}

@@ -1,4 +1,5 @@
 #include "duckdb/parser/result_modifier.hpp"
+#include "duckdb/parser/expression/star_expression.hpp"
 #include "duckdb/parser/expression_util.hpp"
 
 namespace duckdb {
@@ -111,6 +112,14 @@ unique_ptr<ResultModifier> DistinctModifier::Copy() const {
 		copy->distinct_on_targets.push_back(expr->Copy());
 	}
 	return std::move(copy);
+}
+
+bool OrderModifier::IsOrderByAll() const {
+	if (orders.size() != 1 || orders[0].expression->GetExpressionType() != ExpressionType::STAR) {
+		return false;
+	}
+	auto &star = orders[0].expression->Cast<StarExpression>();
+	return star.ExcludeList().empty() && star.ReplaceList().empty() && !star.Expression();
 }
 
 bool OrderModifier::Equals(const ResultModifier &other_p) const {

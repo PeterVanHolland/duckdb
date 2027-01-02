@@ -51,6 +51,7 @@ TEST_CASE("json_execute_serialized_sql refuses a result that changed since the o
 		result->Complete();
 		REQUIRE_FAIL(result);
 		REQUIRE(StringUtil::Contains(result->GetError(), "But result contained the following: [j INTEGER]"));
+		REQUIRE(StringUtil::Contains(result->GetError(), "an alias keeps its name stable"));
 	}
 	SECTION("a column is added") {
 		auto result = con.Submit(query);
@@ -333,17 +334,11 @@ TEST_CASE("json_execute_serialized_sql runs its statement as any SELECT when a r
 		REQUIRE(CHECK_COLUMN(result, 0, {"pushed"}));
 		REQUIRE(json_pushed_nodes == vector<string> {"SELECT $1 FROM tbl", "SELECT $1 FROM tbl"});
 	}
-	SECTION("an unaliased column over now() fails the column check, an aliased one does not") {
+	SECTION("an unaliased column over now() has the same name at bind and at run") {
 		REQUIRE_NO_FAIL(con.Query("CREATE TABLE ev(id INTEGER, created TIMESTAMPTZ)"));
 		REQUIRE_NO_FAIL(con.Query("INSERT INTO ev VALUES (1, TIMESTAMPTZ '2026-01-01 00:00:00+00')"));
-		// the remote rewrite names an unaliased column after now()'s value, which differs between bind and scan start
 		auto result = con.Query(
 		    "SELECT id FROM json_execute_serialized_sql(json_serialize_sql('SELECT id, now() - created FROM ev'))");
-		REQUIRE_FAIL(result);
-		REQUIRE(StringUtil::Contains(result->GetError(), "Result mismatch in query!"));
-		REQUIRE(StringUtil::Contains(result->GetError(), "an alias keeps its name stable"));
-		result = con.Query("SELECT id FROM json_execute_serialized_sql(json_serialize_sql('SELECT id, now() - created "
-		                   "AS age FROM ev'))");
 		REQUIRE(CHECK_COLUMN(result, 0, {1}));
 	}
 }

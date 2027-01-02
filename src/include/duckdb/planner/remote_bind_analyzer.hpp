@@ -13,6 +13,7 @@
 #include "duckdb/common/enums/catalog_type.hpp"
 #include "duckdb/common/optional_ptr.hpp"
 #include "duckdb/parser/qualified_name.hpp"
+#include "duckdb/parser/query_node.hpp"
 #include "duckdb/parser/tokens.hpp"
 
 namespace duckdb {
@@ -77,10 +78,29 @@ struct ExpressionPushdownResult {
 	ExpressionFoldability foldability = ExpressionFoldability::NOT_FOLDABLE;
 };
 
+//! A part of a statement that was replaced by its analysis
+template <class T>
+struct ReplacedPart {
+	ReplacedPart(unique_ptr<T> &location_p, unique_ptr<T> original_p)
+	    : location(location_p), original(std::move(original_p)) {
+	}
+
+	//! The place in the statement, which holds the replacement
+	reference<unique_ptr<T>> location;
+	//! The part as it was written
+	unique_ptr<T> original;
+};
+
 struct RemotePushdownState {
 	bool search_path_initialized = false;
 	vector<reference<Catalog>> remote_catalogs_in_search_path;
 	vector<CatalogSearchEntry> local_catalogs_in_search_path;
+	//! The expressions that were constant-folded, and the columns that got an alias because a part of them was folded
+	vector<ReplacedPart<ParsedExpression>> folded_expressions;
+	//! The queries that were pushed down on their own, folded expressions can be a part of them
+	vector<ReplacedPart<QueryNode>> replaced_queries;
+	//! The local columns around such queries and the names that they get as an alias when everything is analyzed
+	vector<pair<reference<ParsedExpression>, Identifier>> named_columns;
 };
 
 class RemoteBindAnalyzer {
@@ -92,10 +112,11 @@ public:
 
 	//! Entry points for the binder. Table references are resolved through Binder::ResolveRemoteTable
 	//! Analyze a statement, rewriting what is pushed down (e.g. constant-folded expressions, a query pushed down on
-	//! its own) in place. A statement that is not covered is Unknown
+	//! its own) in place, until PushdownStatement is called. A statement that is not covered is Unknown
 	CatalogPushdownResult AnalyzeStatement(SQLStatement &statement);
-	//! The statement that executes an analyzed, fully remote statement remotely, or nullptr
-	unique_ptr<SQLStatement> PushdownStatement(const SQLStatement &statement, CatalogPushdownResult result);
+	//! The statement that executes an analyzed, fully remote statement remotely, or nullptr. Undoes the constant
+	//! folding in the analyzed statement
+	unique_ptr<SQLStatement> PushdownStatement(SQLStatement &statement, CatalogPushdownResult result);
 
 private:
 	static CatalogPushdownResult Merge(CatalogPushdownResult a, CatalogPushdownResult b);
@@ -164,6 +185,8 @@ private:
 	//! Rewrite an expression, constant-folding maximal foldable subtrees
 	CatalogPushdownResult Rewrite(unique_ptr<ParsedExpression> &expr,
 	                              ExpressionFoldingMode mode = ExpressionFoldingMode::FOLD_EXPRESSION);
+	//! Rewrite the queries in an expression that stays local
+	void RewriteSubqueries(const ParsedExpression &expr);
 	//! Rewrite an expression, deferring the folding of foldable subtrees to the parent (or the root)
 	ExpressionPushdownResult RewriteExpression(unique_ptr<ParsedExpression> &expr, ExpressionFoldingMode mode);
 	//! Fold a maximal foldable subtree and record the resulting constant
@@ -178,6 +201,12 @@ private:
 	ExpressionPushdownResult AnalyzeExpression(const ColumnRefExpression &expr);
 	//! Bind and evaluate an expression locally, replacing it with the resulting constant
 	ConstantFoldResult TryConstantFold(unique_ptr<ParsedExpression> &expr);
+	//! Put the expressions back that were folded since there were "fold_start" of them, until RedoFolding is called
+	void UndoFolding(idx_t fold_start);
+	void RedoFolding(idx_t fold_start);
+	//! Rewrite the select list of a query and merge it into the result of its other parts. The columns keep their names
+	//! when a part of them is replaced
+	CatalogPushdownResult RewriteSelectList(SelectNode &node, CatalogPushdownResult result);
 	//! Rewrite a table function argument, keeping it positional if it was not written as name => value
 	CatalogPushdownResult RewriteTableFunctionArgument(unique_ptr<ParsedExpression> &arg);
 
@@ -190,6 +219,7 @@ private:
 	void TrackLocalTable(const TableFunctionRef &ref);
 	void TrackLocalTable(const SubqueryRef &ref);
 
+	//! Empties "statement" if it cannot be pushed down because a column would lose its name
 	void FinishPushdown(unique_ptr<SQLStatement> &statement, CatalogPushdownResult result);
 	void FinishPushdown(unique_ptr<QueryNode> &node, CatalogPushdownResult result);
 	unique_ptr<TableRef> CreateRemoteFunctionRef(CatalogPushdownResult &result, unique_ptr<QueryNode> node);
@@ -202,6 +232,10 @@ private:
 	optional_ptr<RemoteBindAnalyzer> parent;
 	unique_ptr<RemotePushdownState> owned_pushdown_state;
 	RemotePushdownState &pushdown_state;
+	//! The query cannot be pushed down because of its tables, so its constants are not folded
+	bool stays_local = false;
+	//! Unset for a subquery in an expression, nobody sees the names of its columns
+	bool returns_names = true;
 	//! Names/aliases of non-remote tables seen in the current FROM scope, used to detect correlated subqueries
 	identifier_set_t local_table_names;
 	//! CTE name to catalog pushdown result, populated as CTEs are analyzed (inner scopes restore on exit)
