@@ -165,3 +165,62 @@ FROM read_csv('{TEST_DIR}/error_rows_fill_range.csv', auto_detect=false, delim='
 endloop
 
 endloop
+
+# only a delimiter, spaces and a comment follow the text behind the quote, the row behind that line stays
+statement ok
+TRUNCATE reject_errors
+
+foreach invalid_row "x"y; 1;"x"y;
+
+statement ok
+COPY (SELECT encode(E'1;2\n{invalid_row} #c\n5;6\n6;6\n')) TO '{TEST_DIR}/invalid_row_comment.csv' (FORMAT BLOB)
+
+foreach parallel true false
+
+query II
+FROM read_csv('{TEST_DIR}/invalid_row_comment.csv', auto_detect=false, delim=';', quote='"', escape='"', comment='#',
+    new_line='\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, store_rejects=true, parallel={parallel})
+----
+1	2
+5	6
+6	6
+
+statement error
+FROM read_csv('{TEST_DIR}/invalid_row_comment.csv', auto_detect=false, delim=';', quote='"', escape='"', comment='#',
+    new_line='\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, parallel={parallel})
+----
+CSV Error on Line: 2
+
+endloop
+
+endloop
+
+# the spaces are a value too, every error is there once for each reader
+query IIII
+SELECT line, csv_line, error_type, count(*) FROM reject_errors GROUP BY ALL ORDER BY ALL
+----
+2	"x"y; #c	UNQUOTED VALUE	2
+2	1;"x"y; #c	TOO MANY COLUMNS	2
+2	1;"x"y; #c	UNQUOTED VALUE	2
+
+# such a line lies inside a scan range and more rows than a chunk holds follow it
+statement ok
+COPY (SELECT encode(repeat('1234;7' || chr(10), 880) || '"x"y; #c' || chr(10) || '5;6' || chr(10) ||
+    repeat('1234;7' || chr(10), 3000) || '8;9' || chr(10))) TO '{TEST_DIR}/comment_inside_range.csv' (FORMAT BLOB)
+
+query III
+SELECT count(*), count(*) FILTER (a = '5' AND b = '6'), count(*) FILTER (a = '8' AND b = '9')
+FROM read_csv('{TEST_DIR}/comment_inside_range.csv', auto_detect=false, delim=';', quote='"', escape='"', comment='#',
+    new_line='\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size=4096, store_rejects=true)
+----
+3882	1	1
+
+# such a line is an error at the end of a file as well
+statement ok
+COPY (SELECT encode(E'1;2\n"x"y; #c')) TO '{TEST_DIR}/comment_ends_file.csv' (FORMAT BLOB)
+
+statement error
+FROM read_csv('{TEST_DIR}/comment_ends_file.csv', auto_detect=false, delim=';', quote='"', escape='"', comment='#',
+    new_line='\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, parallel=false)
+----
+CSV Error on Line: 2
