@@ -74,15 +74,74 @@ void CSVGlobalState::FinishTask(CSVFileScan &scan) {
 	}
 }
 
-void CSVGlobalState::FinishScan(unique_ptr<StringValueScanner> scanner) {
-	if (!scanner) {
-		return;
-	}
+void CSVGlobalState::FinishScanner(unique_ptr<StringValueScanner> scanner) {
 	// We have to insert information for validation
 	auto previous_file = scanner->csv_file_scan;
 	previous_file->validator.Insert(scanner->scanner_idx, scanner->GetValidationLine());
 	scanner.reset();
 	FinishTask(*previous_file);
+}
+
+void CSVGlobalState::FinishScan(unique_ptr<StringValueScanner> scanner) {
+	while (scanner) {
+		const idx_t finished_idx = scanner->scanner_idx;
+		FinishScanner(std::move(scanner));
+		// A scanner that waited for this one stays unread
+		scanner = TakeWaitingScanner(finished_idx + 1);
+	}
+}
+
+unique_ptr<StringValueScanner> CSVGlobalState::TakeWaitingScanner(idx_t waiting_idx) {
+	const auto entry = waiting_scanners.find(waiting_idx);
+	if (entry == waiting_scanners.end()) {
+		return nullptr;
+	}
+	auto scanner = std::move(entry->second);
+	waiting_scanners.erase(entry);
+	return scanner;
+}
+
+bool CSVGlobalState::FinishClaim(CSVLocalState &lstate) {
+	const auto file_scan = lstate.csv_reader->csv_file_scan;
+	idx_t finished_idx = lstate.csv_reader->scanner_idx;
+	if (lstate.csv_reader->StartNotFound()) {
+		waiting_scanners[finished_idx--] = std::move(lstate.csv_reader);
+	} else {
+		FinishScanner(std::move(lstate.csv_reader));
+	}
+	while (auto waiting_scanner = TakeWaitingScanner(finished_idx + 1)) {
+		finished_idx = waiting_scanner->scanner_idx;
+		const idx_t first_idx = finished_idx - waiting_scanner->GetBoundaryIndex();
+		// The last scanner in front that read something tells where the scan starts
+		optional_ptr<const ValidatorLine> previous_scan;
+		for (idx_t previous_idx = finished_idx; previous_idx > first_idx; previous_idx--) {
+			const auto scan = file_scan->validator.GetLine(previous_idx - 1);
+			if (!scan) {
+				waiting_scanners[previous_idx] = std::move(waiting_scanner);
+				return false;
+			}
+			if (scan->start_pos == scan->end_pos) {
+				// It lies inside a row of an earlier scan
+				continue;
+			}
+			if (!previous_scan) {
+				previous_scan = scan;
+				if (scan->end_pos == scan->start_pos + 1 && file_scan->state_machine->dialect_options.num_cols > 1) {
+					// It read a line break and no row, the scan before it tells whether that lies inside open quotes
+					continue;
+				}
+			} else if (scan->end_states.IsQuotedCurrent()) {
+				previous_scan = nullptr;
+			}
+			break;
+		}
+		if (previous_scan && waiting_scanner->StartBehind(*previous_scan)) {
+			lstate.csv_reader = std::move(waiting_scanner);
+			return true;
+		}
+		FinishScanner(std::move(waiting_scanner));
+	}
+	return false;
 }
 
 CSVLocalState::~CSVLocalState() {

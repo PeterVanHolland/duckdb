@@ -8,6 +8,14 @@ void ThreadLines::Insert(idx_t thread_idx, ValidatorLine line_info) {
 	thread_lines.insert({thread_idx, line_info});
 }
 
+optional_ptr<const ValidatorLine> ThreadLines::GetLine(idx_t thread_idx) const {
+	const auto entry = thread_lines.find(thread_idx);
+	if (entry == thread_lines.end()) {
+		return nullptr;
+	}
+	return entry->second;
+}
+
 string ThreadLines::Print() const {
 	string result;
 	for (auto &line : thread_lines) {
@@ -25,7 +33,7 @@ void ThreadLines::Verify() const {
 			// First run, we just set the initialized to true
 			initialized = true;
 		} else {
-			if (line_info.second.start_pos == line_info.second.end_pos) {
+			if (line_info.second.start_pos == line_info.second.end_pos || line_info.second.started_behind_scan) {
 				last_end_pos = line_info.second.end_pos;
 				continue;
 			}
@@ -45,6 +53,10 @@ void ThreadLines::Verify() const {
 
 void CSVValidator::Insert(idx_t thread_idx, ValidatorLine line_info) {
 	thread_lines.Insert(thread_idx, line_info);
+}
+
+optional_ptr<const ValidatorLine> CSVValidator::GetLine(idx_t thread_idx) const {
+	return thread_lines.GetLine(thread_idx);
 }
 
 void CSVValidator::Verify() const {
