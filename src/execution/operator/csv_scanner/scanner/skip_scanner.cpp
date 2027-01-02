@@ -29,6 +29,7 @@ void SkipResult::AddValue(SkipResult &result, const idx_t buffer_pos) {
 inline void SkipResult::EndRow() {
 	EndValue();
 	skipped_lines.column_count = column_count;
+	skipped_lines.max_column_count = MaxValue(skipped_lines.max_column_count, column_count);
 	column_count = 1;
 }
 
@@ -121,6 +122,7 @@ void SkipResult::InvalidState(SkipResult &result) {
 }
 
 bool SkipResult::EmptyLine(SkipResult &result, const idx_t buffer_pos) {
+	result.skipped_lines.empty_lines++;
 	return AddRow(result, buffer_pos);
 }
 
@@ -204,6 +206,7 @@ void SkipScanner::ReadQuoteAsText() {
 		result.text_end = states.IsInvalid() ? result.closing_quote : stop;
 	}
 	last_stop = stop;
+	result.skipped_lines.text_rows = result.row_count + 1;
 	MoveTo(result.quote.buffer_idx, result.quote.buffer_pos + 1);
 	states.Initialize(CSVState::STANDARD);
 	result.quoted = false;
@@ -230,6 +233,7 @@ void SkipScanner::FinalizeChunkProcess() {
 	// We continue skipping until we skipped enough rows, or we have nothing else to read.
 	while (result.row_count < result.rows_to_skip) {
 		if (EndInvalidLine()) {
+			result.skipped_lines.mixed_line_breaks = true;
 			continue;
 		}
 		if (QuoteIsText()) {

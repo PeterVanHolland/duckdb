@@ -108,6 +108,7 @@ bool ColumnCountResult::UnsetComment(ColumnCountResult &result, idx_t buffer_pos
 }
 
 void ColumnCountResult::InvalidState(ColumnCountResult &result) {
+	result.unreadable_row = result.result_position;
 	result.result_position = 0;
 	result.error = true;
 }
@@ -156,6 +157,24 @@ bool ColumnCountScanner::ChunkHoldsQuote() const {
 	return false;
 }
 
+unique_ptr<ColumnCountScanner> ColumnCountScanner::ReadPastTitle() const {
+	// The other dialects do not share the errors of this scanner
+	auto title_error_handler = make_shared_ptr<CSVErrorHandler>(true);
+	SkipScanner title_scanner(buffer_manager, state_machine, title_error_handler, MAX_TITLE_ROWS);
+	const idx_t rows_to_skip = title_scanner.ParseChunk().skipped_lines.text_rows;
+	// The scan of the file skips the title in the same way
+	SkipScanner skip_scanner(buffer_manager, state_machine, title_error_handler, rows_to_skip);
+	const auto &title = skip_scanner.ParseChunk().skipped_lines;
+	auto scanner = make_uniq<ColumnCountScanner>(buffer_manager, state_machine, std::move(title_error_handler),
+	                                             result_size, skip_scanner.GetIterator());
+	scanner->title_rows = rows_to_skip - title.empty_lines;
+	for (idx_t row = 0; row < scanner->title_rows; row++) {
+		scanner->result.column_counts[row].number_of_columns = title.max_column_count;
+	}
+	scanner->result.empty_lines = title.empty_lines;
+	return scanner;
+}
+
 unique_ptr<StringValueScanner> ColumnCountScanner::UpgradeToStringValueScanner() {
 	idx_t rows_to_skip = state_machine->dialect_options.skip_rows.GetValue();
 	auto iterator = SkipCSVRows(buffer_manager, state_machine, rows_to_skip);
@@ -169,7 +188,7 @@ unique_ptr<StringValueScanner> ColumnCountScanner::UpgradeToStringValueScanner()
 }
 
 ColumnCountResult &ColumnCountScanner::ParseChunk() {
-	result.result_position = 0;
+	result.result_position = initialized ? 0 : title_rows;
 	column_count = 1;
 	if (cur_buffer_handle) {
 		result.current_buffer_size = cur_buffer_handle->actual_size;
@@ -202,8 +221,10 @@ void ColumnCountScanner::FinalizeChunkProcess() {
 				const auto &user_options = state_machine->options.dialect_options.state_machine_options;
 				// a quote the user set and reads as a value when it never closes is no sign of a wrong dialect
 				const bool open_quote_is_value = user_options.UnterminatedAsValue() && user_options.quote.IsSetByUser();
-				if (states.IsQuotedCurrent() && !states.IsUnquoted() &&
-				    !state_machine->state_machine_options.LineRecords() && !open_quote_is_value) {
+				// below a title a quote is also open when the file ends with an escape, as in the scan
+				const bool open_quote =
+				    title_rows > 0 ? states.EndsInsideQuotes(false) : states.IsQuotedCurrent() && !states.IsUnquoted();
+				if (open_quote && !state_machine->state_machine_options.LineRecords() && !open_quote_is_value) {
 					// the file ended inside a quote that never closed, which only line records accept as a NULL field
 					result.error = true;
 					return;
