@@ -945,3 +945,26 @@ TEST_CASE("Time travel scans cannot prove that a column has the current table's 
 	REQUIRE(ColumnOriginHelper::GetTableColumnOrigin(*current, 0));
 	REQUIRE_FALSE(ColumnOriginHelper::GetTableColumnOrigin(*historical, 0));
 }
+
+TEST_CASE("A prepared statement follows a replaced macro while a remote catalog is attached", "[api]") {
+	DBConfig config;
+	StorageExtension::Register(config, "test_binding", make_shared_ptr<BindingTestStorageExtension>());
+	DuckDB db(nullptr, &config);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("ATTACH 'test' AS s (TYPE test_binding)"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE runs (batch INTEGER, note VARCHAR)"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TEMP MACRO batch() AS 1"));
+	REQUIRE_NO_FAIL(con.Query("PREPARE log_run AS INSERT INTO runs VALUES (batch(), $1)"));
+	REQUIRE_NO_FAIL(con.Query("PREPARE numbers AS SELECT count(*) FROM range(1, 10) t(i) WHERE i <= batch()"));
+	REQUIRE_NO_FAIL(con.Query("EXECUTE log_run('first')"));
+
+	REQUIRE_NO_FAIL(con.Query("CREATE OR REPLACE TEMP MACRO batch() AS 2"));
+	REQUIRE_NO_FAIL(con.Query("EXECUTE log_run('second')"));
+	auto result = con.Query("SELECT batch FROM runs ORDER BY note");
+	REQUIRE(CHECK_COLUMN(result, 0, {1, 2}));
+	result = con.Query("EXECUTE numbers");
+	REQUIRE(CHECK_COLUMN(result, 0, {2}));
+
+	REQUIRE_NO_FAIL(con.Query("DROP MACRO batch"));
+	REQUIRE_FAIL(con.Query("EXECUTE numbers"));
+}
