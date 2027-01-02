@@ -1,0 +1,138 @@
+# name: test/sql/copy/csv/parallel/csv_parallel_comment_fills_buffer.test
+# description: The scanner in front reads a row whose comment fills a buffer and has its line break in the next buffer
+# group: [parallel]
+
+statement ok
+SET VARIABLE crlf = chr(13) || chr(10)
+
+# the row and its comment fill the second buffer, the line break starts the third buffer
+statement ok
+COPY (SELECT (repeat('1234;7' || getvariable('crlf'), 512) || 'x;7#' || repeat('c', 4092) || getvariable('crlf') ||
+    '8;9' || getvariable('crlf'))::BLOB) TO '{TEST_DIR}/comment_fills_buffer.csv' (FORMAT BLOB)
+
+# line feeds
+statement ok
+COPY (SELECT (repeat('1234;7' || chr(10), 584) || '12345;7' || chr(10) || 'x;7#' || repeat('c', 4092) || chr(10) ||
+    '8;9' || chr(10))::BLOB) TO '{TEST_DIR}/comment_fills_buffer_lf.csv' (FORMAT BLOB)
+
+# buffers of 16 bytes
+statement ok
+COPY (SELECT (repeat('1;2' || chr(10), 4) || 'x;7#' || repeat('c', 12) || chr(10) || '8;9' || chr(10))::BLOB)
+    TO '{TEST_DIR}/comment_fills_buffer_16.csv' (FORMAT BLOB)
+
+# one value in front of the comment
+statement ok
+COPY (SELECT (repeat('1234;7' || getvariable('crlf'), 512) || 'x#' || repeat('c', 4094) || getvariable('crlf') ||
+    '8;9' || getvariable('crlf'))::BLOB) TO '{TEST_DIR}/comment_behind_one_value.csv' (FORMAT BLOB)
+
+# one value in front of the comment, a short last buffer with spaces follows
+statement ok
+COPY (SELECT (repeat('1234;7' || chr(10), 584) || '12345;7' || chr(10) || 'x#' || repeat('c', 4094) || chr(10) ||
+    '    ')::BLOB) TO '{TEST_DIR}/comment_in_front_of_short_buffer.csv' (FORMAT BLOB)
+
+# the comment stands right behind a delimiter
+statement ok
+COPY (SELECT (repeat('1234;7' || getvariable('crlf'), 512) || 'x;#' || repeat('c', 4093) || getvariable('crlf') ||
+    '8;9' || getvariable('crlf'))::BLOB) TO '{TEST_DIR}/comment_behind_delimiter.csv' (FORMAT BLOB)
+
+# only spaces in front of the comment
+statement ok
+COPY (SELECT (repeat('1234;7' || getvariable('crlf'), 512) || '  #' || repeat('c', 4093) || getvariable('crlf') ||
+    '8;9' || getvariable('crlf'))::BLOB) TO '{TEST_DIR}/comment_behind_spaces.csv' (FORMAT BLOB)
+
+# a row whose comment is longer than a buffer
+statement ok
+COPY (SELECT (repeat('1;2' || chr(10), 1024) || 'x;7#' || repeat('c', 5000) || chr(10) || '8;9' || chr(10))::BLOB)
+    TO '{TEST_DIR}/comment_longer_than_buffer.csv' (FORMAT BLOB)
+
+# a value that is longer than a buffer in front of the comment
+statement ok
+COPY (SELECT (repeat('1;2' || chr(10), 1024) || 'x;' || repeat('y', 4100) || '#' || repeat('c', 4089) || chr(10) ||
+    '8;9' || chr(10))::BLOB) TO '{TEST_DIR}/value_and_comment_longer_than_buffer.csv' (FORMAT BLOB)
+
+# one thread waits for the next buffer, with four threads it is usually loaded
+foreach threads 4 1
+
+statement ok
+SET threads={threads}
+
+foreach options parallel=true ignore_errors=true store_rejects=true
+
+query II
+SELECT count(*), count(*) FILTER (a = 'x' AND b = '7')
+FROM read_csv('{TEST_DIR}/comment_fills_buffer.csv', auto_detect=false, delim=';', quote='', escape='', comment='#',
+    new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size=4096, {options})
+----
+514	1
+
+query II
+SELECT count(*), count(*) FILTER (a = 'x' AND b = '7')
+FROM read_csv('{TEST_DIR}/comment_fills_buffer_lf.csv', auto_detect=false, delim=';', quote='', escape='',
+    comment='#', new_line='\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size=4096, {options})
+----
+587	1
+
+query II
+SELECT count(*), count(*) FILTER (a = 'x' AND b = '7')
+FROM read_csv('{TEST_DIR}/comment_fills_buffer_16.csv', auto_detect=false, delim=';', quote='', escape='',
+    comment='#', new_line='\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size=16, {options})
+----
+6	1
+
+endloop
+
+query II
+SELECT count(*), count(*) FILTER (a = 'x' AND b IS NULL)
+FROM read_csv('{TEST_DIR}/comment_behind_one_value.csv', auto_detect=false, delim=';', quote='', escape='',
+    comment='#', new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, null_padding=true,
+    buffer_size=4096)
+----
+514	1
+
+query III
+SELECT count(*), count(*) FILTER (a = 'x' AND b IS NULL), count(*) FILTER (trim(a) = '')
+FROM read_csv('{TEST_DIR}/comment_in_front_of_short_buffer.csv', auto_detect=false, delim=';', quote='', escape='',
+    comment='#', new_line='\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, null_padding=true,
+    buffer_size=4096)
+----
+587	1	1
+
+query II
+SELECT count(*), count(*) FILTER (a = 'x' AND b IS NULL)
+FROM read_csv('{TEST_DIR}/comment_behind_delimiter.csv', auto_detect=false, delim=';', quote='', escape='',
+    comment='#', new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size=4096)
+----
+514	1
+
+# a line of spaces and a comment is no row
+query I
+SELECT count(*)
+FROM read_csv('{TEST_DIR}/comment_behind_spaces.csv', auto_detect=false, delim=';', quote='', escape='',
+    comment='#', new_line='\r\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size=4096)
+----
+513
+
+# the comment counts for the size of its row
+statement error
+SELECT count(*)
+FROM read_csv('{TEST_DIR}/comment_longer_than_buffer.csv', auto_detect=false, delim=';', quote='', escape='',
+    comment='#', new_line='\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size=4096)
+----
+Maximum line size of 4096 bytes exceeded
+
+statement error
+SELECT count(*)
+FROM read_csv('{TEST_DIR}/value_and_comment_longer_than_buffer.csv', auto_detect=false, delim=';', quote='',
+    escape='', comment='#', new_line='\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size=4096)
+----
+Maximum line size of 4096 bytes exceeded
+
+query II
+SELECT count(*), count(*) FILTER (a = 'x')
+FROM read_csv('{TEST_DIR}/comment_longer_than_buffer.csv', auto_detect=false, delim=';', quote='', escape='',
+    comment='#', new_line='\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size=4096,
+    ignore_errors=true)
+----
+1025	0
+
+endloop
