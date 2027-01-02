@@ -35,7 +35,9 @@ public:
 		return binders;
 	}
 
-	unique_ptr<Expression> CreateExtraReference(unique_ptr<ParsedExpression> expr);
+	//! Adds an expression to the select list, the value of a LIMIT or OFFSET is bound already
+	unique_ptr<Expression> CreateExtraReference(unique_ptr<ParsedExpression> expr,
+	                                            unique_ptr<Expression> limit_value = nullptr);
 	//! The index of the projection that an expression refers to by alias or is equal to, if there is one
 	optional_idx TryGetProjection(const ParsedExpression &expr);
 

@@ -1,0 +1,87 @@
+# name: test/sql/order/limit_subquery_grouping_key.test
+# description: A subquery in LIMIT or OFFSET is not a grouping key
+# group: [order]
+
+statement ok
+CREATE TABLE tbl AS SELECT range AS i FROM range(5)
+
+statement ok
+CREATE TABLE settings AS SELECT 2 AS n
+
+query II
+SELECT i, (SELECT n FROM settings) AS n FROM tbl GROUP BY ROLLUP (i, n)
+ORDER BY ALL NULLS FIRST LIMIT (SELECT n FROM settings)
+----
+NULL	NULL
+0	NULL
+
+query II
+SELECT i, (SELECT n FROM settings) AS n FROM tbl GROUP BY ROLLUP (i, n)
+ORDER BY ALL DESC NULLS FIRST LIMIT 2 OFFSET (SELECT n FROM settings)
+----
+4	2
+3	NULL
+
+query II
+SELECT i, (SELECT n FROM settings) AS n FROM tbl GROUP BY GROUPING SETS ((i, n), ())
+ORDER BY ALL NULLS FIRST LIMIT ((SELECT n FROM settings) * 20)%
+----
+NULL	NULL
+0	2
+
+# a part of the LIMIT is the same as a key
+query I
+SELECT i FROM tbl GROUP BY ROLLUP (i, (SELECT n FROM settings), 'a')
+ORDER BY ALL NULLS FIRST LIMIT (SELECT n FROM settings) + length('a')
+----
+NULL
+0
+0
+
+# the ORDER BY still refers to the key
+query II
+SELECT i, count(*) FROM tbl GROUP BY GROUPING SETS ((i, (SELECT n FROM settings)), ())
+ORDER BY (SELECT n FROM settings) NULLS FIRST, i LIMIT (SELECT n FROM settings)
+----
+NULL	5
+0	1
+
+query I
+(SELECT i FROM tbl WHERE i < 2 GROUP BY GROUPING SETS ((i), (i, (SELECT n * 2 FROM settings)))
+LIMIT (SELECT n * 2 FROM settings)) ORDER BY (SELECT n * 2 FROM settings) NULLS FIRST, i
+----
+0
+1
+0
+1
+
+query I
+SELECT count(*) FROM tbl GROUP BY ALL LIMIT (SELECT n FROM settings)
+----
+5
+
+query I
+SELECT (SELECT n FROM settings) AS n FROM tbl GROUP BY i, n LIMIT (SELECT n FROM settings)
+----
+2
+2
+
+# the LIMIT of a subquery does not see the columns of that subquery
+statement error
+SELECT (SELECT count(*) FROM (SELECT i FROM tbl ORDER BY i DESC LIMIT (SELECT i))) FROM tbl
+----
+Correlated columns not supported in LIMIT/OFFSET
+
+statement ok
+DELETE FROM tbl WHERE i IN (
+	SELECT i FROM tbl GROUP BY ROLLUP (i, (SELECT n FROM settings))
+	ORDER BY i DESC NULLS FIRST LIMIT (SELECT n FROM settings)
+)
+
+query I
+SELECT i FROM tbl ORDER BY i
+----
+0
+1
+2
+3

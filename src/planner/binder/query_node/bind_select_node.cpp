@@ -66,7 +66,13 @@ BoundLimitNode Binder::BindLimitValue(OrderBinder &order_binder, unique_ptr<Pars
 		if (!order_binder.HasExtraList()) {
 			throw BinderException("Subquery in LIMIT/OFFSET not supported in set operation");
 		}
-		auto bound_limit = order_binder.CreateExtraReference(std::move(limit_val));
+		if (!new_binder->correlated_columns.empty()) {
+			throw BinderException("Correlated columns not supported in LIMIT/OFFSET");
+		}
+		// the LIMIT casts the value itself and checks its range
+		expr_binder.target_type = LogicalType::INVALID;
+		expr = expr_binder.Bind(*limit_val);
+		auto bound_limit = order_binder.CreateExtraReference(std::move(limit_val), std::move(expr));
 		if (is_percentage) {
 			return BoundLimitNode::ExpressionPercentage(std::move(bound_limit));
 		} else {
@@ -785,7 +791,12 @@ BoundStatement Binder::BindSelectNode(SelectNode &statement, BoundStatement from
 		                                    statement.aggregate_handling != AggregateHandling::FORCE_AGGREGATES);
 		unique_ptr<Expression> expr;
 		auto group_entry = bind_state.used_group_aliases.find(i);
-		if (group_entry != bind_state.used_group_aliases.end()) {
+		auto limit_entry = bind_state.limit_values.find(i);
+		if (limit_entry != bind_state.limit_values.end()) {
+			// was bound outside of the query, a grouping key can have the same expression
+			expr = std::move(limit_entry->second);
+			result_type = expr->GetReturnType();
+		} else if (group_entry != bind_state.used_group_aliases.end()) {
 			// a GROUP BY term took over this entry, so it refers to that group by position and not by a name
 			expr = select_binder.BindGroupReference(*statement.select_list[i], group_entry->second, &result_type);
 		} else {

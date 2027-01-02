@@ -39,11 +39,17 @@ unique_ptr<Expression> OrderBinder::CreateProjectionReference(const ParsedExpres
 	return std::move(result);
 }
 
-unique_ptr<Expression> OrderBinder::CreateExtraReference(unique_ptr<ParsedExpression> expr) {
+unique_ptr<Expression> OrderBinder::CreateExtraReference(unique_ptr<ParsedExpression> expr,
+                                                         unique_ptr<Expression> limit_value) {
 	if (!extra_list) {
 		throw InternalException("CreateExtraReference called without extra_list");
 	}
-	bind_state.projection_map[*expr] = extra_list->size();
+	if (limit_value) {
+		// an ORDER BY with the same expression does not refer to it
+		bind_state.limit_values[extra_list->size()] = std::move(limit_value);
+	} else {
+		bind_state.projection_map[*expr] = extra_list->size();
+	}
 	auto result = CreateProjectionReference(*expr, extra_list->size());
 	extra_list->push_back(std::move(expr));
 	return result;
