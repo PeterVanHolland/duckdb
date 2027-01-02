@@ -436,6 +436,8 @@ public:
 	                             bool escape_and_character = false);
 	static inline void SetComment(StringValueResult &result, idx_t buffer_pos);
 	static inline bool UnsetComment(StringValueResult &result, idx_t buffer_pos);
+	//! Ends the comment after the caller handles the row
+	static inline void EndComment(StringValueResult &result, idx_t buffer_pos);
 
 	inline idx_t HandleMultiDelimiter(const idx_t buffer_pos) const;
 
@@ -451,6 +453,8 @@ public:
 	//! Removes last added line, usually because we figured out later on that it's an ill-formed line
 	//! or that it does not fit our schema
 	void RemoveLastLine();
+	//! Forgets the values of a row that is not added
+	void DiscardRow();
 };
 
 struct ValidRowInfo {
