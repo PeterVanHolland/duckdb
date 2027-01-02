@@ -57,6 +57,16 @@ public:
 	CSVErrorHandler &error_handler;
 	map<idx_t, shared_ptr<CSVBufferHandle>> buffer_handles;
 	idx_t empty_lines = 0;
+	//! Number of lines in front of the first row
+	idx_t dirty_notes = 0;
+	//! Number of rows behind it with another number of columns
+	idx_t uneven_rows = 0;
+	//! Number of quoted values
+	idx_t quoted_values = 0;
+	//! Number of quoted values with more than one line
+	idx_t multi_line_values = 0;
+	//! Number of line breaks in quoted values
+	idx_t quoted_new_lines = 0;
 	//! If the comment of the current line starts where a value starts
 	bool comment_starts_value = false;
 	//! Adds a Value to the result
@@ -65,6 +75,8 @@ public:
 	static inline bool AddRow(ColumnCountResult &result, idx_t buffer_pos);
 	//! Behavior when hitting an invalid state
 	static inline void InvalidState(ColumnCountResult &result);
+	//! Handles the quotes of a value
+	static inline void SetQuoted(ColumnCountResult &result, idx_t quoted_position);
 	//! Handles QuotedNewline State
 	static inline void QuotedNewLine(ColumnCountResult &result);
 	//! Handles EmptyLine states
@@ -81,7 +93,14 @@ public:
 	//! Returns the column count
 	idx_t GetMostFrequentColumnCount() const;
 
+	//! If quoted values join lines that look like rows of their own
+	bool QuotesJoinLines(idx_t num_cols) const;
+
 	inline void InternalAddRow();
+
+private:
+	//! The last quoted value with more than one line
+	idx_t last_multi_line_value = 0;
 };
 
 //! Scanner that goes over the CSV and figures out how many columns each row has. Used for dialect sniffing
@@ -96,6 +115,9 @@ public:
 	ColumnCountResult &GetResult() override;
 
 	unique_ptr<StringValueScanner> UpgradeToStringValueScanner();
+
+	//! If a file with one column ends inside its only quoted value and that one holds most of the lines
+	bool OpenQuoteHidesRows(idx_t num_cols) const;
 
 private:
 	void Initialize() override;

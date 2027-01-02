@@ -1,0 +1,773 @@
+# name: test/sql/copy/csv/csv_sniff_apostrophes.test
+# description: The CSV sniffer does not take apostrophes in text as quotes
+# group: [csv]
+
+statement ok
+COPY (
+	SELECT E'id,name\n1,"Ann"\n2,''t Hof\n3,the boys''\n4,"Eve"\n'::BLOB
+) TO '{TEST_DIR}/apostrophe_names.csv' (FORMAT BLOB);
+
+foreach option auto_detect=true header=true delim=',' comment='' ignore_errors=true null_padding=true
+
+query II
+SELECT id, name FROM read_csv('{TEST_DIR}/apostrophe_names.csv', {option});
+----
+1	Ann
+2	't Hof
+3	the boys'
+4	Eve
+
+endloop
+
+query I
+SELECT Quote FROM sniff_csv('{TEST_DIR}/apostrophe_names.csv');
+----
+"
+
+# two pairs of them, and a pair in the first row behind comment lines
+statement ok
+COPY (
+	SELECT unnest(['1,''t Hof', '2,the boys''', '3,''90s', '4,James'''])
+) TO '{TEST_DIR}/apostrophe_pairs.csv' (HEADER false, QUOTE '', DELIM '|');
+
+query II
+SELECT count(*), max(column0) FROM '{TEST_DIR}/apostrophe_pairs.csv';
+----
+4	4
+
+foreach notes 0 1 3
+
+statement ok
+COPY (
+	SELECT (repeat(E'# note\n', {notes}) || E'1,"Ann",''tis\n2,"Bob",dogs''\n3,"Eve",30\n')::BLOB
+) TO '{TEST_DIR}/apostrophe_notes_{notes}.csv' (FORMAT BLOB);
+
+query III
+SELECT * FROM '{TEST_DIR}/apostrophe_notes_{notes}.csv';
+----
+1	Ann	'tis
+2	Bob	dogs'
+3	Eve	30
+
+endloop
+
+# a file that DuckDB wrote, with both apostrophes in the first rows, one of them in the first rows, or none
+foreach first 10 100 2100
+
+statement ok
+COPY (
+	SELECT i AS id, CASE i WHEN {first} THEN '''t Hof' WHEN 2900 THEN 'the boys''' ELSE 'Name ' || i END AS name
+	FROM range(3000) t(i)
+) TO '{TEST_DIR}/apostrophe_{first}.csv';
+
+query III
+SELECT count(*), count(DISTINCT name), min(name) FROM '{TEST_DIR}/apostrophe_{first}.csv';
+----
+3000	3000	't Hof
+
+endloop
+
+# several pairs of them
+statement ok
+COPY (
+	SELECT i AS id, CASE i % 500 WHEN 100 THEN '''t Hof' WHEN 110 THEN 'the boys''' ELSE 'Name ' || i END AS name
+	FROM range(3000) t(i)
+) TO '{TEST_DIR}/apostrophe_several.csv';
+
+query II
+SELECT count(*), max(id) FROM '{TEST_DIR}/apostrophe_several.csv';
+----
+3000	2999
+
+# text in single quotes in the first rows, and apostrophes in later ones
+statement ok
+COPY (
+	SELECT i AS id, CASE i WHEN 5 THEN '''Heroes''' WHEN 2100 THEN '''t Hof' WHEN 2900 THEN 'the boys'''
+		ELSE 'Name ' || i END AS name
+	FROM range(3000) t(i)
+) TO '{TEST_DIR}/apostrophe_closed.csv';
+
+query III
+SELECT count(*), count(DISTINCT name), min(name) FROM '{TEST_DIR}/apostrophe_closed.csv';
+----
+3000	3000	'Heroes'
+
+# a comment line between two of them
+statement ok
+COPY (
+	SELECT l FROM (
+		SELECT i, i || ',' || CASE i WHEN 2100 THEN '''t Hof' WHEN 2900 THEN 'the boys''' ELSE 'Name' END AS l
+		FROM range(3000) t(i)
+		UNION ALL VALUES (2500.5, '# note')
+	) ORDER BY i
+) TO '{TEST_DIR}/apostrophe_comment.csv' (HEADER false, QUOTE '', DELIM '|');
+
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/apostrophe_comment.csv', comment = '#');
+----
+3000
+
+statement ok
+COPY (SELECT E'''t Hof;Ann\nLee;James''\n# note\n'::BLOB) TO '{TEST_DIR}/apostrophe_comment_last.csv' (FORMAT BLOB);
+
+query II
+SELECT * FROM read_csv('{TEST_DIR}/apostrophe_comment_last.csv', header = false);
+----
+'t Hof	Ann
+Lee	James'
+
+# the columns of a table are given
+statement ok
+CREATE TABLE names(id INTEGER, name VARCHAR);
+
+statement ok
+COPY names FROM '{TEST_DIR}/apostrophe_10.csv';
+
+query I
+SELECT count(*) FROM names;
+----
+3000
+
+# a file with one column
+statement ok
+COPY (SELECT unnest(['''t Hof', 'Oslo', 'Rome', 'the boys''']) AS name) TO '{TEST_DIR}/apostrophe_one.csv';
+
+query I
+SELECT name FROM '{TEST_DIR}/apostrophe_one.csv';
+----
+'t Hof
+Oslo
+Rome
+the boys'
+
+# the last value of the line between them has double quotes
+statement ok
+COPY (
+	SELECT E'id,name,city\n1,''t Hof,"Rome"\n2,the boys'',"Oslo"\n3,Eve,"Bern"\n'::BLOB
+) TO '{TEST_DIR}/apostrophe_last_value.csv' (FORMAT BLOB);
+
+query III
+SELECT id, name, city FROM '{TEST_DIR}/apostrophe_last_value.csv';
+----
+1	't Hof	Rome
+2	the boys'	Oslo
+3	Eve	Bern
+
+# a title in front of the header
+statement ok
+COPY (SELECT E'''90s hits\nid,band\n1,the boys''\n2,Oasis\n'::BLOB) TO '{TEST_DIR}/apostrophe_title.csv' (FORMAT BLOB);
+
+query II
+SELECT id, band FROM '{TEST_DIR}/apostrophe_title.csv';
+----
+1	the boys'
+2	Oasis
+
+# with quotes the rows would have more columns than the header
+statement ok
+COPY (SELECT E'name,city\nAnn,''t Hof\nthe boys'',Oslo\n'::BLOB) TO '{TEST_DIR}/apostrophe_header.csv' (FORMAT BLOB);
+
+query II
+SELECT name, city FROM '{TEST_DIR}/apostrophe_header.csv';
+----
+Ann	't Hof
+the boys'	Oslo
+
+# a row that starts and ends with one
+statement ok
+COPY (SELECT E'last,first\nLee,Ann\n''t Hof,James''\n'::BLOB) TO '{TEST_DIR}/apostrophe_row.csv' (FORMAT BLOB);
+
+query II
+SELECT last, first FROM '{TEST_DIR}/apostrophe_row.csv';
+----
+Lee	Ann
+'t Hof	James'
+
+# double quotes keep the values with a delimiter together
+statement ok
+COPY (SELECT E'''Ann'',"Rome, IT"\n''Bob'',"Oslo, NO"\n'::BLOB) TO '{TEST_DIR}/apostrophe_double.csv' (FORMAT BLOB);
+
+query II
+SELECT * FROM read_csv('{TEST_DIR}/apostrophe_double.csv', header = false);
+----
+'Ann'	Rome, IT
+'Bob'	Oslo, NO
+
+query I
+SELECT count(*) FROM '{DATA_DIR}/csv/all_quotes.csv';
+----
+5
+
+statement ok
+COPY (SELECT unnest(['a, ''b'', c', 'd, ''e'', f']) AS text) TO '{TEST_DIR}/apostrophe_double_one.csv';
+
+query I
+SELECT text FROM '{TEST_DIR}/apostrophe_double_one.csv';
+----
+a, 'b', c
+d, 'e', f
+
+# each line of such a value has more columns than the row
+statement ok
+COPY (
+	SELECT E'id,text,tag\n1,"a,b,c\nd,e,f",''x''\n2,"g,h,i\nj,k,l",''y''\n'::BLOB
+) TO '{TEST_DIR}/apostrophe_double_breaks.csv' (FORMAT BLOB);
+
+query III
+SELECT id, replace(text, chr(10), '/'), tag FROM '{TEST_DIR}/apostrophe_double_breaks.csv';
+----
+1	a,b,c/d,e,f	'x'
+2	g,h,i/j,k,l	'y'
+
+# escaped double quotes are never text
+statement ok
+COPY (
+	SELECT E'id,text\n1,"say ""hi"""\n2,''til dawn\n-,the boys''\n'::BLOB
+) TO '{TEST_DIR}/apostrophe_double_escaped.csv' (FORMAT BLOB);
+
+query II
+SELECT id, text FROM '{TEST_DIR}/apostrophe_double_escaped.csv';
+----
+1	say "hi"
+2	'til dawn
+-	the boys'
+
+# doubled apostrophes are no further quoted values
+statement ok
+COPY (
+	SELECT unnest(
+		['1,''t Hof', '2,5'''' x 3''''', '3,5'''' x 4''''', '4,5'''' x 5''''', '5,the boys''', '6,Oslo']
+	) AS "id,name"
+) TO '{TEST_DIR}/apostrophe_inches.csv' (QUOTE '', DELIM '|');
+
+query II
+SELECT count(*), max(id) FROM '{TEST_DIR}/apostrophe_inches.csv';
+----
+6	6
+
+# single quotes around values with a line break are quotes, also when only later rows have such values
+statement ok
+COPY (
+	SELECT i AS id, if(i > 2100 AND i % 400 = 0, E'Main St\nRome', 'Street ' || i) AS address FROM range(3000) t(i)
+) TO '{TEST_DIR}/single_late.csv' (QUOTE '''');
+
+statement ok
+COPY (
+	SELECT i AS id, if(i = 1, E'Main St\nRome', 'Street ' || i) AS address FROM range(3) t(i)
+) TO '{TEST_DIR}/single.csv' (QUOTE '''');
+
+foreach option auto_detect=true ignore_errors=true null_padding=true,parallel=false
+
+query III
+SELECT count(*), count(id), count(*) FILTER (contains(address, chr(10)))
+FROM read_csv('{TEST_DIR}/single_late.csv', {option});
+----
+3000	3000	2
+
+query III
+SELECT count(*), count(id), count(*) FILTER (contains(address, chr(10)))
+FROM read_csv('{TEST_DIR}/single.csv', {option});
+----
+3	3	1
+
+endloop
+
+# the header has the line break
+statement ok
+COPY (SELECT E'''last\nname'',age\nAnn,30\n'::BLOB) TO '{TEST_DIR}/single_header.csv' (FORMAT BLOB);
+
+query II
+SELECT Quote, SkipRows FROM sniff_csv('{TEST_DIR}/single_header.csv');
+----
+'	0
+
+# each line has two columns, but the rows have three
+statement ok
+COPY (
+	SELECT 'id' || i, E'Main St\nRome', 'x' || i FROM range(2) t(i)
+) TO '{TEST_DIR}/single_middle.csv' (QUOTE '''', HEADER false);
+
+query III
+SELECT column0, replace(column1, chr(10), ' '), column2 FROM read_csv('{TEST_DIR}/single_middle.csv', header = false);
+----
+id0	Main St Rome	x0
+id1	Main St Rome	x1
+
+# each line has as many columns as the rows
+foreach rows 2 3000
+
+statement ok
+COPY (
+	SELECT string_agg(i || E',''Main St\r\nFloor 1, B\r\nRome, IT''\r\n', '')::BLOB FROM range({rows}) t(i)
+) TO '{TEST_DIR}/single_address_{rows}.csv' (FORMAT BLOB);
+
+query II
+SELECT count(*) = {rows}, typeof(max(column0)) FROM '{TEST_DIR}/single_address_{rows}.csv';
+----
+true	BIGINT
+
+endloop
+
+statement ok
+COPY (
+	SELECT repeat(E'Ann,''Main St\nRome, IT''\n', 3)::BLOB
+) TO '{TEST_DIR}/single_address_text.csv' (FORMAT BLOB);
+
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/single_address_text.csv', header = false);
+----
+3
+
+statement ok
+COPY (
+	SELECT E'name,address\n''Ann'',''Main St\nRome, IT''\n''Bob'',''Main St\nOslo, NO''\n'::BLOB
+) TO '{TEST_DIR}/single_address_header.csv' (FORMAT BLOB);
+
+query II
+SELECT name, replace(address, chr(10), ' ') FROM '{TEST_DIR}/single_address_header.csv';
+----
+Ann	Main St Rome, IT
+Bob	Main St Oslo, NO
+
+# one line of a value looks like a comment
+statement ok
+COPY (
+	SELECT unnest([1, 2, 3]) AS id, unnest([E'Main St\n# 12\nRome, IT', 'Bern', 'Oslo']) AS address
+) TO '{TEST_DIR}/single_comment.csv' (QUOTE '''');
+
+query II
+SELECT id, replace(address, chr(10), ' ') FROM '{TEST_DIR}/single_comment.csv';
+----
+1	Main St # 12 Rome, IT
+2	Bern
+3	Oslo
+
+# another delimiter splits the quoted values into more columns
+foreach lines 0 1
+
+statement ok
+COPY (
+	SELECT repeat(E'Main St, 5, B\n', {lines}) || unnest(['Rome, IT, EU', 'Oslo, NO, EU']) AS city, unnest([1, 2]) AS id
+) TO '{TEST_DIR}/single_delimiter_{lines}.csv' (QUOTE '''', DELIM ';', FORCE_QUOTE (city));
+
+query II
+SELECT right(city, 12), id FROM '{TEST_DIR}/single_delimiter_{lines}.csv';
+----
+Rome, IT, EU	1
+Oslo, NO, EU	2
+
+endloop
+
+statement ok
+COPY (
+	SELECT E'# note\n''Main St, 5, B\nRome, IT, EU'';1\n''Main St, 6, C\nOslo, NO, EU'';2\n'::BLOB
+) TO '{TEST_DIR}/single_delimiter_note.csv' (FORMAT BLOB);
+
+query II
+SELECT right(column0, 12), column1 FROM '{TEST_DIR}/single_delimiter_note.csv';
+----
+Rome, IT, EU	1
+Oslo, NO, EU	2
+
+statement ok
+COPY (
+	SELECT i || ', ' || if(i = 10, E'Main St\nRome, IT', 'Bern'), i FROM range(3000) t(i)
+) TO '{TEST_DIR}/single_delimiter_large.csv' (QUOTE '''', DELIM ';', HEADER false);
+
+query II
+SELECT count(*), max(column1) FROM '{TEST_DIR}/single_delimiter_large.csv';
+----
+3000	2999
+
+# a title in double quotes in front of the rows
+statement ok
+COPY (SELECT E'"Report"\n1,''Rome, IT''\n2,''Oslo''\n'::BLOB) TO '{TEST_DIR}/single_title.csv' (FORMAT BLOB);
+
+query II
+SELECT * FROM read_csv('{TEST_DIR}/single_title.csv', header = false);
+----
+1	Rome, IT
+2	Oslo
+
+# only the last row shows that the quotes of an earlier value belong to it
+statement ok
+COPY (
+	SELECT i || ',' || CASE i WHEN 10 THEN '''first' WHEN 2100 THEN 'last''' WHEN 4095 THEN '''Rome, IT'''
+		ELSE 'Name' END AS "id,name"
+	FROM range(4096) t(i)
+) TO '{TEST_DIR}/single_last_row.csv' (QUOTE '', DELIM '|');
+
+query II
+SELECT count(*), count(*) FILTER (name = 'Rome, IT') FROM '{TEST_DIR}/single_last_row.csv';
+----
+2006	1
+
+# every value has quotes
+statement ok
+COPY (
+	SELECT E'# note\n# note\n''a'',''Main St\nRome, IT''\n''b'',''Main St\nOslo, NO''\n'::BLOB
+) TO '{TEST_DIR}/single_all.csv' (FORMAT BLOB);
+
+query II
+SELECT column0, replace(column1, chr(10), ' ')
+FROM read_csv('{TEST_DIR}/single_all.csv', header = false, comment = '#');
+----
+a	Main St Rome, IT
+b	Main St Oslo, NO
+
+statement ok
+COPY (SELECT E'# note\nid,name\n1,''Ann''\n# note\n'::BLOB) TO '{TEST_DIR}/single_note.csv' (FORMAT BLOB);
+
+query II
+SELECT id, name FROM read_csv('{TEST_DIR}/single_note.csv', null_padding = true);
+----
+1	Ann
+
+# the first line of the value ends with an escaped quote
+statement ok
+COPY (
+	SELECT unnest([$$a,'the boys\'$$, $$Rome, IT'$$, $$b,'Oslo'$$, $$c,Bern$$])
+) TO '{TEST_DIR}/single_escape.csv' (HEADER false, QUOTE '', DELIM '|');
+
+query II
+SELECT column0, replace(column1, chr(10), ' ') FROM read_csv('{TEST_DIR}/single_escape.csv', header = false);
+----
+a	the boys' Rome, IT
+b	Oslo
+c	Bern
+
+# escapes that work anywhere join these lines without quotes too, with \n and with \r\n
+foreach returns 0 1
+
+statement ok
+COPY (
+	SELECT line || repeat(chr(13), {returns}) FROM (SELECT unnest([$$1,'Main St\$$, $$Rome'$$, $$2,Bern$$]) AS line)
+) TO '{TEST_DIR}/single_escape_{returns}.csv' (HEADER false, QUOTE '', DELIM '|');
+
+query II
+SELECT column0, regexp_replace(column1, '[\r\n]+', ' ')
+FROM read_csv('{TEST_DIR}/single_escape_{returns}.csv', header = false, escape = '\', escape_mode = 'anywhere');
+----
+1	Main St Rome
+2	Bern
+
+endloop
+
+# escapes for quotes only do not join lines
+statement ok
+COPY (
+	SELECT unnest([$$1,'t Hof\$$, $$2,the boys'$$, $$3,Eve$$]) AS "id,name"
+) TO '{TEST_DIR}/apostrophe_escape.csv' (QUOTE '', DELIM '|');
+
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/apostrophe_escape.csv', escape = '\', escape_mode = 'quotes_only');
+----
+3
+
+# escaped quotes are no line breaks
+statement ok
+COPY (
+	SELECT unnest([$$a,'it\'s'$$, $$b,Oslo$$])
+) TO '{TEST_DIR}/single_escaped.csv' (HEADER false, QUOTE '', DELIM '|');
+
+query II
+SELECT * FROM read_csv('{TEST_DIR}/single_escaped.csv', header = false);
+----
+a	it's
+b	Oslo
+
+# double quotes around a whole line are quotes too
+statement ok
+COPY (
+	SELECT if(i = 2500, '"2500,Name"', i || ',Name') AS "id,name" FROM range(3000) t(i)
+) TO '{TEST_DIR}/double_line.csv' (QUOTE '', DELIM '|');
+
+query II
+SELECT count(*), count(*) FILTER (id = '2500,Name')
+FROM read_csv('{TEST_DIR}/double_line.csv', null_padding = true, parallel = false, all_varchar = true);
+----
+3000	1
+
+# the same lines in double quotes
+statement ok
+COPY (SELECT unnest(['a', 'b']) AS id, E'Main St\nRome, IT' AS address) TO '{TEST_DIR}/double.csv';
+
+query II
+SELECT id, replace(address, chr(10), ' ') FROM '{TEST_DIR}/double.csv';
+----
+a	Main St Rome, IT
+b	Main St Rome, IT
+
+# a file with one column
+statement ok
+COPY (SELECT E'Main St\nRome ' || i AS address FROM range(2) t(i)) TO '{TEST_DIR}/single_one.csv' (QUOTE '''');
+
+query I
+SELECT count(address) FROM '{TEST_DIR}/single_one.csv';
+----
+2
+
+statement ok
+COPY (
+	SELECT unnest([E'Main St\nRome', 'Oslo, NO', 'Bern', 'Wien']) AS address
+) TO '{TEST_DIR}/single_mixed.csv' (QUOTE '''');
+
+query I
+SELECT replace(address, chr(10), ' ') FROM '{TEST_DIR}/single_mixed.csv';
+----
+Main St Rome
+Oslo, NO
+Bern
+Wien
+
+# the first line looks like a comment with two columns
+statement ok
+COPY (SELECT E'#1, Rome\n''Oslo''\nBern, CH\n'::BLOB) TO '{TEST_DIR}/single_one_comment.csv' (FORMAT BLOB);
+
+query I
+SELECT * FROM read_csv('{TEST_DIR}/single_one_comment.csv', header = false);
+----
+#1, Rome
+Oslo
+Bern, CH
+
+# a quote that never ends is an error when the file uses quotes
+statement ok
+COPY (
+	SELECT format('''{}'',''Name{}', i, if(i = 2500, '', '''')) FROM range(3000) t(i)
+) TO '{TEST_DIR}/single_open.csv' (HEADER false, QUOTE '', DELIM '|');
+
+statement ok
+COPY (
+	SELECT if(i = 2500, '''Rome', if(i % 100 = 0, '''Oslo, NO''', 'Bern')) FROM range(3000) t(i)
+) TO '{TEST_DIR}/single_open_one.csv' (HEADER false, QUOTE '', DELIM '|');
+
+statement ok
+COPY (
+	SELECT format('{},''Name{}', i, if(i = 2500, '', '''')) AS "id,name" FROM range(3000) t(i)
+) TO '{TEST_DIR}/single_open_header.csv' (QUOTE '', DELIM '|');
+
+foreach file single_open single_open_one single_open_header
+
+statement error
+SELECT * FROM '{TEST_DIR}/{file}.csv';
+----
+It was not possible to automatically detect the CSV parsing dialect
+
+endloop
+
+statement ok
+COPY (
+	SELECT CASE i WHEN 0 THEN '0,''Rome, IT''' WHEN 2999 THEN '2999,''open' ELSE i || ',Bern' END FROM range(3000) t(i)
+) TO '{TEST_DIR}/single_open_delimiter.csv' (HEADER false, QUOTE '', DELIM '|');
+
+statement error
+SELECT * FROM read_csv('{TEST_DIR}/single_open_delimiter.csv', header = false, null_padding = true);
+----
+It was not possible to automatically detect the CSV parsing dialect
+
+# a line has fewer columns than the others with single quotes
+statement ok
+COPY (SELECT E'# note\n''81,"42"\n"93",79''\n"4",Ann\n'::BLOB) TO '{TEST_DIR}/apostrophe_uneven.csv' (FORMAT BLOB);
+
+statement ok
+FROM read_csv('{TEST_DIR}/apostrophe_uneven.csv', ignore_errors = true);
+
+# rows in front of the longest row need padding too
+statement ok
+COPY (
+	SELECT unnest(['id|name', '# note', '1|Ann', '2|''Rome|Oslo''', '# note'])
+) TO '{TEST_DIR}/single_padding.csv' (HEADER false, QUOTE '', DELIM ';');
+
+query II
+SELECT * FROM read_csv('{TEST_DIR}/single_padding.csv', null_padding = true);
+----
+1	Ann
+2	Rome|Oslo
+
+# a chunk with joined lines gets to a row that needs padding before the lines of the other dialects do
+foreach rows 1500 3000
+
+statement ok
+COPY (
+	SELECT CASE i WHEN 1200 THEN '1200' ELSE i || ',''Main St' || chr(10) || 'Rome, IT''' END FROM range({rows}) t(i)
+) TO '{TEST_DIR}/single_padding_{rows}.csv' (HEADER false, QUOTE '', DELIM '|');
+
+query I
+SELECT count(*) = {rows}
+FROM read_csv('{TEST_DIR}/single_padding_{rows}.csv', header = false, null_padding = true, parallel = false);
+----
+true
+
+endloop
+
+# a row that needs padding can have a delimiter between its quotes
+statement ok
+COPY (
+	SELECT unnest(['id,name,note', '1,''Bern, CH''', '2,''Oslo'',x', '3,''Rome'''])
+) TO '{TEST_DIR}/single_short.csv' (HEADER false, QUOTE '', DELIM '|');
+
+query III
+SELECT id, name, note FROM read_csv('{TEST_DIR}/single_short.csv', null_padding = true);
+----
+1	Bern, CH	NULL
+2	Oslo	x
+3	Rome	NULL
+
+# the same in the first row of a file
+statement ok
+COPY (
+	SELECT unnest(['1,''Bern, CH''', '2,''Oslo'',x'])
+) TO '{TEST_DIR}/single_short_first.csv' (HEADER false, QUOTE '', DELIM '|');
+
+query III
+SELECT * FROM read_csv('{TEST_DIR}/single_short_first.csv', null_padding = true, header = false);
+----
+1	Bern, CH	NULL
+2	Oslo	x
+
+# the sample ends before the file
+statement ok
+COPY (
+	SELECT CASE i WHEN 5 THEN '5,''Bern, CH''' ELSE i || ',Rome,Oslo' END FROM range(3000) t(i)
+) TO '{TEST_DIR}/single_short_late.csv' (HEADER false, QUOTE '', DELIM '|');
+
+query II
+SELECT count(column2), max(column1) FILTER (column0 = 5)
+FROM read_csv('{TEST_DIR}/single_short_late.csv', header = false, null_padding = true, sample_size = 2048);
+----
+2999	Bern, CH
+
+# the first line has another number of columns, so quoted values look like one column with errors
+statement ok
+COPY (
+	SELECT unnest(['# shops, cities', '''shop'';''city''', '''Eve''''s'';''Bern, CH''', '''Bob'';''Rome'''])
+) TO '{TEST_DIR}/single_ignore_errors.csv' (HEADER false, QUOTE '', DELIM '|');
+
+query II
+SELECT shop, city FROM read_csv('{TEST_DIR}/single_ignore_errors.csv', ignore_errors = true);
+----
+Eve's	Bern, CH
+Bob	Rome
+
+# an empty file has no first row
+statement ok
+COPY (SELECT ''::BLOB) TO '{TEST_DIR}/single_empty.csv' (FORMAT BLOB);
+
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/single_empty.csv', quote = '''');
+----
+0
+
+# a double quote in the title that never closes does not hide the rows if the file ends with an apostrophe
+statement ok
+COPY (
+	SELECT E'"Hits of 1990\nid,name\n1,''Ann''\n2,''Lee, Bob'''::BLOB
+) TO '{TEST_DIR}/single_title.csv' (FORMAT BLOB);
+
+query II
+SELECT id, name FROM '{TEST_DIR}/single_title.csv';
+----
+1	Ann
+2	Lee, Bob
+
+query II
+SELECT id, name FROM read_csv('{TEST_DIR}/single_title.csv', escape = '''');
+----
+1	Ann
+2	Lee, Bob
+
+# the same above one column
+statement ok
+COPY (
+	SELECT E'"Hits, 1990\nname\n''Ann''\n''Lee, Bob'''::BLOB
+) TO '{TEST_DIR}/single_title_list.csv' (FORMAT BLOB);
+
+query I
+SELECT column0 FROM read_csv('{TEST_DIR}/single_title_list.csv', header = false, escape = '''');
+----
+"Hits, 1990
+name
+Ann
+Lee, Bob
+
+# a file can be one open value if the options allow it
+statement ok
+COPY (SELECT encode(E'"one\rtwo\\",three\\')) TO '{TEST_DIR}/single_open_file.csv' (FORMAT BLOB);
+
+query I
+SELECT length(column0)
+FROM read_csv('{TEST_DIR}/single_open_file.csv', header = false, quote = '"', unterminated_quote = 'value');
+----
+14
+
+query I
+SELECT column0
+FROM read_csv('{TEST_DIR}/single_open_file.csv',
+	header = false, new_line = '\n', unterminated_quote = 'null_at_line_end');
+----
+NULL
+
+# no other dialect reads a file with this line break
+statement ok
+COPY (SELECT E'"one\rtwo'''::BLOB) TO '{TEST_DIR}/single_open_line.csv' (FORMAT BLOB);
+
+query I
+SELECT length(column0)
+FROM read_csv('{TEST_DIR}/single_open_line.csv', header = false, new_line = '\n', unterminated_quote = 'value');
+----
+7
+
+statement ok
+COPY (
+	SELECT E'"Hits of 1990\nid,name\n1,Ann\n2,the boys'''::BLOB
+) TO '{TEST_DIR}/single_title_text.csv' (FORMAT BLOB);
+
+query II
+SELECT id, name FROM '{TEST_DIR}/single_title_text.csv';
+----
+1	Ann
+2	the boys'
+
+# below rows with a delimiter it is not in a title
+statement ok
+COPY (
+	SELECT E'id,name\n1,''t Hof\n2,"open\n3,Bob\n4,Cid\n5,the boys'''::BLOB
+) TO '{TEST_DIR}/single_open_row.csv' (FORMAT BLOB);
+
+query II
+FROM read_csv('{TEST_DIR}/single_open_row.csv', ignore_errors = true);
+----
+1	't Hof
+
+# one in the last row stays an error, other dialects lose the rows above it
+statement ok
+COPY (
+	SELECT E'name\nAnn\nBob\n"Lee, Cid'''::BLOB
+) TO '{TEST_DIR}/single_open_last.csv' (FORMAT BLOB);
+
+statement error
+FROM '{TEST_DIR}/single_open_last.csv';
+----
+<REGEX>:.*Error when sniffing file.*
+
+# earlier values with double quotes show the right dialect
+statement ok
+COPY (
+	SELECT E'"a, b"\n"c\nd\ne\nf"\n"open'''::BLOB
+) TO '{TEST_DIR}/single_open_list.csv' (FORMAT BLOB);
+
+query I
+SELECT length(column0) FROM read_csv('{TEST_DIR}/single_open_list.csv', header = false, ignore_errors = true);
+----
+4
+7
+
+# one value of many lines that is closed
+statement ok
+COPY (SELECT E'"one\ntwo\nthree"'::BLOB) TO '{TEST_DIR}/single_closed.csv' (FORMAT BLOB);
+
+query I
+SELECT length(column0) FROM read_csv('{TEST_DIR}/single_closed.csv', header = false);
+----
+13

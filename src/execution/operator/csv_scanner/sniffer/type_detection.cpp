@@ -448,6 +448,16 @@ void CSVSniffer::SetUserDefinedDateTimeFormat(CSVStateMachine &candidate) const 
 		}
 	}
 }
+
+static bool FirstValueHasNewLine(const DataChunk &chunk, const idx_t col) {
+	if (col >= chunk.ColumnCount()) {
+		// This candidate has fewer columns than another one
+		return false;
+	}
+	const auto value = chunk.GetValue(col, 0);
+	return !value.IsNull() && StringValue::Get(value).find_first_of("\r\n") != string::npos;
+}
+
 void CSVSniffer::DetectTypes() {
 	idx_t min_varchar_cols = max_columns_found + 1;
 	idx_t min_errors = NumericLimits<idx_t>::Maximum();
@@ -485,13 +495,17 @@ void CSVSniffer::DetectTypes() {
 		// First line where we start our type detection
 		SniffTypes(data_chunk, sniffing_state_machine, info_sql_types_candidates, start_idx_detection);
 
+		// The types leave out a first row that can be the header, but apostrophes can join its lines
+		const bool check_first_row =
+		    start_idx_detection > 0 && sniffing_state_machine.state_machine_options.quote == '\'';
+
 		// Count the number of varchar columns
 		idx_t varchar_cols = 0;
 		for (idx_t col = 0; col < info_sql_types_candidates.size(); col++) {
 			auto &col_type_candidates = info_sql_types_candidates[col];
 			// check the number of varchar columns
 			const auto &col_type = col_type_candidates.back();
-			if (col_type == LogicalType::VARCHAR) {
+			if (col_type == LogicalType::VARCHAR || (check_first_row && FirstValueHasNewLine(data_chunk, col))) {
 				varchar_cols++;
 			}
 		}

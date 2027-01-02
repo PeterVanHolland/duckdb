@@ -229,6 +229,43 @@ bool AreCommentsAcceptable(const ColumnCountResult &result, idx_t num_cols, cons
 	return valid_comments / detected_comments >= min_majority;
 }
 
+static bool HasSingleQuotes(const ColumnCountScanner &candidate) {
+	return candidate.GetStateMachine().state_machine_options.quote == '\'';
+}
+
+//! If the other candidate splits the lines at the same delimiter but does not have the single quotes
+static bool AddsSingleQuotes(const ColumnCountScanner &candidate, const ColumnCountScanner &other) {
+	return HasSingleQuotes(candidate) && !HasSingleQuotes(other) &&
+	       candidate.GetStateMachine().state_machine_options.delimiter ==
+	           other.GetStateMachine().state_machine_options.delimiter;
+}
+
+//! Apostrophes in text look like single quotes, but then a candidate without them reads more lines as rows
+static bool QuotesAreApostrophes(ColumnCountScanner &candidate, ColumnCountScanner &other, const idx_t num_cols) {
+	if (!AddsSingleQuotes(candidate, other)) {
+		return false;
+	}
+	auto &result = candidate.GetResult();
+	auto &other_result = other.GetResult();
+	// A chunk with joined lines holds more of a large file than a chunk of the other candidate
+	const bool same_lines = other.FinishedFile() || result.quoted_new_lines == other_result.quoted_new_lines;
+	// Every row can miss columns with padding, also one with a delimiter between its quotes
+	const bool null_padding = candidate.GetStateMachine().options.null_padding.GetValue();
+	if (same_lines && result.uneven_rows != other_result.uneven_rows) {
+		const bool fewer_rows_fit =
+		    result.dirty_notes + result.uneven_rows > other_result.dirty_notes + other_result.uneven_rows;
+		if (!fewer_rows_fit || !null_padding) {
+			return fewer_rows_fit;
+		}
+	}
+	if (result.dirty_notes > other_result.dirty_notes && !null_padding) {
+		return true;
+	}
+	// The single quotes can also join lines that the other candidate reads as rows
+	return num_cols <= other.GetStateMachine().dialect_options.num_cols && result.QuotesJoinLines(num_cols) &&
+	       result.dirty_notes + result.quoted_new_lines > other_result.dirty_notes + other_result.quoted_new_lines;
+}
+
 void CSVSniffer::AnalyzeDialectCandidate(unique_ptr<ColumnCountScanner> scanner, CandidateStats &stats,
                                          vector<unique_ptr<ColumnCountScanner>> &successful_candidates) {
 	// The sniffed_column_counts variable keeps track of the number of columns found for each row
@@ -331,8 +368,30 @@ void CSVSniffer::AnalyzeDialectCandidate(unique_ptr<ColumnCountScanner> scanner,
 	// Calculate the total number of consistent rows after adding padding.
 	consistent_rows += padding_count;
 
+	const bool quote_set_by_user = options.dialect_options.state_machine_options.quote.IsSetByUser();
+	if (!successful_candidates.empty() && !quote_set_by_user && scanner->OpenQuoteHidesRows(num_cols)) {
+		// A quote in the title that never closes says nothing about the quotes of the rows
+		return;
+	}
+
 	// Whether there are more values (rows) available that are consistent, exceeding the current best.
 	const bool more_values = consistent_rows > stats.best_consistent_rows && num_cols >= max_columns_found;
+
+	sniffed_column_counts.dirty_notes = dirty_notes;
+	sniffed_column_counts.uneven_rows = padding_count + ignored_rows;
+	const bool compare_quotes =
+	    !successful_candidates.empty() && !successful_candidates.front()->OpenQuoteHidesRows(max_columns_found);
+	const bool adds_single_quotes = compare_quotes && AddsSingleQuotes(*scanner, *successful_candidates.front());
+	bool apostrophes = false;
+	if (adds_single_quotes) {
+		// The best candidate can also keep values in its own quotes together that this one splits
+		auto &best = *successful_candidates.front();
+		apostrophes =
+		    (best.ever_quoted && num_cols > max_columns_found) || QuotesAreApostrophes(*scanner, best, num_cols);
+	} else if (compare_quotes && HasSingleQuotes(*scanner) && num_cols == 1 && sniffed_column_counts.uneven_rows == 0) {
+		// If the file has one column with quotes, then the candidate with the same delimiter finds it
+		apostrophes = !HasSingleQuotes(*successful_candidates.front());
+	}
 
 	const bool more_columns = consistent_rows == stats.best_consistent_rows && num_cols > max_columns_found;
 
@@ -388,7 +447,7 @@ void CSVSniffer::AnalyzeDialectCandidate(unique_ptr<ColumnCountScanner> scanner,
 	// - There's a single column before.
 	// - There are more values, and no additional padding is required.
 	// - There's more than one column and less padding is required.
-	if (columns_match_set && (rows_consistent || (set_columns.IsSet() && ignore_errors)) &&
+	if (!apostrophes && columns_match_set && (rows_consistent || (set_columns.IsSet() && ignore_errors)) &&
 	    (single_column_before || ((more_values || more_columns) && !require_more_padding) ||
 	     (more_than_one_column && require_less_padding) || (quoted && (comment_rows == 0 || comment_set_by_user))) &&
 	    !invalid_padding && comments_are_acceptable) {
@@ -458,6 +517,9 @@ void CSVSniffer::AnalyzeDialectCandidate(unique_ptr<ColumnCountScanner> scanner,
 				}
 			}
 		}
+		// The rest of the file can still show that a few single quotes are apostrophes
+		const bool few_quotes = adds_single_quotes && num_cols > 1 && num_cols == max_columns_found &&
+		                        sniffed_column_counts.quoted_values + 1 < consistent_rows;
 		stats.best_consistent_rows = consistent_rows;
 		max_columns_found = num_cols;
 		stats.prev_padding_count = padding_count;
@@ -474,10 +536,15 @@ void CSVSniffer::AnalyzeDialectCandidate(unique_ptr<ColumnCountScanner> scanner,
 		} else if (!options.null_padding.GetValue()) {
 			sniffing_state_machine.dialect_options.skip_rows = dirty_notes_minus_comments;
 		}
+		unquoted_candidate = few_quotes ? std::move(successful_candidates.front()) : nullptr;
 		successful_candidates.clear();
 		sniffing_state_machine.dialect_options.num_cols = num_cols;
 		lines_sniffed = sniffed_column_counts.result_position;
 		successful_candidates.emplace_back(std::move(scanner));
+		return;
+	}
+	if (apostrophes && successful_candidates.front()->ever_escaped) {
+		// Give preference to one that got escaped
 		return;
 	}
 	// If there's more than one row and column, the start is good, rows are consistent,
@@ -514,6 +581,11 @@ void CSVSniffer::AnalyzeDialectCandidate(unique_ptr<ColumnCountScanner> scanner,
 bool CSVSniffer::RefineCandidateNextChunk(ColumnCountScanner &candidate) const {
 	auto &sniffed_column_counts = candidate.ParseChunk();
 	for (idx_t i = 0; i < sniffed_column_counts.result_position; i++) {
+		if (max_columns_found != sniffed_column_counts[i].number_of_columns && !sniffed_column_counts[i].is_comment) {
+			sniffed_column_counts.uneven_rows++;
+		}
+	}
+	for (idx_t i = 0; i < sniffed_column_counts.result_position; i++) {
 		if (set_columns.IsSet()) {
 			return !set_columns.IsCandidateUnacceptable(
 			    sniffed_column_counts[i].number_of_columns, options.null_padding.GetValue(),
@@ -535,6 +607,9 @@ void CSVSniffer::RefineCandidates() {
 		// No candidates to refine
 		return;
 	}
+	if (unquoted_candidate && !candidates[0]->FinishedFile()) {
+		candidates.insert(candidates.begin(), std::move(unquoted_candidate));
+	}
 	if (candidates.size() == 1 || candidates[0]->FinishedFile()) {
 		// Only one candidate nothing to refine, or all candidates already checked
 		return;
@@ -550,10 +625,11 @@ void CSVSniffer::RefineCandidates() {
 			}
 			if (finished_file || i == options.sample_size_chunks) {
 				// we finished the file or our chunk sample successfully
+				// with quotes that join lines this happens before the first candidate has read them all
+				done = done || successful_candidates.empty();
 				if (!cur_candidate->GetResult().error) {
 					successful_candidates.push_back(std::move(cur_candidate));
 				}
-				done = true;
 				continue;
 			}
 			if (RefineCandidateNextChunk(*cur_candidate) && !cur_candidate->GetResult().error) {
@@ -572,6 +648,10 @@ void CSVSniffer::RefineCandidates() {
 		bool ever_quoted = false;
 		for (idx_t i = 0; i < successful_candidates.size(); i++) {
 			unique_ptr<ColumnCountScanner> cc_best_candidate = std::move(successful_candidates[i]);
+			if (!candidates.empty() &&
+			    QuotesAreApostrophes(*cc_best_candidate, *candidates.front(), max_columns_found)) {
+				continue;
+			}
 			if (cc_best_candidate->ever_quoted) {
 				if (cc_best_candidate->ever_escaped) {
 					// It can't be better than this

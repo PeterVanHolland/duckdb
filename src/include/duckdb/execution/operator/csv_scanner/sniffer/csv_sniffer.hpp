@@ -121,6 +121,8 @@ private:
 	bool best_candidate_is_strict = false;
 	//! Current Candidates being considered
 	vector<unique_ptr<ColumnCountScanner>> candidates;
+	//! Best candidate without the single quotes of the current candidates
+	unique_ptr<ColumnCountScanner> unquoted_candidate;
 	//! Reference to original CSV Options, it will be modified as a result of the sniffer.
 	CSVReaderOptions &options;
 	//! The multi-file reader options
