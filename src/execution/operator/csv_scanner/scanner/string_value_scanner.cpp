@@ -256,7 +256,8 @@ void StringValueResult::SetComment(StringValueResult &result, idx_t buffer_pos) 
 bool StringValueResult::UnsetComment(StringValueResult &result, idx_t buffer_pos) {
 	bool done = false;
 	if (result.last_position.buffer_pos < result.position_before_comment) {
-		bool all_empty = true;
+		// an unterminated quote is an error of the row even if only spaces precede its comment
+		bool all_empty = !result.current_errors.HasErrorType(UNTERMINATED_QUOTES);
 		for (idx_t i = result.last_position.buffer_pos; i < result.position_before_comment; i++) {
 			if (result.buffer_ptr[i] != ' ') {
 				all_empty = false;
@@ -1424,21 +1425,9 @@ void StringValueScanner::Flush(DataChunk &insert_chunk) {
 			result.borked_rows.clear();
 		}
 		insert_chunk.SetChildCardinality(insert_chunk.size());
-		if (insert_chunk.size() == 0 && cur_buffer_handle) {
-			idx_t to_pos;
-			if (iterator.IsBoundarySet()) {
-				to_pos = iterator.GetEndPos();
-				if (to_pos > cur_buffer_handle->actual_size) {
-					to_pos = cur_buffer_handle->actual_size;
-				}
-			} else {
-				to_pos = cur_buffer_handle->actual_size;
-			}
-			if (iterator.pos.buffer_pos < to_pos) {
-				// If a chunk is complete with errors, we might get to this situation where we must proceed with the
-				// scanning
-				continue_processing = true;
-			}
+		if (insert_chunk.size() == 0 && !iterator.done) {
+			// A chunk whose rows all had errors is followed by the next one
+			continue_processing = true;
 		}
 	} while (continue_processing);
 }
@@ -2585,6 +2574,15 @@ void StringValueScanner::SetStart() {
 }
 
 void StringValueScanner::FinalizeChunkProcess() {
+	if (iterator.IsBoundarySet() && !result.try_row) {
+		// A scan that stopped at an invalid state goes on in its range
+		while (!iterator.done && cur_buffer_handle && static_cast<idx_t>(result.number_of_rows) < result.result_size &&
+		       iterator.pos.buffer_pos < ScanEndPos()) {
+			const idx_t bytes_read_before = bytes_read;
+			Process(result);
+			bytes_read += bytes_read_before;
+		}
+	}
 	if (static_cast<idx_t>(result.number_of_rows) >= result.result_size || iterator.done) {
 		// We are done
 		if (!sniffing) {
@@ -2598,10 +2596,7 @@ void StringValueScanner::FinalizeChunkProcess() {
 	// If we are not done we have two options.
 	// 1) If a boundary is set.
 	if (iterator.IsBoundarySet()) {
-		if (!result.current_errors.HasErrorType(UNTERMINATED_QUOTES) &&
-		    !result.current_errors.HasErrorType(INVALID_STATE)) {
-			iterator.done = true;
-		}
+		iterator.done = true;
 		// We read until the next line or until we have nothing else to read.
 		// Move to next buffer
 		if (!cur_buffer_handle) {
@@ -2650,12 +2645,6 @@ void StringValueScanner::FinishBoundaryScan(const bool moved) {
 	if (result.current_errors.HandleErrors(result)) {
 		result.InvalidateUnwrittenColumns(chunk_col_id_before);
 		result.number_of_rows++;
-	}
-	if (!iterator.done) {
-		if (iterator.pos.buffer_pos >= iterator.GetEndPos() || iterator.pos.buffer_idx > iterator.GetBufferIdx() ||
-		    FinishedFile()) {
-			iterator.done = true;
-		}
 	}
 }
 

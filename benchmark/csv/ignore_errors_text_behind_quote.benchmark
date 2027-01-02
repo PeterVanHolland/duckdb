@@ -1,0 +1,15 @@
+# name: benchmark/csv/ignore_errors_text_behind_quote.benchmark
+# description: Read a CSV file with ignore_errors where every hundredth row has text behind a closing quote
+# group: [csv]
+
+name CSV Read Benchmark with ignored rows that have text behind a closing quote
+group csv
+
+load
+COPY (SELECT CASE WHEN i % 100 = 99 THEN '"a"x;7' ELSE (1000 + i % 9000)::VARCHAR || ';7' END FROM range(20000000) t(i)) TO '${BENCHMARK_DIR}/ignore_errors_text_behind_quote.csv' (FORMAT CSV, HEADER false, QUOTE '', ESCAPE '');
+
+run
+SELECT count(a), sum(b) FROM read_csv('${BENCHMARK_DIR}/ignore_errors_text_behind_quote.csv', auto_detect=false, delim=';', quote='"', escape='"', new_line='\n', header=false, columns={'a': 'BIGINT', 'b': 'BIGINT'}, ignore_errors=true)
+
+result II
+19800000	138600000
