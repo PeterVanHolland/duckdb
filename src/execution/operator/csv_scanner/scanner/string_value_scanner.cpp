@@ -253,24 +253,38 @@ void StringValueResult::SetComment(StringValueResult &result, idx_t buffer_pos) 
 	}
 }
 
-bool StringValueResult::UnsetComment(StringValueResult &result, idx_t buffer_pos) {
-	bool done = false;
-	if (result.last_position.buffer_pos < result.position_before_comment) {
-		bool all_empty = true;
-		for (idx_t i = result.last_position.buffer_pos; i < result.position_before_comment; i++) {
-			if (result.buffer_ptr[i] != ' ') {
-				all_empty = false;
-				break;
-			}
-		}
-		if (!all_empty) {
-			done = AddRow(result, result.position_before_comment);
-		}
-	} else {
-		if (result.cur_col_id != 0) {
-			done = AddRow(result, result.position_before_comment);
+// Empty text after a delimiter is a value
+static bool IsValueBeforeComment(const char *text, idx_t size, idx_t cur_col_id) {
+	if (size == 0) {
+		return cur_col_id != 0;
+	}
+	for (idx_t i = 0; i < size; i++) {
+		if (text[i] != ' ') {
+			return true;
 		}
 	}
+	return false;
+}
+
+bool StringValueResult::UnsetComment(StringValueResult &result, idx_t buffer_pos) {
+	bool done = false;
+	const idx_t text_size = result.last_position.buffer_pos < result.position_before_comment
+	                            ? result.position_before_comment - result.last_position.buffer_pos
+	                            : 0;
+	// an unterminated quote is an error of the row even if only spaces precede its comment
+	if (result.current_errors.HasErrorType(UNTERMINATED_QUOTES) ||
+	    IsValueBeforeComment(result.buffer_ptr + result.last_position.buffer_pos, text_size, result.cur_col_id)) {
+		done = AddRow(result, result.position_before_comment);
+	} else if (text_size > 0) {
+		// only spaces in front of a comment drop the row
+		result.current_errors.Reset();
+		result.DiscardRow();
+	}
+	EndComment(result, buffer_pos);
+	return done;
+}
+
+void StringValueResult::EndComment(StringValueResult &result, idx_t buffer_pos) {
 	if (result.number_of_rows == 0) {
 		result.first_line_is_comment = true;
 	}
@@ -283,7 +297,7 @@ bool StringValueResult::UnsetComment(StringValueResult &result, idx_t buffer_pos
 	result.current_line_position.end = current_line_start;
 	result.cur_col_id = 0;
 	result.chunk_col_id = 0;
-	return done;
+	result.units_before_field = 0;
 }
 
 void FullLinePosition::SanitizeError(string &value) {
@@ -638,6 +652,16 @@ bool StringValueResult::IsEscapedNullString(const char *value_ptr, const idx_t s
 	return false;
 }
 
+bool StringValueResult::HoldsQuoteOrEscape(const char *value_ptr, const idx_t size) const {
+	const auto &options = state_machine.dialect_options.state_machine_options;
+	for (idx_t i = 0; i < size; i++) {
+		if (value_ptr[i] == options.quote.GetValue() || value_ptr[i] == options.escape.GetValue()) {
+			return true;
+		}
+	}
+	return false;
+}
+
 void StringValueResult::AddUnterminatedQuoteNull() {
 	quoted = false;
 	escaped = false;
@@ -713,6 +737,9 @@ void StringValueResult::AddPossiblyEscapedValue(StringValueResult &result, const
 				                        sm_opts.EscapeAndCharacter(value_ptr, length));
 			} else if (result.IsEscapedNullString(value_ptr, length)) {
 				result.AddValueToVector(value_ptr + 1, 1, false, sm_opts.EscapeAndCharacter(value_ptr, length));
+			} else if (!result.HoldsQuoteOrEscape(value_ptr, length)) {
+				// the spaces behind the closing quote are no escape
+				result.AddValueToVector(value_ptr, length);
 			} else if (result.parse_chunk.data[result.chunk_col_id].GetType() != LogicalType::VARCHAR) {
 				// If it's an escaped value we have to remove all the escapes, and that needs a varchar vector
 				result.current_errors.Insert(CAST_ERROR, result.cur_col_id, result.chunk_col_id, result.last_position);
@@ -1742,6 +1769,13 @@ void StringValueScanner::ProcessOverBufferValue() {
 
 	string over_buffer_string;
 	auto previous_buffer = previous_buffer_handle->Ptr();
+	// The scan below finds a comment that began inside this value again
+	bool comment_in_value = !result.comment;
+	if (result.comment && result.position_before_comment >= result.last_position.buffer_pos &&
+	    result.position_before_comment < previous_buffer_handle->actual_size) {
+		result.comment = false;
+		comment_in_value = true;
+	}
 	idx_t j = 0;
 	result.quoted = false;
 	// a quote inside a field marks its value as escaped without an escape character as well
@@ -1754,7 +1788,7 @@ void StringValueScanner::ProcessOverBufferValue() {
 		}
 		if (states.NewRow() || states.NewValue()) {
 			break;
-		} else if (!result.comment) {
+		} else if (!result.comment && !states.IsComment()) {
 			over_buffer_string += previous_buffer[i];
 		}
 		if (states.states[1] == CSVState::QUOTED && states.states[0] == CSVState::FIELD_START) {
@@ -1936,11 +1970,22 @@ void StringValueScanner::ProcessOverBufferValue() {
 	// comment
 	const bool leading_empty_line = states.EmptyLine();
 	const bool empty_line = leading_empty_line && result.cur_col_id == 0 && !result.comment;
+	bool is_value = true;
+	if (result.comment && comment_in_value) {
+		is_value = result.current_errors.HasErrorType(UNTERMINATED_QUOTES) ||
+		           IsValueBeforeComment(over_buffer_string.c_str(), over_buffer_string.size(), result.cur_col_id);
+		if (!is_value && !over_buffer_string.empty()) {
+			result.current_errors.Reset();
+			result.DiscardRow();
+		}
+	} else if (result.comment) {
+		is_value = !over_buffer_string.empty();
+	}
 	bool skip_value = false;
 	if (result.projecting_columns && !leading_empty_line) {
 		if (result.cur_col_id < result.number_of_columns && !result.projected_columns[result.cur_col_id]) {
 			// only count a skipped column if we would have added a value, the text of a comment is not a value
-			if (!states.IsNotSet() && (!result.comment || !over_buffer_string.empty())) {
+			if (!states.IsNotSet() && is_value) {
 				result.cur_col_id++;
 			}
 			skip_value = true;
@@ -1954,12 +1999,13 @@ void StringValueScanner::ProcessOverBufferValue() {
 		const auto &delimiter = result.state_machine.dialect_options.state_machine_options.delimiter.GetValue();
 		const idx_t extra_delimiter_bytes = states.IsDelimiter() && !delimiter.empty() ? delimiter.size() - 1 : 0;
 		bool removed_extra_delimiter_bytes = false;
-		if (result.embedded_quote_fields && !result.comment && over_buffer_string.size() >= extra_delimiter_bytes) {
+		if (result.embedded_quote_fields && (!result.comment || comment_in_value) &&
+		    over_buffer_string.size() >= extra_delimiter_bytes) {
 			result.DemoteUnenclosedQuotedValue(over_buffer_string.c_str(),
 			                                   over_buffer_string.size() - extra_delimiter_bytes);
 		}
 		bool cast_errored = false;
-		if (result.quoted && !result.comment) {
+		if (result.quoted && (!result.comment || comment_in_value)) {
 			idx_t length;
 			if (file_ended && result.FileEndsInOpenValue()) {
 				// the value left open has no closing quote to remove
@@ -1980,7 +2026,7 @@ void StringValueScanner::ProcessOverBufferValue() {
 			length -= extra_delimiter_bytes;
 			removed_extra_delimiter_bytes = true;
 			value = string_t(over_buffer_string.c_str() + result.quoted_position, UnsafeNumericCast<uint32_t>(length));
-			if (result.escaped) {
+			if (result.escaped && result.HoldsQuoteOrEscape(value.GetData(), length)) {
 				if (result.cur_col_id >= result.number_of_columns && result.tolerate_extra_columns) {
 					result.used_unstrictness = true;
 				} else if (!result.HandleTooManyColumnsError(over_buffer_string.c_str(), over_buffer_string.size())) {
@@ -2073,7 +2119,7 @@ void StringValueScanner::ProcessOverBufferValue() {
 				result.EmptyLine(result, iterator.pos.buffer_pos);
 				lines_read++;
 			}
-		} else if (!cast_errored && !states.IsNotSet() && (!result.comment || !value.Empty())) {
+		} else if (!cast_errored && !states.IsNotSet() && is_value) {
 			idx_t value_size = value.GetSize();
 			if (!removed_extra_delimiter_bytes) {
 				if (extra_delimiter_bytes > value_size) {
@@ -2101,7 +2147,13 @@ void StringValueScanner::ProcessOverBufferValue() {
 		                                                              : 0);
 	}
 	if (states.NewRow() && !states.IsNotSet()) {
-		if (result.IsCommentSet(result)) {
+		if (result.IsCommentSet(result) && comment_in_value) {
+			// the value in front of the comment is added above
+			if (result.cur_col_id != 0) {
+				result.AddRowInternal();
+			}
+			result.EndComment(result, iterator.pos.buffer_pos);
+		} else if (result.IsCommentSet(result)) {
 			result.UnsetComment(result, iterator.pos.buffer_pos);
 		} else if (!empty_line) {
 			result.AddRowInternal();
@@ -2232,7 +2284,7 @@ void StringValueResult::SkipBOM() const {
 	StringUtil::SkipBOM(buffer_ptr, buffer_size, iterator.pos.buffer_pos);
 }
 
-void StringValueResult::RemoveLastLine() {
+void StringValueResult::DiscardRow() {
 	// potentially de-nullify values
 	for (idx_t i = 0; i < chunk_col_id; i++) {
 		validity_mask[i]->SetValid(static_cast<idx_t>(number_of_rows));
@@ -2240,6 +2292,10 @@ void StringValueResult::RemoveLastLine() {
 	// reset column trackers
 	cur_col_id = 0;
 	chunk_col_id = 0;
+}
+
+void StringValueResult::RemoveLastLine() {
+	DiscardRow();
 	// decrement row counter
 	number_of_rows--;
 }

@@ -357,6 +357,8 @@ public:
 		       states.IsState(CSVState::ESCAPE_NO_FIELD) ||
 		       (embedded_quote_fields && states.IsState(CSVState::FIELD_QUOTE));
 	}
+	//! Whether a value holds a byte that removing the escapes can change
+	bool HoldsQuoteOrEscape(const char *value_ptr, idx_t size) const;
 	//! Reads the field a record end inside an open quote left in progress as NULL
 	void AddUnterminatedQuoteNull();
 	//! Whether the file ended inside a quoted value that reads as a value, the embedded quote toggle has its own pass
@@ -436,6 +438,8 @@ public:
 	                             bool escape_and_character = false);
 	static inline void SetComment(StringValueResult &result, idx_t buffer_pos);
 	static inline bool UnsetComment(StringValueResult &result, idx_t buffer_pos);
+	//! Ends the comment after the caller handles the row
+	static inline void EndComment(StringValueResult &result, idx_t buffer_pos);
 
 	inline idx_t HandleMultiDelimiter(const idx_t buffer_pos) const;
 
@@ -451,6 +455,8 @@ public:
 	//! Removes last added line, usually because we figured out later on that it's an ill-formed line
 	//! or that it does not fit our schema
 	void RemoveLastLine();
+	//! Forgets the values of a row that is not added
+	void DiscardRow();
 };
 
 struct ValidRowInfo {
