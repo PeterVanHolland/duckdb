@@ -547,6 +547,8 @@ private:
 	void FinishMoveToNextBuffer(shared_ptr<CSVBufferHandle> next_buffer);
 	//! Tail of the boundary chunk finalization, runs after the move past the boundary end
 	void FinishBoundaryScan(bool moved);
+	//! The file position behind the last line break and the empty lines that follow it
+	idx_t OpenRowStart() const;
 	//! Processes buffers until the chunk is full or the file ends
 	void ProcessRemainingBuffers();
 
@@ -578,6 +580,8 @@ private:
 	shared_ptr<CSVStateMachine> state_machine_strict;
 	//! Whether this scanner is allowed to pause for I/O. sniffing/line-finding/skipping can't pause.
 	const bool can_suspend;
+	//! Set when the scan follows the open row behind its range into the next buffer
+	bool follows_open_row = false;
 	//! Set when the scanner suspends on a buffer not in memory
 	bool suspended = false;
 	//! The buffer a suspension waits on, a scanner suspends at most once per buffer
