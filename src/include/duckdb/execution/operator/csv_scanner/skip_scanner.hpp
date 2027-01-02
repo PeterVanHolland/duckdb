@@ -28,6 +28,14 @@ struct SkippedLines {
 	bool starts_row = false;
 	//! Number of columns of the last row
 	idx_t column_count = 0;
+	//! Largest number of columns of a row
+	idx_t max_column_count = 0;
+	//! Number of empty lines
+	idx_t empty_lines = 0;
+	//! Number of rows up to the last one with a quote that is text
+	idx_t text_rows = 0;
+	//! Whether a line ends with another line break than the file
+	bool mixed_line_breaks = false;
 	//! Where the lines end
 	CSVPosition end;
 };

@@ -261,6 +261,9 @@ void CSVSniffer::AnalyzeDialectCandidate(unique_ptr<ColumnCountScanner> scanner,
 			line_error = scanner->error_handler->GetFirstError(MAXIMUM_LINE_SIZE);
 		}
 		// This candidate has an error (i.e., over maximum line size or never unquoting quoted values)
+		if (sniffed_column_counts.unreadable_row.IsValid()) {
+			stats.unreadable_candidates.push_back(std::move(scanner));
+		}
 		return;
 	}
 	all_fail_max_line_size = false;
@@ -348,6 +351,25 @@ void CSVSniffer::AnalyzeDialectCandidate(unique_ptr<ColumnCountScanner> scanner,
 	}
 	// Calculate the total number of consistent rows after adding padding.
 	consistent_rows += padding_count;
+	// The header and all rows below it, also comments
+	const idx_t table_rows = sniffed_column_counts.result_position - header_idx;
+
+	if (scanner->title_rows > 0) {
+		// The rows below a title are wider, and no fewer than without quotes
+		if (header_idx < scanner->title_rows || table_rows < stats.min_table_rows) {
+			return;
+		}
+		// The scan does not count comments as rows to skip
+		if (dirty_notes > dirty_notes_minus_comments) {
+			return;
+		}
+		// Line breaks above them that are quoted or of another kind can hide rows
+		SkipScanner title_scanner(buffer_manager, scanner->state_machine, scanner->error_handler, dirty_notes);
+		const auto &title = title_scanner.ParseChunk().skipped_lines;
+		if (title.quoted_new_lines > 0 || title.mixed_line_breaks) {
+			return;
+		}
+	}
 
 	// Whether there are more values (rows) available that are consistent, exceeding the current best.
 	const bool more_values = consistent_rows > stats.best_consistent_rows && num_cols >= max_columns_found;
@@ -523,6 +545,7 @@ void CSVSniffer::AnalyzeDialectCandidate(unique_ptr<ColumnCountScanner> scanner,
 			}
 		}
 		stats.best_consistent_rows = consistent_rows;
+		stats.best_table_rows = table_rows;
 		max_columns_found = num_cols;
 		stats.prev_padding_count = padding_count;
 		stats.min_ignored_rows = ignored_rows;
@@ -566,6 +589,39 @@ void CSVSniffer::AnalyzeDialectCandidate(unique_ptr<ColumnCountScanner> scanner,
 		sniffing_state_machine.dialect_options.num_cols = num_cols;
 		lines_sniffed = sniffed_column_counts.result_position;
 		successful_candidates.emplace_back(std::move(scanner));
+	}
+}
+
+void CSVSniffer::AnalyzeCandidatesPastTitle(CandidateStats &stats) {
+	// No candidate can read a line that is too long
+	if (all_fail_max_line_size) {
+		return;
+	}
+	// A title is a row of the file with these options, or all candidates have the quote
+	if (options.dialect_options.skip_rows.IsSetByUser() || options.null_padding.GetValue() ||
+	    options.dialect_options.state_machine_options.quote.IsSetByUser()) {
+		return;
+	}
+	idx_t max_title_rows = ColumnCountScanner::MAX_TITLE_ROWS;
+	if (max_columns_found > 1) {
+		// Quotes that hide rows which are found without them are text
+		stats.min_table_rows = stats.best_table_rows;
+		const idx_t rows_above_table = candidates.front()->GetResult().result_position - stats.best_table_rows;
+		max_title_rows = MinValue(max_title_rows, rows_above_table);
+	}
+	vector<unique_ptr<ColumnCountScanner>> title_candidates;
+	for (auto &candidate : stats.unreadable_candidates) {
+		if (candidate->GetResult().unreadable_row.GetIndex() < max_title_rows) {
+			title_candidates.push_back(candidate->ReadPastTitle());
+		}
+	}
+	// The first candidate wins a tie, and a longer title can hold a row
+	std::stable_sort(title_candidates.begin(), title_candidates.end(),
+	                 [](const unique_ptr<ColumnCountScanner> &a, const unique_ptr<ColumnCountScanner> &b) {
+		                 return a->title_rows < b->title_rows;
+	                 });
+	for (auto &candidate : title_candidates) {
+		AnalyzeDialectCandidate(std::move(candidate), stats, candidates);
 	}
 }
 
@@ -706,6 +762,7 @@ void CSVSniffer::DetectDialect() {
 	for (auto &state_machine : csv_state_machines) {
 		AnalyzeDialectCandidate(std::move(state_machine), stats, candidates);
 	}
+	AnalyzeCandidatesPastTitle(stats);
 	// Step 3: Loop over candidates and find if they can still produce good results for the remaining chunks
 	RefineCandidates();
 

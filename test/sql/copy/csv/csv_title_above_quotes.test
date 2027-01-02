@@ -1,0 +1,115 @@
+# name: test/sql/copy/csv/csv_title_above_quotes.test
+# description: A title with a quote that is text does not keep the quotes in the values below it
+# group: [csv]
+
+# in the lines of a file / stands for a line break, | for a comma, _ for a space and ~ for the quote
+
+foreach quote " ''
+
+foreach title ~Hits_of_1990 ~Q4~_results _~Q4~_results ~Q4~~_results Report/~Q4~_results ~Q4~_results/~North~_region //~Q4~_results//all_shops ~Q4~_results/#_all_shops #_all_shops/~Q4~_results
+
+statement ok
+COPY (
+	SELECT encode(translate('{title}/id|city/1|~Rome~/2|~Oslo|_Norway~/3|~Bern~', '/|_~', chr(10) || ', {quote}'))
+) TO '{TEST_DIR}/title.csv' (FORMAT BLOB);
+
+query II
+SELECT id, city FROM read_csv('{TEST_DIR}/title.csv') ORDER BY id;
+----
+1	Rome
+2	Oslo, Norway
+3	Bern
+
+endloop
+
+# quotes around names and numbers, comments between the rows and a quoted line in the title
+foreach lines ~Q4~_results/~id~|~size~/1|14/2|15 ~Q4~_results/~id~|~size~/~1~|~14~/~2~|~15~ ~Q4~_results/~id~|size/1|14/#_a|b/2|15 ~Q4~_results/~id~|size/~1~|14/#_all/~2~|15 |_~Q4/~of_all~/id|size|city/1|14|~a|b~/2|15|~c~
+
+statement ok
+COPY (
+	SELECT encode(translate('{lines}', '/|_~', chr(10) || ', {quote}'))
+) TO '{TEST_DIR}/title.csv' (FORMAT BLOB);
+
+query II
+SELECT id, size + 1 FROM read_csv('{TEST_DIR}/title.csv') ORDER BY id;
+----
+1	15
+2	16
+
+endloop
+
+# quotes that hide or join rows, one column, a table as wide as the title and comments above a header
+foreach result,option,lines count(*)=3,all_varchar=false,~Q4~_results/id|~name/2|Bob~/3|~Eve~/4|~Sue~ count(*)=6,all_varchar=false,~Q4~_results/~North/id|size/1|14/2|12~/3|~15|5~/4|16 max(length(column0))=14,all_varchar=false,~Q4~_results/~say_~~hi~~/twice~|1/~Ann~|2 count(*)=3,all_varchar=false,~Q4~_results/~id~/~12~/~14~ count(*)=3,all_varchar=false,city|~all~/~Q4~_results/1|~Rome~/2|~Oslo~ count(*)=2,null_padding=true,~Q4~_results/id|city/1|~Rome~ count(*)=2,all_varchar=false,~Q4~_results/id|city/1|~Rome~/#_a|b/2|~Oslo~ count(id)>1,all_varchar=false,~Q4~_results/#_all/~id~|~size~/~1~|~14~/#_a|b/~2~|~15~
+
+statement ok
+COPY (
+	SELECT encode(translate('{lines}', '/|_~', chr(10) || ', {quote}'))
+) TO '{TEST_DIR}/title.csv' (FORMAT BLOB);
+
+query I
+SELECT {result} FROM read_csv('{TEST_DIR}/title.csv', {option});
+----
+true
+
+endloop
+
+endloop
+
+# a quote that the user gives and a line break of another kind, which ^ stands for
+foreach option,lines quote='"',"Q4"_results/id|city/1|"Rome"/2|"Oslo" all_varchar=false,"Q4"_results/^/id|city/1|"Rome"/2|"Oslo"
+
+statement ok
+COPY (
+	SELECT encode(translate('{lines}', '/|_^', chr(10) || ', ' || chr(13)))
+) TO '{TEST_DIR}/title.csv' (FORMAT BLOB);
+
+statement error
+FROM read_csv('{TEST_DIR}/title.csv', {option});
+----
+It was not possible to automatically detect the CSV parsing dialect
+
+endloop
+
+# more rows than the sniffer reads at once
+statement ok
+COPY (
+	SELECT encode('"Q4" results' || chr(10) || 'id,city' ||
+		string_agg(concat(chr(10), i, ',"city ', i, '"'), '' ORDER BY i))
+	FROM range(3000) t(i)
+) TO '{TEST_DIR}/title.csv' (FORMAT BLOB);
+
+query III
+SELECT count(*), max(id), max(city) FROM read_csv('{TEST_DIR}/title.csv');
+----
+3000	2999	city 999
+
+# a last value that opens a quote and ends with an escape
+statement ok
+COPY (
+	SELECT encode('"Q4" results' || chr(10) || 'id,city' ||
+		string_agg(concat(chr(10), i, if(i = 40, ',"city''', ',city')), '' ORDER BY i))
+	FROM range(41) t(i)
+) TO '{TEST_DIR}/title.csv' (FORMAT BLOB);
+
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/title.csv');
+----
+41
+
+statement error
+FROM read_csv('{TEST_DIR}/title.csv', max_line_size = 8);
+----
+Maximum line size of 8 bytes exceeded
+
+# a quote that stays open below the title, in a file with several buffers
+statement ok
+COPY (
+	SELECT encode('"Q4" results' || chr(10) || 'id,city' ||
+		string_agg(concat(chr(10), i, if(i = 60, ',"city ', ',city '), i), '' ORDER BY i))
+	FROM range(200) t(i)
+) TO '{TEST_DIR}/title.csv' (FORMAT BLOB);
+
+query II
+SELECT count(*), max(id) FROM read_csv('{TEST_DIR}/title.csv', max_line_size = 1000, buffer_size = 2000);
+----
+200	199

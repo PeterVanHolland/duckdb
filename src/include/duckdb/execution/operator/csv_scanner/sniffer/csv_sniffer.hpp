@@ -40,6 +40,12 @@ struct CandidateStats {
 	idx_t prev_padding_count = 0;
 	//! Min number of ignored rows
 	idx_t min_ignored_rows = 0;
+	//! Number of rows from the header on in the best candidate
+	idx_t best_table_rows = 0;
+	//! Min number of rows from the header on that a candidate needs
+	idx_t min_table_rows = 0;
+	//! Candidates that cannot read a row because of a quote in it
+	vector<unique_ptr<ColumnCountScanner>> unreadable_candidates;
 };
 
 //! All the options that will be used to sniff the dialect of the CSV file
@@ -149,6 +155,8 @@ private:
 	//! 2. Analyzes if a dialect candidate is a good candidate to be considered, if so, it adds it to the candidates
 	void AnalyzeDialectCandidate(unique_ptr<ColumnCountScanner>, CandidateStats &stats,
 	                             vector<unique_ptr<ColumnCountScanner>> &successful_candidates);
+	//! Analyzes the candidates again that stop at a quote in a title
+	void AnalyzeCandidatesPastTitle(CandidateStats &stats);
 	//! 3. Refine Candidates over remaining chunks
 	void RefineCandidates();
 

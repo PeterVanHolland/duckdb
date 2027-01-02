@@ -14,6 +14,7 @@
 #include "duckdb/execution/operator/csv_scanner/string_value_scanner.hpp"
 #include "duckdb/execution/operator/csv_scanner/base_scanner.hpp"
 #include "duckdb/execution/operator/csv_scanner/skip_scanner.hpp"
+#include "duckdb/common/optional_idx.hpp"
 #include "duckdb/common/shared_ptr.hpp"
 
 namespace duckdb {
@@ -45,6 +46,8 @@ public:
 	vector<ColumnCount> column_counts;
 	idx_t current_column_count = 0;
 	bool error = false;
+	//! The row that the dialect cannot read
+	optional_idx unreadable_row;
 	idx_t result_position = 0;
 
 	idx_t cur_buffer_idx = 0;
@@ -88,6 +91,13 @@ public:
 	const SkippedLines skipped_lines;
 	//! Whether only a header in the first row makes this dialect better than the ones before it
 	bool needs_header = false;
+	//! A quote can be text in a title, which ends within this number of rows
+	static constexpr idx_t MAX_TITLE_ROWS = 32;
+	//! Number of rows up to the last one with a quote that is text
+	idx_t title_rows = 0;
+
+	//! Returns a scanner for the rows behind a title that the dialect cannot read
+	unique_ptr<ColumnCountScanner> ReadPastTitle() const;
 
 	//! Returns whether the chunk holds the quote, also as a mark in text
 	bool ChunkHoldsQuote() const;
