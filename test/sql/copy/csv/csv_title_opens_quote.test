@@ -1,0 +1,133 @@
+# name: test/sql/copy/csv/csv_title_opens_quote.test
+# description: A title that opens a quote which only a value of a later row closes does not hide the rows between them
+# group: [csv]
+
+foreach lines "Hits/id,inches/1,12"/2,14/3,15 "Hits/England/id,inches/1,12"/2,14/3,15 Charts/2026/"Hits/id,inches/1,12"/2,14/3,15 _"Hits/id,inches/1,12"/2,14/3,15
+
+statement ok
+COPY (SELECT encode(translate('{lines}', '/_', chr(10) || ' '))) TO '{TEST_DIR}/title.csv' (FORMAT BLOB);
+
+query II
+SELECT id, inches FROM read_csv('{TEST_DIR}/title.csv');
+----
+1	12"
+2	14
+3	15
+
+endloop
+
+# the quote ends in the first column, alone, in the last row or below a title with delimiters, or only a date has a type
+foreach lines "Hits/size,id/12",1/14,2/15,3 "Hits/name,id/Ann,1/12",2/Bob,3 "Hits/id,name/1,Ann/2,"/3,Bob "Hits/id;inches/1;12/2;14/3;15" "Hits,/id,inches/1,12"/2,14 "Hits/day,size/2026-07-20,12"/2026-07-21,x/2026-07-22,y
+
+statement ok
+COPY (SELECT encode(replace('{lines}', '/', chr(10)))) TO '{TEST_DIR}/title.csv' (FORMAT BLOB);
+
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/title.csv');
+----
+3
+
+endloop
+
+# these texts have line breaks and lines with delimiters
+foreach lines "Hits/1,2/total,2020"/3,4/5,6 "Hits/1,2/3,4"/5,"6"/7,8 "Hits/1,2/3,4"/5,_"6"/7,8 "Hits/1,2/3,4"/5,6/7,"/8,9/10," "Hits/1,2/3,"_/4,"text/5,6"/7,tail "Hits,1/2,3/4,5"/6,7/8,9 "Hits/1,x"/2,y/3,z "Hits/x,"/name,id/Ann,1/Bob,2 "Hits/x,y/z,w/Oslo",1/Rome,2 1,"Hits/2,3,4/5,6",7/8,x,9 "Hits/2020"/3/4 "Hits,1/2,3,4"/5,6/7,8
+
+statement ok
+COPY (SELECT encode(translate('{lines}', '/_', chr(10) || ' '))) TO '{TEST_DIR}/text.csv' (FORMAT BLOB);
+
+query II
+SELECT quote, (SELECT count(*) FROM read_csv('{TEST_DIR}/text.csv')) FROM sniff_csv('{TEST_DIR}/text.csv');
+----
+"	2
+
+endloop
+
+# the quote is given, or lines without all values are no errors
+foreach lines,option "Hits/1|/2"|name/3|x/4|y,quote='"' "Hits/1|2/3|4"/5|6/7|8,escape='"' "Hits/1|2"/3|4|5/6|7|8,null_padding=true "Hits|/Oslo|5"|1/Rome|2,ignore_errors=true
+
+statement ok
+COPY (SELECT encode(translate('{lines}', '/|', chr(10) || ','))) TO '{TEST_DIR}/text.csv' (FORMAT BLOB);
+
+query II
+SELECT quote, (SELECT count(*) FROM read_csv('{TEST_DIR}/text.csv', {option}))
+FROM sniff_csv('{TEST_DIR}/text.csv', {option});
+----
+"	2
+
+endloop
+
+# without a header the only value of a file is a row
+foreach lines,count "Hits/1|2/3|4",1 "Hits/1|12/2|14"/3|15,3
+
+statement ok
+COPY (SELECT encode(translate('{lines}', '/|', chr(10) || ','))) TO '{TEST_DIR}/value.csv' (FORMAT BLOB);
+
+query I
+SELECT count(*) = {count} FROM read_csv('{TEST_DIR}/value.csv', header = false);
+----
+true
+
+endloop
+
+# a file with only names below a text does not decide the columns of a list
+statement ok
+COPY (SELECT encode(replace('"Hits/1,2/3,4"/id,inches', '/', chr(10)))) TO '{TEST_DIR}/names.csv' (FORMAT BLOB);
+
+statement ok
+COPY (SELECT 1 AS id, 2 AS inches, 3 AS weeks) TO '{TEST_DIR}/weeks.csv';
+
+statement error
+FROM read_csv(['{TEST_DIR}/names.csv', '{TEST_DIR}/weeks.csv']);
+----
+Column with name: "weeks" is missing
+
+# the title starts with the second buffer
+statement ok
+COPY (
+	SELECT unnest([repeat('-', 63), '"Hits', 'id,inches', '1,12"', '2,14', '3,15'])
+) TO '{TEST_DIR}/buffer.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/buffer.csv', buffer_size = 64);
+----
+3
+
+# the sniffer does not reach the end of the quote
+statement ok
+COPY (
+	SELECT unnest(['"Hits', 'id,inches'] || [concat(i, ',', i % 20, if(i = 2900, '"', '')) for i in range(3000)])
+) TO '{TEST_DIR}/open.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+query III
+SELECT count(*), sum(id), count(*) FILTER (inches LIKE '%"') FROM read_csv('{TEST_DIR}/open.csv');
+----
+3000	4498500	1
+
+# two delimiters fit the first rows, only one of them fits all rows
+statement ok
+COPY (
+	SELECT unnest(['"Hits', '1|2,3,4|5'] ||
+		[concat('6|7', if(i = 1000, '"', ''), ',8,', i, if(i = 2900, '9', '|9')) for i in range(3000)])
+) TO '{TEST_DIR}/delimiters.csv' (HEADER false, QUOTE '', DELIMITER '#');
+
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/delimiters.csv');
+----
+3001
+
+# a title with an end leaves the quotes of later values alone
+foreach lines,row,value,size "Hits/England",2900,"14",2048 "Hits/1|2/3|4",2900,"14",20480 "Hits/1|2/3|4",2900,"1|5",20480 "Hits/1|2/3|4",2900,"1~5",20480 "Hits/1|2/3|4",2045,"1|5",2048
+
+statement ok
+COPY (
+	SELECT translate(concat('{lines}/', string_agg(line, '/' ORDER BY i)), '/|~', chr(10) || ',' || chr(13))
+	FROM (SELECT i, concat(i, '|', if(i = {row}, '{value}', '15')) AS line FROM range(3000) t(i))
+) TO '{TEST_DIR}/closed.csv' (HEADER false, QUOTE '', DELIMITER '|');
+
+query III
+SELECT count(*), sum(column0), count(*) FILTER (contains(column1::VARCHAR, '"'))
+FROM read_csv('{TEST_DIR}/closed.csv', sample_size = {size});
+----
+3000	4498500	0
+
+endloop
