@@ -483,8 +483,6 @@ CatalogPushdownResult RemoteBindAnalyzer::RewriteNode(InsertQueryNode &node) {
 	stays_local = result.reference_type == CatalogReferenceType::UNKNOWN_CATALOG_REFERENCE;
 	if (node.select_statement) {
 		RemoteBindAnalyzer select_analyzer(this);
-		// a list of values is only pushed down together with the target
-		select_analyzer.stays_local = stays_local && node.GetValuesList();
 		auto select_result = select_analyzer.Rewrite(*node.select_statement->node);
 		result = Merge(std::move(result), select_result);
 		if (select_result.reference_type == CatalogReferenceType::SINGLE_REMOTE_CATALOG) {

@@ -565,6 +565,16 @@ static const vector<ExpectedPushdown> EXPECTED_PUSHDOWN = {
          R"SQL(SELECT (tbl.i * 2) AS "(s.tbl.i * (1 + 1))" FROM tbl)SQL",
      },
      true},
+    {R"SQL(INSERT INTO local_tbl VALUES ((SELECT max(i) FROM s.tbl) + (1 + 1)), ((SELECT count(*) FROM s.tbl2)))SQL",
+     {
+         R"SQL(SELECT * FROM (VALUES (((SELECT max(i) FROM tbl) + 2)), ((SELECT count_star() FROM tbl2))) AS valueslist)SQL",
+     },
+     true},
+    {R"SQL(INSERT INTO local_tbl VALUES (s.main.remote_macro((SELECT 1))))SQL",
+     {
+         R"SQL(SELECT * FROM (VALUES (main.remote_macro((SELECT 1)))) AS valueslist)SQL",
+     },
+     true},
     {R"SQL(CREATE TABLE new_tbl AS SELECT s.tbl.i * (1 + 1) FROM s.tbl)SQL",
      {
          R"SQL(SELECT (tbl.i * 2) AS "(s.tbl.i * (1 + 1))" FROM tbl)SQL",
@@ -746,6 +756,7 @@ TEST_CASE("The binder pushes down remote statements", "[api]") {
 	REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers = 'remote_pushdown'"));
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE s.tbl AS SELECT range AS i FROM range(5)"));
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE s.tbl2 AS SELECT range AS i FROM range(5)"));
+	REQUIRE_NO_FAIL(con.Query("CREATE MACRO s.main.remote_macro(x) AS x + 1"));
 	REQUIRE_NO_FAIL(con.Query("CREATE VIEW local_view AS SELECT * FROM local_tbl"));
 	REQUIRE_NO_FAIL(con.Query("CREATE VIEW s.remote_view AS SELECT * FROM s.tbl"));
 	REQUIRE_NO_FAIL(con.Query("CREATE MACRO m(x) AS x + 1"));

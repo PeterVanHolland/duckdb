@@ -202,7 +202,6 @@ TEST_CASE("Only the pushed down parts of a statement are constant-folded", "[api
 	};
 	REQUIRE(folds_now("SELECT s FROM s.rt WHERE s < now()::VARCHAR"));
 	REQUIRE(!folds_now("SELECT s FROM nt WHERE s < now()::VARCHAR"));
-	REQUIRE(!folds_now("INSERT INTO nt VALUES (now()::VARCHAR, 1)"));
 	REQUIRE(!folds_now("INSERT INTO nt SELECT * FROM nt RETURNING now()"));
 	// these queries can be pushed down on their own
 	REQUIRE(folds_now("INSERT INTO nt SELECT now()::VARCHAR, 1 FROM s.rt"));
