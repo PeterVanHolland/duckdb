@@ -601,17 +601,42 @@ true
 
 endloop
 
-# the sample ends before the file, and single quotes would make one row shorter
+# a row that needs padding can have a delimiter between its quotes
 statement ok
 COPY (
-	SELECT CASE i WHEN 5 THEN '5,''t Hof,the boys''' ELSE i || ',Rome,Oslo' END FROM range(3000) t(i)
-) TO '{TEST_DIR}/apostrophe_padding.csv' (HEADER false, QUOTE '', DELIM '|');
+	SELECT unnest(['id,name,note', '1,''Bern, CH''', '2,''Oslo'',x', '3,''Rome'''])
+) TO '{TEST_DIR}/single_short.csv' (HEADER false, QUOTE '', DELIM '|');
 
-query I
-SELECT count(column2)
-FROM read_csv('{TEST_DIR}/apostrophe_padding.csv', header = false, null_padding = true, sample_size = 2048);
+query III
+SELECT id, name, note FROM read_csv('{TEST_DIR}/single_short.csv', null_padding = true);
 ----
-3000
+1	Bern, CH	NULL
+2	Oslo	x
+3	Rome	NULL
+
+# the same in the first row of a file
+statement ok
+COPY (
+	SELECT unnest(['1,''Bern, CH''', '2,''Oslo'',x'])
+) TO '{TEST_DIR}/single_short_first.csv' (HEADER false, QUOTE '', DELIM '|');
+
+query III
+SELECT * FROM read_csv('{TEST_DIR}/single_short_first.csv', null_padding = true, header = false);
+----
+1	Bern, CH	NULL
+2	Oslo	x
+
+# the sample ends before the file
+statement ok
+COPY (
+	SELECT CASE i WHEN 5 THEN '5,''Bern, CH''' ELSE i || ',Rome,Oslo' END FROM range(3000) t(i)
+) TO '{TEST_DIR}/single_short_late.csv' (HEADER false, QUOTE '', DELIM '|');
+
+query II
+SELECT count(column2), max(column1) FILTER (column0 = 5)
+FROM read_csv('{TEST_DIR}/single_short_late.csv', header = false, null_padding = true, sample_size = 2048);
+----
+2999	Bern, CH
 
 # the first line has another number of columns, so quoted values look like one column with errors
 statement ok

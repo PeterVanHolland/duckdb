@@ -249,10 +249,16 @@ static bool QuotesAreApostrophes(ColumnCountScanner &candidate, ColumnCountScann
 	auto &other_result = other.GetResult();
 	// A chunk with joined lines holds more of a large file than a chunk of the other candidate
 	const bool same_lines = other.FinishedFile() || result.quoted_new_lines == other_result.quoted_new_lines;
+	// Every row can miss columns with padding, also one with a delimiter between its quotes
+	const bool null_padding = candidate.GetStateMachine().options.null_padding.GetValue();
 	if (same_lines && result.uneven_rows != other_result.uneven_rows) {
-		return result.dirty_notes + result.uneven_rows > other_result.dirty_notes + other_result.uneven_rows;
+		const bool fewer_rows_fit =
+		    result.dirty_notes + result.uneven_rows > other_result.dirty_notes + other_result.uneven_rows;
+		if (!fewer_rows_fit || !null_padding) {
+			return fewer_rows_fit;
+		}
 	}
-	if (result.dirty_notes > other_result.dirty_notes) {
+	if (result.dirty_notes > other_result.dirty_notes && !null_padding) {
 		return true;
 	}
 	// The single quotes can also join lines that the other candidate reads as rows
