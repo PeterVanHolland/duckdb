@@ -271,7 +271,9 @@ idx_t StringValueResult::TextSizeBeforeComment() const {
 }
 
 bool StringValueResult::IsRowBeforeComment() const {
-	return IsValueBeforeComment(buffer_ptr + last_position.buffer_pos, TextSizeBeforeComment(), cur_col_id);
+	// an unterminated quote is an error of the row even if only spaces precede its comment
+	return current_errors.HasErrorType(UNTERMINATED_QUOTES) ||
+	       IsValueBeforeComment(buffer_ptr + last_position.buffer_pos, TextSizeBeforeComment(), cur_col_id);
 }
 
 bool StringValueResult::UnsetComment(StringValueResult &result, idx_t buffer_pos) {
@@ -1981,7 +1983,8 @@ void StringValueScanner::ProcessOverBufferValue() {
 	const bool empty_line = leading_empty_line && result.cur_col_id == 0 && !result.comment;
 	bool is_value = true;
 	if (result.comment && comment_in_value) {
-		is_value = IsValueBeforeComment(over_buffer_string.c_str(), over_buffer_string.size(), result.cur_col_id);
+		is_value = result.current_errors.HasErrorType(UNTERMINATED_QUOTES) ||
+		           IsValueBeforeComment(over_buffer_string.c_str(), over_buffer_string.size(), result.cur_col_id);
 		if (!is_value && !over_buffer_string.empty()) {
 			result.current_errors.Reset();
 			result.DiscardRow();
