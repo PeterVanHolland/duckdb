@@ -436,6 +436,8 @@ public:
 	                             bool escape_and_character = false);
 	static inline void SetComment(StringValueResult &result, idx_t buffer_pos);
 	static inline bool UnsetComment(StringValueResult &result, idx_t buffer_pos);
+	//! Ends the comment after the caller handles the row
+	static inline void EndComment(StringValueResult &result, idx_t buffer_pos);
 
 	inline idx_t HandleMultiDelimiter(const idx_t buffer_pos) const;
 
@@ -451,6 +453,8 @@ public:
 	//! Removes last added line, usually because we figured out later on that it's an ill-formed line
 	//! or that it does not fit our schema
 	void RemoveLastLine();
+	//! Forgets the values of a row that is not added
+	void DiscardRow();
 };
 
 struct ValidRowInfo {
@@ -560,9 +564,9 @@ private:
 	//! How the bytes before the start read on, false when that is not known
 	bool BytesBeforeStart(CSVBufferEnd &before_start) const;
 	//! From a given initial state, it skips until we reach the until_state, through a broken row when the initial
-	//! state is exact
+	//! state is exact, end_states receives the states behind the last byte it read
 	bool SkipUntilState(CSVState initial_state, CSVState until_state, CSVIterator &current_iterator, bool &quoted,
-	                    bool exact = false) const;
+	                    bool exact = false, optional_ptr<CSVStates> end_states = nullptr) const;
 	//! If the current row we found is valid
 	bool IsRowValid(CSVIterator &current_iterator) const;
 	ValidRowInfo TryRow(CSVState state, idx_t start_pos, idx_t end_pos, bool exact = false) const;
