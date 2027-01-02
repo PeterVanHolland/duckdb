@@ -35,6 +35,8 @@ struct SelectBindState {
 	unordered_map<ProjectionIndex, ProjectionIndex> collated_groups;
 	//! The select list entries that a GROUP BY term has taken over (select list index -> group index)
 	unordered_map<idx_t, ProjectionIndex> used_group_aliases;
+	//! The select list entries that are the bound value of a LIMIT or OFFSET
+	unordered_map<idx_t, unique_ptr<Expression>> limit_values;
 
 public:
 	void RegisterCaseGroup(const ParsedExpression &parsed, const Expression &bound, ProjectionIndex index);
