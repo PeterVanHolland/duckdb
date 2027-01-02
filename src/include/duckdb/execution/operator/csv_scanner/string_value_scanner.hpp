@@ -283,6 +283,9 @@ public:
 	//! (i.e., non-comment) line.
 	bool first_line_is_comment = false;
 
+	//! If a row over the maximum line size stands before the first row of the chunk
+	bool starts_over_line_size = false;
+
 	bool ignore_empty_values = true;
 
 	//! A lone quote toggles within the first two UTF-16 units of its line, the opencsv embedded quote window

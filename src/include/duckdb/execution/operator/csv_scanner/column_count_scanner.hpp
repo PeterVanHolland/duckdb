@@ -29,6 +29,10 @@ struct ColumnCount {
 	bool is_mid_comment = false;
 	//! Number of empty lines before this value
 	idx_t empty_lines = 0;
+	//! If the row is over the maximum line size and errors are ignored, the scan rejects it
+	bool is_over_line_size = false;
+	//! If a quoted value of the row holds a line break
+	bool has_quoted_line_break = false;
 };
 
 class ColumnCountResult : public ScannerResult {
@@ -48,6 +52,14 @@ public:
 
 	idx_t cur_buffer_idx = 0;
 	idx_t current_buffer_size = 0;
+	//! If a quoted value of the current row holds a line break
+	bool quoted_line_break = false;
+	//! If a row has a quoted value and no line break inside its quotes
+	bool has_single_line_quote = false;
+	//! If a row is over the maximum line size of a read that ignores errors
+	bool has_rejected_row = false;
+	//! If a row is neither over that size nor a comment line
+	bool has_kept_row = false;
 	//! How many rows fit a given column count
 	map<idx_t, idx_t> rows_per_column_count;
 	CSVErrorHandler &error_handler;
@@ -71,7 +83,7 @@ public:
 	//! Returns the column count
 	idx_t GetMostFrequentColumnCount() const;
 
-	inline void InternalAddRow();
+	inline void InternalAddRow(bool over_line_size);
 };
 
 //! Scanner that goes over the CSV and figures out how many columns each row has. Used for dialect sniffing

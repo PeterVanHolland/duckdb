@@ -469,14 +469,17 @@ void CSVSniffer::DetectTypes() {
 		auto candidate = candidate_cc->UpgradeToStringValueScanner();
 		SetUserDefinedDateTimeFormat(*candidate->state_machine);
 		// Parse chunk and read csv with info-candidate
-		auto &data_chunk = candidate->ParseChunk().ToChunk();
+		auto &parse_result = candidate->ParseChunk();
+		auto &data_chunk = parse_result.ToChunk();
 		if (candidate->error_handler->AnyErrors() && !candidate->error_handler->HasError(MAXIMUM_LINE_SIZE) &&
 		    !candidate->state_machine->options.ignore_errors.GetValue()) {
 			continue;
 		}
 		idx_t start_idx_detection = 0;
 		idx_t chunk_size = data_chunk.size();
-		if (chunk_size > 1 &&
+		// a rejected first row leaves no header to guess
+		const bool can_have_header = !parse_result.starts_over_line_size;
+		if (chunk_size > 1 && can_have_header &&
 		    (!options.dialect_options.header.IsSetByUser() ||
 		     (options.dialect_options.header.IsSetByUser() && options.dialect_options.header.GetValue()))) {
 			// This means we have more than one row, hence we can use the first row to detect if we have a header
@@ -529,6 +532,15 @@ void CSVSniffer::DetectTypes() {
 					} else {
 						best_header_row.push_back({});
 					}
+				}
+			}
+			if (!can_have_header) {
+				// generate names for a rejected explicit header
+				single_row_file = false;
+				if (options.dialect_options.header.GetValue()) {
+					best_header_row.assign(best_header_row.size(), HeaderValue());
+				} else {
+					best_header_row.clear();
 				}
 			}
 		}

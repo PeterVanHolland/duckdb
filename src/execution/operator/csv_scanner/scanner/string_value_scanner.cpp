@@ -995,6 +995,7 @@ bool StringValueResult::AddRowInternal(LinePosition line_end) {
 	current_line_position.end = line_end;
 	if (current_line_size > state_machine.options.maximum_line_size.GetValue()) {
 		current_errors.Insert(MAXIMUM_LINE_SIZE, 1, chunk_col_id, last_position, current_line_size);
+		starts_over_line_size = starts_over_line_size || number_of_rows == 0;
 	}
 	if (!state_machine.options.null_padding.GetValue()) {
 		for (idx_t col_idx = cur_col_id; col_idx < number_of_columns; col_idx++) {

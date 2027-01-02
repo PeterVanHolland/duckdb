@@ -1,0 +1,488 @@
+# name: test/sql/copy/csv/csv_sniffer_line_size_ignored_errors.test
+# description: With ignored errors a row over the maximum line size does not end the candidates of the sniffer
+# group: [csv]
+
+# five rows, a row of 203 bytes and one more row
+statement ok
+COPY (SELECT (repeat('a,b' || chr(10), 5) || repeat('x', 200) || ',y' || chr(10) || 'c,d' || chr(10))::BLOB)
+TO '{TEST_DIR}/long_row.csv' (FORMAT BLOB);
+
+query IIIII
+SELECT count(*), min(column0), max(column0), min(column1), max(column1)
+FROM read_csv('{TEST_DIR}/long_row.csv', max_line_size=100, header=false, ignore_errors=true);
+----
+6	a	c	b	d
+
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/long_row.csv', max_line_size=100, header=false, ignore_errors=true,
+    delim=',', quote='"', escape='"');
+----
+6
+
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/long_row.csv', max_line_size=100, header=false, ignore_errors=true,
+    columns={'a': 'VARCHAR', 'b': 'VARCHAR'});
+----
+6
+
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/long_row.csv', max_line_size=100, header=false, ignore_errors=true,
+    null_padding=true);
+----
+6
+
+# the row is recorded
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/long_row.csv', max_line_size=100, header=false, store_rejects=true);
+----
+6
+
+query IT
+SELECT line, error_type FROM reject_errors;
+----
+6	LINE SIZE OVER MAXIMUM
+
+statement ok
+DROP TABLE reject_errors;
+
+statement ok
+DROP TABLE reject_scans;
+
+# a strict read still fails
+statement error
+SELECT count(*) FROM read_csv('{TEST_DIR}/long_row.csv', max_line_size=100, header=false);
+----
+Maximum line size of 100 bytes exceeded
+
+# a later file of a list
+statement ok
+COPY (SELECT repeat('a,b' || chr(10), 6)::BLOB) TO '{TEST_DIR}/short_rows.csv' (FORMAT BLOB);
+
+query I
+SELECT count(*) FROM read_csv(['{TEST_DIR}/short_rows.csv', '{TEST_DIR}/long_row.csv'], max_line_size=100,
+    header=false, ignore_errors=true);
+----
+12
+
+# the row stands in a later chunk of the sample
+statement ok
+COPY (SELECT (repeat('a,b' || chr(10), 3000) || repeat('x', 200) || ',y' || chr(10) || 'c,d' || chr(10))::BLOB)
+TO '{TEST_DIR}/long_row_later_chunk.csv' (FORMAT BLOB);
+
+query I
+SELECT count(*)
+FROM read_csv('{TEST_DIR}/long_row_later_chunk.csv', max_line_size=100, header=false, ignore_errors=true);
+----
+3001
+
+# the row goes over a buffer end, 160 bytes of it stand in the first buffer
+statement ok
+COPY (SELECT (repeat('a,b' || chr(10), 60) || repeat('x', 200) || ',y' || chr(10) || 'c,d' || chr(10))::BLOB)
+TO '{TEST_DIR}/long_row_buffer_end.csv' (FORMAT BLOB);
+
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/long_row_buffer_end.csv', max_line_size=100, buffer_size=400,
+    header=false, ignore_errors=true);
+----
+61
+
+# a row in three buffers still ends the candidates, a quote that never closes is followed for two buffers
+statement ok
+COPY (SELECT (repeat('a,b' || chr(10), 60) || repeat('x', 1000) || ',y' || chr(10) || 'c,d' || chr(10))::BLOB)
+TO '{TEST_DIR}/long_row_three_buffers.csv' (FORMAT BLOB);
+
+statement error
+SELECT count(*) FROM read_csv('{TEST_DIR}/long_row_three_buffers.csv', max_line_size=100, buffer_size=400,
+    header=false, ignore_errors=true);
+----
+Maximum line size of 100 bytes exceeded
+
+# a quoted value over the line size whose lines look like rows, the file keeps its quote
+statement ok
+COPY (SELECT (repeat('"a","b"' || chr(10), 5) || '"' || repeat('abcd' || chr(10), 60) || 'x","y"' || chr(10) ||
+    '"c","d"' || chr(10))::BLOB) TO '{TEST_DIR}/long_quoted.csv' (FORMAT BLOB);
+
+statement ok
+COPY (SELECT (repeat('"a","b"' || chr(10), 5) || '"' || repeat('ab,cd' || chr(10), 60) || 'x","y"' || chr(10) ||
+    '"c","d"' || chr(10))::BLOB) TO '{TEST_DIR}/long_quoted_commas.csv' (FORMAT BLOB);
+
+foreach file long_quoted long_quoted_commas
+
+query IIIII
+SELECT count(*), min(column0), max(column0), min(column1), max(column1)
+FROM read_csv('{TEST_DIR}/{file}.csv', max_line_size=100, header=false, ignore_errors=true);
+----
+6	a	c	b	d
+
+query T
+SELECT Quote FROM sniff_csv('{TEST_DIR}/{file}.csv', max_line_size=100, ignore_errors=true);
+----
+"
+
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/{file}.csv', max_line_size=100, header=false, store_rejects=true);
+----
+6
+
+query IT
+SELECT line, error_type FROM reject_errors;
+----
+6	LINE SIZE OVER MAXIMUM
+
+statement ok
+DROP TABLE reject_errors;
+
+statement ok
+DROP TABLE reject_scans;
+
+endloop
+
+# two apostrophes that pair over the line size are no quotes, no row that is kept has a quoted value
+statement ok
+COPY (SELECT (repeat('a,b' || chr(10), 3) || 'a,''b' || chr(10) || repeat('b,c' || chr(10), 40) || 'x,c''' ||
+    chr(10) || repeat('a,b' || chr(10), 3))::BLOB) TO '{TEST_DIR}/apostrophes.csv' (FORMAT BLOB);
+
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/apostrophes.csv', max_line_size=100, header=false, ignore_errors=true);
+----
+48
+
+# a quote closes within its line, the pair over the line size has one column too many
+statement ok
+COPY (SELECT (repeat('a,b' || chr(10), 3) || '''q'',b' || chr(10) || 'a,''b' || chr(10) ||
+    repeat('b,c' || chr(10), 40) || 'c'',d' || chr(10) || repeat('a,b' || chr(10), 3))::BLOB)
+TO '{TEST_DIR}/apostrophes_columns.csv' (FORMAT BLOB);
+
+query IT
+SELECT count(*), min(column0)
+FROM read_csv('{TEST_DIR}/apostrophes_columns.csv', max_line_size=100, header=false, ignore_errors=true);
+----
+49	'q'
+
+# the first line is over the line size, the line behind it is no header
+statement ok
+COPY (SELECT (repeat('x', 200) || ',7' || chr(10) || 'name,num' || chr(10) || repeat('a,1' || chr(10), 5))::BLOB)
+TO '{TEST_DIR}/long_first.csv' (FORMAT BLOB);
+
+query ITT
+SELECT count(*), min(column0), max(column0)
+FROM read_csv('{TEST_DIR}/long_first.csv', max_line_size=100, ignore_errors=true);
+----
+6	a	name
+
+# the header of the user is that first line
+query IT
+SELECT count(*), max(column0)
+FROM read_csv('{TEST_DIR}/long_first.csv', max_line_size=100, header=true, ignore_errors=true);
+----
+6	name
+
+query T
+SELECT HasHeader
+FROM sniff_csv('{TEST_DIR}/long_first.csv', max_line_size=100, header=true, ignore_errors=true);
+----
+true
+
+query T
+SELECT HasHeader FROM sniff_csv('{TEST_DIR}/long_first.csv', max_line_size=100, ignore_errors=true);
+----
+false
+
+# the header of the user and one row
+statement ok
+COPY (SELECT (repeat('x', 200) || ',y' || chr(10) || 'a,1' || chr(10))::BLOB)
+TO '{TEST_DIR}/long_header_one_row.csv' (FORMAT BLOB);
+
+query ITI
+SELECT count(*), max(column0), sum(column1)
+FROM read_csv('{TEST_DIR}/long_header_one_row.csv', max_line_size=100, header=true, ignore_errors=true);
+----
+1	a	1
+
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/long_first.csv', max_line_size=100, header=false, store_rejects=true);
+----
+6
+
+query IT
+SELECT line, error_type FROM reject_errors;
+----
+1	LINE SIZE OVER MAXIMUM
+
+statement ok
+DROP TABLE reject_errors;
+
+statement ok
+DROP TABLE reject_scans;
+
+# the scan keeps a first row of exactly the line size, it gives the columns
+statement ok
+COPY (SELECT ('a,b' || chr(10))::BLOB) TO '{TEST_DIR}/row_at_line_size.csv' (FORMAT BLOB);
+
+query ITT
+SELECT count(*), min(column0), min(column1)
+FROM read_csv('{TEST_DIR}/row_at_line_size.csv', max_line_size=3, header=false, ignore_errors=true);
+----
+1	a	b
+
+# behind an empty line the scan rejects a row of exactly the line size, it does not set the columns
+statement ok
+COPY (SELECT (chr(10) || 'a,b,c' || chr(10) || 'x,y' || chr(10) || 'z,w' || chr(10))::BLOB)
+TO '{TEST_DIR}/empty_line_row_at_line_size.csv' (FORMAT BLOB);
+
+query ITT
+SELECT count(*), min(column0), max(column1) FROM read_csv('{TEST_DIR}/empty_line_row_at_line_size.csv',
+    max_line_size=5, header=false, ignore_errors=true, null_padding=true);
+----
+2	x	y
+
+# a first row of exactly the line size is kept by the scan and is the header
+statement ok
+COPY (SELECT ('name,num' || chr(10) || 'x,1' || chr(10) || 'y,2' || chr(10))::BLOB)
+TO '{TEST_DIR}/header_at_line_size.csv' (FORMAT BLOB);
+
+query ITI
+SELECT count(*), max(name), sum(num)
+FROM read_csv('{TEST_DIR}/header_at_line_size.csv', max_line_size=8, ignore_errors=true);
+----
+2	y	3
+
+# the row stands behind the header
+statement ok
+COPY (SELECT ('name,num' || chr(10) || repeat('x', 200) || ',7' || chr(10) || repeat('a,1' || chr(10), 5))::BLOB)
+TO '{TEST_DIR}/long_second.csv' (FORMAT BLOB);
+
+query ITI
+SELECT count(*), max(name), sum(num)
+FROM read_csv('{TEST_DIR}/long_second.csv', max_line_size=100, ignore_errors=true);
+----
+5	a	5
+
+# rows over the line size do not set the column count
+statement ok
+COPY (SELECT (repeat('x', 200) || ',1,2,3,4' || chr(10) || repeat('a,b' || chr(10), 5))::BLOB)
+TO '{TEST_DIR}/long_wide_first.csv' (FORMAT BLOB);
+
+foreach null_padding true false
+
+query I
+SELECT count(*) FROM (DESCRIBE SELECT * FROM read_csv('{TEST_DIR}/long_wide_first.csv', max_line_size=100,
+    header=false, ignore_errors=true, null_padding={null_padding}));
+----
+2
+
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/long_wide_first.csv', max_line_size=100, header=false,
+    ignore_errors=true, null_padding={null_padding});
+----
+5
+
+endloop
+
+# the last row has no line break and as many columns as the first row
+statement ok
+COPY (SELECT (repeat('x', 200) || ',1,2,3,4' || chr(10) || repeat('a,b' || chr(10), 5) || repeat('y', 200) ||
+    ',1,2,3,4')::BLOB) TO '{TEST_DIR}/long_first_last.csv' (FORMAT BLOB);
+
+query ITT
+SELECT count(*), min(column0), max(column1)
+FROM read_csv('{TEST_DIR}/long_first_last.csv', max_line_size=100, header=false, ignore_errors=true);
+----
+5	a	b
+
+# the last row is a quoted value with lines that look like rows and has no line break
+statement ok
+COPY (SELECT (repeat('a,b' || chr(10), 5) || '"' || repeat('ab,cd' || chr(10), 60) || 'x",y')::BLOB)
+TO '{TEST_DIR}/long_quoted_last.csv' (FORMAT BLOB);
+
+query ITT
+SELECT count(*), min(column0), max(column1)
+FROM read_csv('{TEST_DIR}/long_quoted_last.csv', max_line_size=100, header=false, ignore_errors=true);
+----
+5	a	b
+
+# the row is the first one behind the lines that the user skips
+statement ok
+COPY (SELECT ('note' || chr(10) || repeat('x', 200) || ',1,2,3,4' || chr(10) || repeat('a,b' || chr(10), 5))::BLOB)
+TO '{TEST_DIR}/long_wide_skip.csv' (FORMAT BLOB);
+
+query ITT
+SELECT count(*), min(column0), max(column1) FROM read_csv('{TEST_DIR}/long_wide_skip.csv', max_line_size=100,
+    header=false, ignore_errors=true, null_padding=true, skip=1);
+----
+5	a	b
+
+# every row is over the line size
+statement ok
+COPY (SELECT repeat(repeat('x', 200) || ',y' || chr(10), 5)::BLOB) TO '{TEST_DIR}/long_rows_only.csv' (FORMAT BLOB);
+
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/long_rows_only.csv', max_line_size=100, header=false, ignore_errors=true);
+----
+0
+
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/long_rows_only.csv', max_line_size=100, header=false, ignore_errors=true,
+    null_padding=true, columns={'a': 'VARCHAR', 'b': 'VARCHAR'});
+----
+0
+
+# the columns of the user, the rows have one value more
+statement ok
+COPY (SELECT repeat(repeat('x', 200) || ',y,z' || chr(10), 2)::BLOB) TO '{TEST_DIR}/long_rows_wide.csv' (FORMAT BLOB);
+
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/long_rows_wide.csv', max_line_size=100, header=false, ignore_errors=true,
+    columns={'a': 'VARCHAR', 'b': 'VARCHAR'});
+----
+0
+
+# one row without a line break
+statement ok
+COPY (SELECT (repeat('x', 200) || ',y')::BLOB) TO '{TEST_DIR}/long_row_only.csv' (FORMAT BLOB);
+
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/long_row_only.csv', max_line_size=100, header=false, ignore_errors=true,
+    columns={'a': 'VARCHAR', 'b': 'VARCHAR'});
+----
+0
+
+# every row of the first chunk is over the line size and rows follow, nothing gives their columns
+statement ok
+COPY (SELECT (repeat(repeat('x', 200) || ',y' || chr(10), 2100) || repeat('a,b' || chr(10), 5))::BLOB)
+TO '{TEST_DIR}/long_rows_chunk.csv' (FORMAT BLOB);
+
+statement error
+SELECT count(*) FROM read_csv('{TEST_DIR}/long_rows_chunk.csv', max_line_size=100, header=false, ignore_errors=true);
+----
+Maximum line size of 100 bytes exceeded
+
+# a comment line has as many columns as the first row, the rows that are kept have more
+statement ok
+COPY (SELECT (repeat('x', 200) || chr(10) || '# note' || chr(10) || repeat('a,b' || chr(10), 5))::BLOB)
+TO '{TEST_DIR}/long_first_comment.csv' (FORMAT BLOB);
+
+query ITT
+SELECT count(*), min(column0), max(column1) FROM read_csv('{TEST_DIR}/long_first_comment.csv', max_line_size=100,
+    header=false, delim=',', comment='#', ignore_errors=true);
+----
+5	a	b
+
+# rows that end with a delimiter stand behind a comment line and around the row
+statement ok
+COPY (SELECT ('# note' || chr(10) || 'a,' || chr(10) || repeat('x', 200) || ',y' || chr(10) || 'b,' || chr(10))::BLOB)
+TO '{TEST_DIR}/long_row_comment_trailing.csv' (FORMAT BLOB);
+
+query ITT
+SELECT count(*), min(column0), max(column0) FROM read_csv('{TEST_DIR}/long_row_comment_trailing.csv',
+    max_line_size=100, header=false, delim=',', comment='#', ignore_errors=true);
+----
+2	a	b
+
+# a comment line over the line size is no first row, a later row with one value does not give it a say
+statement ok
+COPY (SELECT ('#' || repeat('c', 300) || chr(10) || repeat('a,b' || chr(10), 5) || 'x' || chr(10))::BLOB)
+TO '{TEST_DIR}/long_comment_first.csv' (FORMAT BLOB);
+
+query ITT
+SELECT count(*), min(column0), max(column1) FROM read_csv('{TEST_DIR}/long_comment_first.csv', max_line_size=100,
+    header=false, delim=',', comment='#', ignore_errors=true);
+----
+5	a	b
+
+# a comment line and rows over the line size only
+statement ok
+COPY (SELECT ('# note' || chr(10) || repeat(repeat('x', 200) || ',y' || chr(10), 5))::BLOB)
+TO '{TEST_DIR}/long_rows_comment.csv' (FORMAT BLOB);
+
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/long_rows_comment.csv', max_line_size=100, header=false, comment='#',
+    ignore_errors=true, columns={'a': 'VARCHAR', 'b': 'VARCHAR'});
+----
+0
+
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/long_rows_comment.csv', max_line_size=100, header=false, comment='#',
+    ignore_errors=true, null_padding=true);
+----
+0
+
+# a comment line has no size, as in the scan
+statement ok
+COPY (SELECT (repeat('a,b' || chr(10), 5) || '#' || repeat('c', 300) || chr(10) || 'c,d' || chr(10))::BLOB)
+TO '{TEST_DIR}/long_comment.csv' (FORMAT BLOB);
+
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/long_comment.csv', max_line_size=100, header=false, comment='#',
+    ignore_errors=true);
+----
+6
+
+# a comment line in front of the header
+statement ok
+COPY (SELECT ('#' || repeat('c', 300) || chr(10) || 'name,num' || chr(10) || repeat('a,1' || chr(10), 5))::BLOB)
+TO '{TEST_DIR}/long_comment_header.csv' (FORMAT BLOB);
+
+query ITI
+SELECT count(*), max(name), sum(num)
+FROM read_csv('{TEST_DIR}/long_comment_header.csv', max_line_size=100, comment='#', ignore_errors=true);
+----
+5	a	5
+
+# the first value of the line behind the first line is no number, the types follow it
+statement ok
+COPY (SELECT (repeat('x', 200) || ',7' || chr(10) || 'b,x' || chr(10) || repeat('a,1' || chr(10), 5))::BLOB)
+TO '{TEST_DIR}/long_first_types.csv' (FORMAT BLOB);
+
+query ITT
+SELECT count(*), min(column1), max(column1)
+FROM read_csv('{TEST_DIR}/long_first_types.csv', max_line_size=100, ignore_errors=true);
+----
+6	1	x
+
+# like any first row the row gives the columns when a row that is kept has as many
+statement ok
+COPY (SELECT (repeat('x', 200) || ',y,z' || chr(10) || repeat('a,b' || chr(10), 5) ||
+    repeat('a,b,c' || chr(10), 2))::BLOB) TO '{TEST_DIR}/long_first_columns.csv' (FORMAT BLOB);
+
+query ITT
+SELECT count(*), min(column0), max(column2)
+FROM read_csv('{TEST_DIR}/long_first_columns.csv', max_line_size=100, header=false, ignore_errors=true);
+----
+2	a	c
+
+# with null padding the widest row sets the columns
+query ITT
+SELECT count(*), min(column0), max(column2) FROM read_csv('{TEST_DIR}/long_first_columns.csv', max_line_size=100,
+    header=false, ignore_errors=true, null_padding=true);
+----
+7	a	c
+
+# the columns of the user go first
+query ITT
+SELECT count(*), min(a), max(b) FROM read_csv('{TEST_DIR}/long_first_columns.csv', max_line_size=100, header=false,
+    ignore_errors=true, columns={'a': 'VARCHAR', 'b': 'VARCHAR'});
+----
+5	a	b
+
+# the rows over the line size are the most frequent ones
+statement ok
+COPY (SELECT (repeat('a,b' || chr(10), 2) || repeat(repeat('x', 200) || ',y,z' || chr(10), 3))::BLOB)
+TO '{TEST_DIR}/long_rows_most.csv' (FORMAT BLOB);
+
+query ITT
+SELECT count(*), min(column0), max(column1)
+FROM read_csv('{TEST_DIR}/long_rows_most.csv', max_line_size=100, header=false, ignore_errors=true);
+----
+2	a	b
+
+# the rows that are kept end with a delimiter
+statement ok
+COPY (SELECT (repeat('a|b|' || chr(10), 5) || repeat('x', 200) || '|y' || chr(10) || 'c|d|' || chr(10))::BLOB)
+TO '{TEST_DIR}/long_row_trailing.csv' (FORMAT BLOB);
+
+query ITT
+SELECT count(*), min(a), max(b) FROM read_csv('{TEST_DIR}/long_row_trailing.csv', max_line_size=100, header=false,
+    ignore_errors=true, columns={'a': 'VARCHAR', 'b': 'VARCHAR'});
+----
+6	a	d
