@@ -1,0 +1,66 @@
+# name: test/sql/copy/csv/rejects/csv_rejects_unquoted_value_range_end.test
+# description: Text behind a closing quote around the end of a scan range is reported with its own line
+# group: [rejects]
+
+require skip_reload
+
+# scan ranges of 1024 bytes, line 170 starts at byte 1018 to 1025, a second bad line follows on line 400
+loop pad 4 12
+
+statement ok
+COPY (SELECT ('12,45' || repeat('6', {pad}) || chr(10) || repeat('12,45' || chr(10), 168) || '"a"x,2' || chr(10) ||
+	repeat('67,89' || chr(10), 229) || '"b"y,3' || chr(10) || repeat('67,89' || chr(10), 70))::BLOB)
+TO '{TEST_DIR}/unquoted_range_end.csv' (FORMAT BLOB);
+
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/unquoted_range_end.csv', auto_detect = false, header = false,
+	new_line = '\n', quote = '"', escape = '"', columns = {'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size = 4096,
+	max_line_size = 64, store_rejects = true);
+----
+468
+
+query IIIIII
+SELECT line, line_byte_position - {pad}, byte_position - {pad}, column_idx, error_type, csv_line
+FROM reject_errors ORDER BY line;
+----
+170	1015	1015	1	UNQUOTED VALUE	"a"x,2
+400	2396	2396	1	UNQUOTED VALUE	"b"y,3
+
+statement ok
+DROP TABLE reject_scans;
+
+statement ok
+DROP TABLE reject_errors;
+
+endloop
+
+# the bad value is the second column, its text behind the closing quote starts the second range
+statement ok
+COPY (SELECT ('12,4566666' || chr(10) || repeat('12,45' || chr(10), 168) || '1,"a"x' || chr(10) ||
+	repeat('67,89' || chr(10), 300))::BLOB) TO '{TEST_DIR}/unquoted_range_end.csv' (FORMAT BLOB);
+
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/unquoted_range_end.csv', auto_detect = false, header = false,
+	new_line = '\n', quote = '"', escape = '"', columns = {'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size = 4096,
+	max_line_size = 64, store_rejects = true);
+----
+469
+
+query IIIIII
+SELECT line, line_byte_position, byte_position, column_idx, error_type, csv_line FROM reject_errors;
+----
+170	1020	1022	2	UNQUOTED VALUE	1,"a"x
+
+statement ok
+DROP TABLE reject_scans;
+
+statement ok
+DROP TABLE reject_errors;
+
+# without the rejects table the error names the line
+statement error
+SELECT count(*) FROM read_csv('{TEST_DIR}/unquoted_range_end.csv', auto_detect = false, header = false,
+	new_line = '\n', quote = '"', escape = '"', columns = {'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size = 4096,
+	max_line_size = 64);
+----
+Original Line: 1,"a"x
