@@ -206,6 +206,12 @@ unique_ptr<StringValueScanner> ColumnCountScanner::UpgradeToStringValueScanner()
 	                                     result_size);
 }
 
+bool ColumnCountScanner::OpenQuoteHidesRows(const idx_t num_cols) const {
+	// Counting the columns misses an open quote if the last character is an escape
+	return states.IsState(CSVState::ESCAPE) && !state_machine->state_machine_options.LineRecords() && num_cols == 1 &&
+	       result.quoted_values == 1 && result.quoted_new_lines >= result.result_position;
+}
+
 ColumnCountResult &ColumnCountScanner::ParseChunk() {
 	result.result_position = 0;
 	column_count = 1;

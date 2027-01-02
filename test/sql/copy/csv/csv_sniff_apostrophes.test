@@ -633,3 +633,116 @@ query I
 SELECT count(*) FROM read_csv('{TEST_DIR}/single_empty.csv', quote = '''');
 ----
 0
+
+# a double quote in the title that never closes does not hide the rows if the file ends with an apostrophe
+statement ok
+COPY (
+	SELECT E'"Hits of 1990\nid,name\n1,''Ann''\n2,''Lee, Bob'''::BLOB
+) TO '{TEST_DIR}/single_title.csv' (FORMAT BLOB);
+
+query II
+SELECT id, name FROM '{TEST_DIR}/single_title.csv';
+----
+1	Ann
+2	Lee, Bob
+
+query II
+SELECT id, name FROM read_csv('{TEST_DIR}/single_title.csv', escape = '''');
+----
+1	Ann
+2	Lee, Bob
+
+# the same above one column
+statement ok
+COPY (
+	SELECT E'"Hits, 1990\nname\n''Ann''\n''Lee, Bob'''::BLOB
+) TO '{TEST_DIR}/single_title_list.csv' (FORMAT BLOB);
+
+query I
+SELECT column0 FROM read_csv('{TEST_DIR}/single_title_list.csv', header = false, escape = '''');
+----
+"Hits, 1990
+name
+Ann
+Lee, Bob
+
+# a file can be one open value if the options allow it
+statement ok
+COPY (SELECT encode(E'"one\rtwo\\",three\\')) TO '{TEST_DIR}/single_open_file.csv' (FORMAT BLOB);
+
+query I
+SELECT length(column0)
+FROM read_csv('{TEST_DIR}/single_open_file.csv', header = false, quote = '"', unterminated_quote = 'value');
+----
+14
+
+query I
+SELECT column0
+FROM read_csv('{TEST_DIR}/single_open_file.csv',
+	header = false, new_line = '\n', unterminated_quote = 'null_at_line_end');
+----
+NULL
+
+# no other dialect reads a file with this line break
+statement ok
+COPY (SELECT E'"one\rtwo'''::BLOB) TO '{TEST_DIR}/single_open_line.csv' (FORMAT BLOB);
+
+query I
+SELECT length(column0)
+FROM read_csv('{TEST_DIR}/single_open_line.csv', header = false, new_line = '\n', unterminated_quote = 'value');
+----
+7
+
+statement ok
+COPY (
+	SELECT E'"Hits of 1990\nid,name\n1,Ann\n2,the boys'''::BLOB
+) TO '{TEST_DIR}/single_title_text.csv' (FORMAT BLOB);
+
+query II
+SELECT id, name FROM '{TEST_DIR}/single_title_text.csv';
+----
+1	Ann
+2	the boys'
+
+# below rows with a delimiter it is not in a title
+statement ok
+COPY (
+	SELECT E'id,name\n1,''t Hof\n2,"open\n3,Bob\n4,Cid\n5,the boys'''::BLOB
+) TO '{TEST_DIR}/single_open_row.csv' (FORMAT BLOB);
+
+query II
+FROM read_csv('{TEST_DIR}/single_open_row.csv', ignore_errors = true);
+----
+1	't Hof
+
+# one in the last row stays an error, other dialects lose the rows above it
+statement ok
+COPY (
+	SELECT E'name\nAnn\nBob\n"Lee, Cid'''::BLOB
+) TO '{TEST_DIR}/single_open_last.csv' (FORMAT BLOB);
+
+statement error
+FROM '{TEST_DIR}/single_open_last.csv';
+----
+<REGEX>:.*Error when sniffing file.*
+
+# earlier values with double quotes show the right dialect
+statement ok
+COPY (
+	SELECT E'"a, b"\n"c\nd\ne\nf"\n"open'''::BLOB
+) TO '{TEST_DIR}/single_open_list.csv' (FORMAT BLOB);
+
+query I
+SELECT length(column0) FROM read_csv('{TEST_DIR}/single_open_list.csv', header = false, ignore_errors = true);
+----
+4
+7
+
+# one value of many lines that is closed
+statement ok
+COPY (SELECT E'"one\ntwo\nthree"'::BLOB) TO '{TEST_DIR}/single_closed.csv' (FORMAT BLOB);
+
+query I
+SELECT length(column0) FROM read_csv('{TEST_DIR}/single_closed.csv', header = false);
+----
+13

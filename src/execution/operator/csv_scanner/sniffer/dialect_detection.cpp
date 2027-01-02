@@ -362,21 +362,27 @@ void CSVSniffer::AnalyzeDialectCandidate(unique_ptr<ColumnCountScanner> scanner,
 	// Calculate the total number of consistent rows after adding padding.
 	consistent_rows += padding_count;
 
+	const bool quote_set_by_user = options.dialect_options.state_machine_options.quote.IsSetByUser();
+	if (!successful_candidates.empty() && !quote_set_by_user && scanner->OpenQuoteHidesRows(num_cols)) {
+		// A quote in the title that never closes says nothing about the quotes of the rows
+		return;
+	}
+
 	// Whether there are more values (rows) available that are consistent, exceeding the current best.
 	const bool more_values = consistent_rows > stats.best_consistent_rows && num_cols >= max_columns_found;
 
 	sniffed_column_counts.dirty_notes = dirty_notes;
 	sniffed_column_counts.uneven_rows = padding_count + ignored_rows;
-	const bool adds_single_quotes =
-	    !successful_candidates.empty() && AddsSingleQuotes(*scanner, *successful_candidates.front());
+	const bool compare_quotes =
+	    !successful_candidates.empty() && !successful_candidates.front()->OpenQuoteHidesRows(max_columns_found);
+	const bool adds_single_quotes = compare_quotes && AddsSingleQuotes(*scanner, *successful_candidates.front());
 	bool apostrophes = false;
 	if (adds_single_quotes) {
 		// The best candidate can also keep values in its own quotes together that this one splits
 		auto &best = *successful_candidates.front();
 		apostrophes =
 		    (best.ever_quoted && num_cols > max_columns_found) || QuotesAreApostrophes(*scanner, best, num_cols);
-	} else if (!successful_candidates.empty() && HasSingleQuotes(*scanner) && num_cols == 1 &&
-	           sniffed_column_counts.uneven_rows == 0) {
+	} else if (compare_quotes && HasSingleQuotes(*scanner) && num_cols == 1 && sniffed_column_counts.uneven_rows == 0) {
 		// If the file has one column with quotes, then the candidate with the same delimiter finds it
 		apostrophes = !HasSingleQuotes(*successful_candidates.front());
 	}

@@ -116,6 +116,9 @@ public:
 
 	unique_ptr<StringValueScanner> UpgradeToStringValueScanner();
 
+	//! If a file with one column ends inside its only quoted value and that one holds most of the lines
+	bool OpenQuoteHidesRows(idx_t num_cols) const;
+
 private:
 	void Initialize() override;
 
