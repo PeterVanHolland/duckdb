@@ -247,12 +247,22 @@ void CSVSniffer::AnalyzeDialectCandidate(unique_ptr<ColumnCountScanner> scanner,
 	}
 	all_fail_max_line_size = false;
 	idx_t consistent_rows = 0;
-	idx_t num_cols = sniffed_column_counts.result_position == 0 ? 1 : sniffed_column_counts[0].number_of_columns;
+	idx_t first_row = 0;
+	while (first_row + 1 < sniffed_column_counts.result_position &&
+	       sniffed_column_counts[first_row].is_over_line_size) {
+		first_row++;
+	}
+	idx_t num_cols =
+	    sniffed_column_counts.result_position == 0 ? 1 : sniffed_column_counts[first_row].number_of_columns;
 	const bool ignore_errors = options.ignore_errors.GetValue();
 	// If we are ignoring errors and not null_padding, we pick the most frequent number of columns as the right one
 	const bool use_most_frequent_columns = ignore_errors && !options.null_padding.GetValue();
 	if (use_most_frequent_columns) {
 		num_cols = sniffed_column_counts.GetMostFrequentColumnCount();
+	}
+	if (sniffed_column_counts.has_rejected_row && !sniffed_column_counts.has_kept_row) {
+		// no row is kept for sure, the scan measures its first row without the line break
+		num_cols = set_columns.IsSet() ? set_columns.Size() : sniffed_column_counts[0].number_of_columns;
 	}
 	idx_t padding_count = 0;
 	idx_t comment_rows = 0;
@@ -268,8 +278,43 @@ void CSVSniffer::AnalyzeDialectCandidate(unique_ptr<ColumnCountScanner> scanner,
 		// Not acceptable
 		return;
 	}
-	idx_t header_idx = 0;
+	idx_t header_idx = first_row;
+	bool counted_row = false;
+	idx_t leading_rejected = 0;
+	idx_t start_row = 0;
+	idx_t start_empty_lines = 0;
+	idx_t start_comment_rows = 0;
 	for (idx_t row = 0; row < sniffed_column_counts.result_position; row++) {
+		if (sniffed_column_counts[row].is_over_line_size) {
+			const idx_t row_cols = sniffed_column_counts[row].number_of_columns;
+			if (first_valid || counted_row) {
+				consistent_rows++;
+			} else {
+				if (leading_rejected == 0) {
+					start_row = row;
+					start_empty_lines = sniffed_column_counts[row].empty_lines;
+					start_comment_rows = comment_rows;
+					// a rejected first row still sets the column count when a kept row shares it
+					for (idx_t kept = row + 1; kept < sniffed_column_counts.result_position && !first_valid; kept++) {
+						auto &kept_row = sniffed_column_counts[kept];
+						if (use_most_frequent_columns && !set_columns.IsSet() && !kept_row.is_over_line_size &&
+						    !kept_row.is_comment && kept_row.number_of_columns == row_cols) {
+							num_cols = row_cols;
+							first_valid = true;
+						}
+					}
+				}
+				leading_rejected++;
+			}
+			// a quoted value with line breaks is trusted only if some quoted value closes within its line
+			const bool quote_in_doubt =
+			    sniffed_column_counts[row].has_quoted_line_break && !sniffed_column_counts.has_single_line_quote;
+			if (row_cols != num_cols || quote_in_doubt) {
+				ignored_rows++;
+			}
+			continue;
+		}
+		counted_row = counted_row || !sniffed_column_counts[row].is_comment;
 		if (set_columns.IsCandidateUnacceptable(sniffed_column_counts[row].number_of_columns,
 		                                        options.null_padding.GetValue(), ignore_errors,
 		                                        sniffed_column_counts[row].last_value_always_empty)) {
@@ -322,6 +367,14 @@ void CSVSniffer::AnalyzeDialectCandidate(unique_ptr<ColumnCountScanner> scanner,
 			// we are missing some columns, we can parse this as long as we add padding
 			padding_count++;
 		}
+	}
+	if (leading_rejected > 0 && (use_most_frequent_columns || !first_valid)) {
+		// the data starts at the first rejected row, so skip_rows keeps it for the scan
+		sniffed_column_counts.state_machine.dialect_options.rows_until_header = start_row;
+		dirty_notes = start_row + start_empty_lines;
+		empty_lines = start_empty_lines;
+		dirty_notes_minus_comments = dirty_notes - start_comment_rows;
+		consistent_rows += leading_rejected;
 	}
 
 	if (sniffed_column_counts.state_machine.options.dialect_options.skip_rows.IsSetByUser()) {

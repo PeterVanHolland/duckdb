@@ -12,11 +12,21 @@ void ColumnCountResult::AddValue(ColumnCountResult &result, idx_t buffer_pos) {
 	result.current_column_count++;
 }
 
-inline void ColumnCountResult::InternalAddRow() {
+inline void ColumnCountResult::InternalAddRow(bool over_line_size) {
 	const idx_t column_count = current_column_count + 1;
 	column_counts[result_position].number_of_columns = column_count;
 	column_counts[result_position].empty_lines = empty_lines;
-	rows_per_column_count[column_count]++;
+	column_counts[result_position].is_over_line_size = over_line_size;
+	column_counts[result_position].has_quoted_line_break = quoted_line_break;
+	has_single_line_quote = has_single_line_quote || (quoted && !quoted_line_break);
+	quoted = false;
+	quoted_line_break = false;
+	if (over_line_size) {
+		has_rejected_row = true;
+	} else {
+		rows_per_column_count[column_count]++;
+		has_kept_row = has_kept_row || !cur_line_starts_as_comment;
+	}
 	current_column_count = 0;
 }
 
@@ -41,9 +51,22 @@ idx_t ColumnCountResult::GetMostFrequentColumnCount() const {
 }
 
 bool ColumnCountResult::AddRow(ColumnCountResult &result, idx_t buffer_pos) {
+	const bool ignore_errors = result.state_machine.options.ignore_errors.GetValue();
+	const bool ends_file = buffer_pos == NumericLimits<idx_t>::Maximum();
+	if (ignore_errors && ends_file && result.current_buffer_size > 0) {
+		// the last row has no line break and ends with its buffer
+		buffer_pos = result.current_buffer_size - 1;
+	}
 	const LinePosition cur_position(result.cur_buffer_idx, buffer_pos + 1, result.current_buffer_size);
-	if (cur_position - result.last_position > result.state_machine.options.maximum_line_size.GetValue() &&
-	    buffer_pos != NumericLimits<idx_t>::Maximum()) {
+	bool over_line_size =
+	    cur_position - result.last_position > result.state_machine.options.maximum_line_size.GetValue() &&
+	    buffer_pos != NumericLimits<idx_t>::Maximum();
+	if (ignore_errors && result.cur_line_starts_as_comment) {
+		// the scan does not measure a comment line
+		over_line_size = false;
+	}
+	// the scan rejects the row and reads on, one stored error is enough
+	if (over_line_size && !(ignore_errors && result.error_handler.HasError(MAXIMUM_LINE_SIZE))) {
 		LinesPerBoundary lines_per_batch;
 		FullLinePosition current_line_position;
 		current_line_position.begin = result.last_position;
@@ -55,11 +78,18 @@ bool ColumnCountResult::AddRow(ColumnCountResult &result, idx_t buffer_pos) {
 		    result.last_position.GetGlobalPosition(result.state_machine.options.buffer_size_option.GetValue(), false),
 		    result.state_machine.options.file_path);
 		result.error_handler.Error(error);
-		result.error = true;
+		if (!ignore_errors) {
+			result.error = true;
+		}
 	}
-	result.InternalAddRow();
+	const bool rejected = over_line_size && ignore_errors;
+	result.InternalAddRow(rejected);
+	if (ends_file) {
+		// a last row without a line break is judged by its columns alone
+		result.column_counts[result.result_position].has_quoted_line_break = false;
+	}
 	result.last_position = cur_position;
-	if (!result.states.EmptyLastValue()) {
+	if (!rejected && !result.states.EmptyLastValue()) {
 		idx_t col_count_idx = result.result_position;
 		for (idx_t i = 0; i < result.result_position + 1; i++) {
 			if (!result.column_counts[col_count_idx].last_value_always_empty) {
@@ -111,7 +141,7 @@ bool ColumnCountResult::EmptyLine(ColumnCountResult &result, idx_t buffer_pos) {
 }
 
 void ColumnCountResult::QuotedNewLine(ColumnCountResult &result) {
-	// nop
+	result.quoted_line_break = true;
 }
 
 ColumnCountScanner::ColumnCountScanner(shared_ptr<CSVBufferManager> buffer_manager,
@@ -150,6 +180,10 @@ ColumnCountResult &ColumnCountScanner::ParseChunk() {
 		result.current_buffer_size = cur_buffer_handle->actual_size;
 	}
 	ParseChunkInternal(result);
+	if (result.has_rejected_row && !result.has_kept_row && !FinishedFile()) {
+		// the scan keeps no row so far, rows that follow need columns
+		result.error = true;
+	}
 	return result;
 }
 
@@ -202,7 +236,16 @@ void ColumnCountScanner::FinalizeChunkProcess() {
 				// Do a quick check that the line is still sane
 				const LinePosition cur_position(result.cur_buffer_idx, 0, result.current_buffer_size);
 				LinesPerBoundary lines_per_batch;
-				if (cur_position - result.last_position > result.state_machine.options.maximum_line_size.GetValue()) {
+				const bool ignore_errors = result.state_machine.options.ignore_errors.GetValue();
+				// a rejected row may end in the next buffer
+				const bool over_line_size =
+				    cur_position - result.last_position > result.state_machine.options.maximum_line_size.GetValue() &&
+				    !(ignore_errors && result.cur_buffer_idx == result.last_position.buffer_idx + 1);
+				if (over_line_size && ignore_errors && error_handler->HasError(MAXIMUM_LINE_SIZE)) {
+					result.error = true;
+					return;
+				}
+				if (over_line_size) {
 					FullLinePosition current_line_position;
 					current_line_position.begin = result.last_position;
 					current_line_position.end = cur_position;

@@ -1,0 +1,16 @@
+# name: benchmark/csv/sniffer_open_quote_ignore_errors.benchmark
+# description: Read a file with a quote that never closes, with ignored errors
+# group: [csv]
+
+name CSV Read Benchmark with ignored errors and a quote that never closes
+group csv
+
+load
+COPY (SELECT ('a,''tis' || chr(10) || repeat('b,c' || chr(10), 25000000))::BLOB)
+TO '${BENCHMARK_DIR}/open_quote.csv' (FORMAT BLOB);
+
+run
+SELECT count(*) FROM read_csv('${BENCHMARK_DIR}/open_quote.csv', header = false, ignore_errors = true)
+
+result I
+25000001
