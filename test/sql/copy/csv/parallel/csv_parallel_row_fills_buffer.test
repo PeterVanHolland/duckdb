@@ -216,6 +216,15 @@ statement ok
 COPY (SELECT ('1;2' || chr(10) || '3;4' || chr(10) || '5;' || repeat(' ', 6) || '#c' || chr(10) || '7;8' ||
     chr(10))::BLOB) TO '{TEST_DIR}/spaces_and_comment.csv' (FORMAT BLOB)
 
+# a row with text behind a closing quote runs over the end of the first buffer
+statement ok
+COPY (SELECT ('1;2' || chr(10) || '"x"y;7' || chr(10) || '5;6' || chr(10) || '6;6' || chr(10))::BLOB)
+    TO '{TEST_DIR}/text_behind_quote_over_buffer_end.csv' (FORMAT BLOB)
+
+statement ok
+COPY (SELECT (repeat('1234;7' || chr(10), 583) || '123456;7' || chr(10) || '"x"y;zz' || chr(10) ||
+    repeat('1234;7' || chr(10), 2000))::BLOB) TO '{TEST_DIR}/text_behind_quote_over_buffer_end_4096.csv' (FORMAT BLOB)
+
 # one thread waits for the next buffer, with four threads it is usually loaded
 foreach threads 4 1
 
@@ -569,6 +578,32 @@ SELECT line, error_type FROM long_row_errors_{threads} ORDER BY ALL
 ----
 513	LINE SIZE OVER MAXIMUM
 1114	TOO MANY COLUMNS
+
+# the rows behind a row that ends in the next buffer belong to the next scanner
+foreach options store_rejects=true ignore_errors=true
+
+foreach buffer_size 8 9 10
+
+query II
+SELECT a, b
+FROM read_csv('{TEST_DIR}/text_behind_quote_over_buffer_end.csv', auto_detect=false, delim=';', quote='"', escape='"',
+    new_line='\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size={buffer_size}, {options})
+ORDER BY a, b
+----
+1	2
+5	6
+6	6
+
+endloop
+
+query II
+SELECT count(*), count(*) FILTER (a = '123456' AND b = '7')
+FROM read_csv('{TEST_DIR}/text_behind_quote_over_buffer_end_4096.csv', auto_detect=false, delim=';', quote='"',
+    escape='"', new_line='\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, buffer_size=4096, {options})
+----
+2584	1
+
+endloop
 
 endloop
 

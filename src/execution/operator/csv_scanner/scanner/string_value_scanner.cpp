@@ -2753,8 +2753,8 @@ void StringValueScanner::FinishBoundaryScan(const bool moved) {
 		lines_read++;
 	}
 	if (!iterator.done) {
-		if (iterator.pos.buffer_pos >= iterator.GetEndPos() || iterator.pos.buffer_idx > iterator.GetBufferIdx() ||
-		    FinishedFile()) {
+		// the range is over once the scan has moved to the next buffer
+		if (moved || iterator.pos.buffer_pos >= iterator.GetEndPos() || FinishedFile()) {
 			iterator.done = true;
 		}
 	}
