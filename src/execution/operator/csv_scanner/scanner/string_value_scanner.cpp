@@ -270,7 +270,9 @@ bool StringValueResult::UnsetComment(StringValueResult &result, idx_t buffer_pos
 	const idx_t text_size = result.last_position.buffer_pos < result.position_before_comment
 	                            ? result.position_before_comment - result.last_position.buffer_pos
 	                            : 0;
-	if (IsValueBeforeComment(result.buffer_ptr + result.last_position.buffer_pos, text_size, result.cur_col_id)) {
+	// an unterminated quote is an error of the row even if only spaces precede its comment
+	if (result.current_errors.HasErrorType(UNTERMINATED_QUOTES) ||
+	    IsValueBeforeComment(result.buffer_ptr + result.last_position.buffer_pos, text_size, result.cur_col_id)) {
 		done = AddRow(result, result.position_before_comment);
 	} else if (text_size > 0) {
 		// only spaces in front of a comment drop the row
@@ -1969,7 +1971,8 @@ void StringValueScanner::ProcessOverBufferValue() {
 	const bool empty_line = leading_empty_line && result.cur_col_id == 0 && !result.comment;
 	bool is_value = true;
 	if (result.comment && comment_in_value) {
-		is_value = IsValueBeforeComment(over_buffer_string.c_str(), over_buffer_string.size(), result.cur_col_id);
+		is_value = result.current_errors.HasErrorType(UNTERMINATED_QUOTES) ||
+		           IsValueBeforeComment(over_buffer_string.c_str(), over_buffer_string.size(), result.cur_col_id);
 		if (!is_value && !over_buffer_string.empty()) {
 			result.current_errors.Reset();
 			result.DiscardRow();

@@ -505,3 +505,91 @@ SELECT count(*), max(b) FILTER (a = '43') FROM read_csv('{TEST_DIR}/quoted_value
 endloop
 
 endloop
+
+# a malformed quote is an error of its row even if only spaces precede the comment: the first row of the file, behind a
+# comment line, the first row of a chunk and two rows in succession
+statement ok
+COPY (SELECT ('"x"y; #c' || chr(10) || repeat('1;2' || chr(10), 3000))::BLOB)
+TO '{TEST_DIR}/malformed_quote_first.csv' (FORMAT BLOB)
+
+statement ok
+COPY (SELECT ('#note' || chr(10) || '"x"y; #c' || chr(10) || repeat('1;2' || chr(10), 3000))::BLOB)
+TO '{TEST_DIR}/malformed_quote_behind_comment.csv' (FORMAT BLOB)
+
+statement ok
+COPY (SELECT (repeat('1;2' || chr(10), 2048) || '"x"y; #c' || chr(10) || repeat('1;2' || chr(10), 952))::BLOB)
+TO '{TEST_DIR}/malformed_quote_behind_chunk.csv' (FORMAT BLOB)
+
+statement ok
+COPY (SELECT ('1;2' || chr(10) || repeat('"x"y; #c' || chr(10), 2) || repeat('1;2' || chr(10), 2999))::BLOB)
+TO '{TEST_DIR}/malformed_quote_twice.csv' (FORMAT BLOB)
+
+foreach parallel true false
+
+foreach place first behind_comment behind_chunk twice
+
+statement error
+SELECT count(*) FROM read_csv('{TEST_DIR}/malformed_quote_{place}.csv', auto_detect=false, delim=';', comment='#',
+    quote='"', escape='"', new_line='\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, parallel={parallel})
+----
+Value with unterminated quote found
+
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/malformed_quote_{place}.csv', auto_detect=false, delim=';', comment='#',
+    quote='"', escape='"', new_line='\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'}, parallel={parallel},
+    store_rejects=true)
+----
+3000
+
+query II
+SELECT DISTINCT error_type, csv_line FROM reject_errors
+----
+UNQUOTED VALUE	"x"y; #c
+
+statement ok
+DROP TABLE reject_errors
+
+statement ok
+DROP TABLE reject_scans
+
+endloop
+
+endloop
+
+# the same row over a buffer end
+statement ok
+COPY (SELECT ('1;2' || chr(10) || '"x"y;  #c' || chr(10) || repeat('1;2' || chr(10), 4))::BLOB)
+TO '{TEST_DIR}/malformed_quote_over_buffer_end.csv' (FORMAT BLOB)
+
+loop buffer_size 10 16
+
+foreach parallel true false
+
+statement error
+SELECT count(*) FROM read_csv('{TEST_DIR}/malformed_quote_over_buffer_end.csv', auto_detect=false, delim=';',
+    comment='#', quote='"', escape='"', new_line='\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'},
+    buffer_size={buffer_size}, parallel={parallel})
+----
+Value with unterminated quote found
+
+endloop
+
+query I
+SELECT count(*) FROM read_csv('{TEST_DIR}/malformed_quote_over_buffer_end.csv', auto_detect=false, delim=';',
+    comment='#', quote='"', escape='"', new_line='\n', header=false, columns={'a': 'VARCHAR', 'b': 'VARCHAR'},
+    buffer_size={buffer_size}, parallel=false, store_rejects=true)
+----
+5
+
+query II
+SELECT DISTINCT error_type, csv_line FROM reject_errors
+----
+UNQUOTED VALUE	"x"y;  #c
+
+statement ok
+DROP TABLE reject_errors
+
+statement ok
+DROP TABLE reject_scans
+
+endloop
