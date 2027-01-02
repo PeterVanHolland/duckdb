@@ -255,7 +255,8 @@ void StringValueResult::SetComment(StringValueResult &result, idx_t buffer_pos) 
 bool StringValueResult::UnsetComment(StringValueResult &result, idx_t buffer_pos) {
 	bool done = false;
 	if (result.last_position.buffer_pos < result.position_before_comment) {
-		bool all_empty = true;
+		// an unterminated quote is an error of the row even if only spaces precede its comment
+		bool all_empty = !result.current_errors.HasErrorType(UNTERMINATED_QUOTES);
 		for (idx_t i = result.last_position.buffer_pos; i < result.position_before_comment; i++) {
 			if (result.buffer_ptr[i] != ' ') {
 				all_empty = false;
